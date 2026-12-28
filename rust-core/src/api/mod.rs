@@ -1,0 +1,611 @@
+//! Public API surface exposed to Flutter via `flutter_rust_bridge`.
+
+use flutter_rust_bridge::frb;
+
+use crate::amt;
+use crate::db;
+
+pub use crate::db::secrets::CredentialEntry;
+use crate::{discover, h264, ider, kvm};
+use serde::{Deserialize, Serialize};
+
+// ============================================================================
+// Data Types
+// ============================================================================
+
+/// Information about a discovered AMT device
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceInfo {
+    pub id: String,
+    pub host: String,
+    pub port: u16,
+    pub version: String,
+    pub mode: String,   // "Out-of-band", "In-band"
+    pub status: String, // "Locked", "Unlocked", "Not configured"
+    pub mac_address: String,
+    pub serial_number: String,
+    pub manufacturer: String,
+    pub model: String,
+    pub firmware_version: String,
+    pub cert_fingerprint: String,
+    /// Whether credentials are already stored for this device
+    pub has_credentials: bool,
+}
+
+/// KVM session information
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KvmSession {
+    pub session_id: String,
+    pub device_id: String,
+    pub ws_url: String, // WebSocket URL for KVM stream
+    /// Opaque JSON configuration for the KVM stream (e.g. mux type, codec).
+    pub rtc_config: Option<String>,
+}
+
+/// IDER (media redirection) session
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IderSession {
+    pub session_id: String,
+    pub device_id: String,
+    pub iso_path: String,
+    pub status: String, // "Attached", "Detached", "Error"
+}
+
+/// Serial-over-LAN session
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SerialSession {
+    pub session_id: String,
+    pub device_id: String,
+    pub baud_rate: u32,
+    pub status: String, // "Connected", "Disconnected"
+}
+
+// ============================================================================
+// FFI Functions - Called from Flutter
+// ============================================================================
+
+/// Initialize the AMT core library
+#[frb(sync)]
+pub fn init_amf() -> Result<(), String> {
+    env_logger::init();
+    log::info!("AMT Manager core initialized");
+    Ok(())
+}
+
+/// Discover Intel AMT devices on the local network.
+///
+/// Uses RMCP presence ping (UDP 623) across `range` — `"10.0.0.0/24"`,
+/// `"10.0.0.1-10.0.0.50"` or a single host — plus an SSDP sweep. Pass `None`
+/// to scan the automatically-detected local subnet.
+#[frb]
+pub async fn discover_devices(
+    timeout_secs: u64,
+    range: Option<String>,
+) -> Result<Vec<DeviceInfo>, String> {
+    discover::discover_amd_devices(timeout_secs, range.as_deref())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Test connection to an AMT device and retrieve detailed info
+#[frb]
+pub async fn test_connection(
+    host: String,
+    port: u16,
+    username: String,
+    password: String,
+    use_tls: bool,
+    skip_cert_check: bool,
+) -> Result<DeviceInfo, String> {
+    amt::test_device_connection(&host, port, &username, &password, use_tls, skip_cert_check)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Save credentials for a device (encrypted at rest)
+#[frb]
+pub async fn save_credentials(
+    device_id: String,
+    username: String,
+    password: String,
+    cert_pem: Option<String>,
+) -> Result<String, String> {
+    db::secrets::save_credential(&device_id, &username, &password, cert_pem.as_deref())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Retrieve stored credentials for a device
+#[frb]
+pub async fn get_credentials(device_id: String) -> Result<Option<CredentialEntry>, String> {
+    db::secrets::get_credential(&device_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Delete stored credentials for a device
+#[frb]
+pub async fn delete_credentials(device_id: String) -> Result<(), String> {
+    db::secrets::delete_credential(&device_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// List all saved devices with their credentials status
+#[frb]
+pub async fn list_devices() -> Result<Vec<CredentialEntry>, String> {
+    db::secrets::list_credentials()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Start a KVM (remote desktop) session for a device
+#[frb]
+pub async fn start_kvm_session(
+    device_id: String,
+    host: String,
+    port: u16,
+    username: String,
+    password: String,
+    use_tls: bool,
+) -> Result<KvmSession, String> {
+    kvm::start_session(&device_id, &host, port, &username, &password, use_tls)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+// ============================================================================
+// H.264 video decoding (KVM)
+// ============================================================================
+
+/// Registry of open H.264 decode sessions keyed by id.
+type H264Sessions =
+    once_cell::sync::Lazy<std::sync::Mutex<std::collections::HashMap<u64, H264Session>>>;
+
+static H264_SESSIONS: H264Sessions =
+    once_cell::sync::Lazy::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+static H264_NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Internal state for one open H.264 decode session. Not exposed across
+/// FFI directly; Dart callers use the `u64` session ids returned by
+/// [`h264_open_session`] with the `h264_session_*` free functions.
+struct H264Session {
+    decoder: h264::H264Decoder,
+}
+
+impl H264Session {
+    /// Decode one RUD video payload; returns true when a new picture is
+    /// available to pull with [`h264_session_next_frame`].
+    ///
+    /// # Errors
+    ///
+    /// Returns a string description when openh264 rejects the data.
+    /// Corrupt-slice errors are recoverable.
+    fn feed(&mut self, data: &[u8]) -> Result<bool, String> {
+        let before = latest_sequence(&self.decoder);
+        self.decoder.feed(data).map_err(|e| e.to_string())?;
+        Ok(latest_sequence(&self.decoder) != before)
+    }
+
+    /// Pull the most recently decoded picture, if any.
+    fn next_frame(&self) -> Option<DecodedVideoFrame> {
+        self.decoder.next_frame().ok().map(DecodedVideoFrame::from)
+    }
+}
+
+/// Read the sequence number of the latest frame without cloning pixels.
+fn latest_sequence(decoder: &h264::H264Decoder) -> u64 {
+    decoder.next_frame().map_or(u64::MAX, |f| f.sequence)
+}
+
+/// A decoded KVM video picture ready for rendering.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DecodedVideoFrame {
+    /// Pixel width of the picture.
+    pub width: u32,
+    /// Pixel height of the picture.
+    pub height: u32,
+    /// Packed RGBA bytes, row-major (`width * height * 4` long).
+    pub rgba: Vec<u8>,
+    /// Monotonic sequence number within the decode session.
+    pub sequence: u64,
+    /// True when the picture came from an IDR (keyframe).
+    pub keyframe: bool,
+}
+
+impl From<h264::DecodedFrame> for DecodedVideoFrame {
+    fn from(f: h264::DecodedFrame) -> Self {
+        Self {
+            width: f.width,
+            height: f.height,
+            rgba: f.rgba,
+            sequence: f.sequence,
+            keyframe: f.keyframe,
+        }
+    }
+}
+
+/// Open an H.264 decode session and return its handle id.
+///
+/// Feed RUD video payloads with [`h264_session_feed`], pull pictures with
+/// [`h264_session_next_frame`], and release with [`h264_session_close`].
+///
+/// # Errors
+///
+/// Returns a string description when the sessions table lock is poisoned.
+#[frb(sync)]
+pub fn h264_open_session() -> Result<u64, String> {
+    let id = H264_NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let session = H264Session {
+        decoder: h264::H264Decoder::new(),
+    };
+    H264_SESSIONS
+        .lock()
+        .map_err(|e| e.to_string())?
+        .insert(id, session);
+    Ok(id)
+}
+
+/// Feed one chunk of H.264 stream data (a RUD video payload) to a session.
+///
+/// Returns true when a new picture became available.
+///
+/// # Errors
+///
+/// Returns a string description when the session id is unknown, openh264
+/// rejected the data, or the session lock is poisoned.
+#[frb(sync)]
+pub fn h264_session_feed(session_id: u64, data: Vec<u8>) -> Result<bool, String> {
+    let mut sessions = H264_SESSIONS.lock().map_err(|e| e.to_string())?;
+    let session = sessions
+        .get_mut(&session_id)
+        .ok_or_else(|| format!("unknown H.264 session {session_id}"))?;
+    session.feed(&data)
+}
+
+/// Pull the most recently decoded picture from a session, if any.
+///
+/// # Errors
+///
+/// Returns a string description when the session id is unknown or the
+/// session lock is poisoned.
+#[frb(sync)]
+pub fn h264_session_next_frame(session_id: u64) -> Result<Option<DecodedVideoFrame>, String> {
+    let sessions = H264_SESSIONS.lock().map_err(|e| e.to_string())?;
+    let session = sessions
+        .get(&session_id)
+        .ok_or_else(|| format!("unknown H.264 session {session_id}"))?;
+    Ok(session.next_frame())
+}
+
+/// Close an H.264 decode session and free its resources.
+///
+/// # Errors
+///
+/// Returns a string description when the sessions table lock is poisoned.
+#[frb(sync)]
+pub fn h264_session_close(session_id: u64) -> Result<(), String> {
+    let mut sessions = H264_SESSIONS.lock().map_err(|e| e.to_string())?;
+    sessions.remove(&session_id);
+    Ok(())
+}
+
+/// End a KVM session
+#[frb]
+pub async fn end_kvm_session(
+    host: String,
+    port: u16,
+    username: String,
+    password: String,
+    session_id: String,
+) -> Result<(), String> {
+    kvm::end_session(&host, port, &username, &password, &session_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Start an IDER (media redirection) session
+#[frb]
+pub async fn start_ider_session(
+    device_id: String,
+    host: String,
+    port: u16,
+    username: String,
+    password: String,
+    iso_path: String,
+) -> Result<IderSession, String> {
+    ider::attach_iso(&device_id, &host, port, &username, &password, &iso_path)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Detach IDER media
+#[frb]
+pub async fn end_ider_session(
+    host: String,
+    port: u16,
+    username: String,
+    password: String,
+    session_id: String,
+) -> Result<(), String> {
+    ider::detach_iso(&host, port, &username, &password, &session_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Start a Serial-over-LAN session
+#[frb]
+pub async fn start_serial_session(
+    device_id: String,
+    host: String,
+    port: u16,
+    username: String,
+    password: String,
+    baud_rate: u32,
+) -> Result<SerialSession, String> {
+    amt::start_serial(&device_id, &host, port, &username, &password, baud_rate)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// End a Serial-over-LAN session
+#[frb]
+pub async fn end_serial_session(
+    host: String,
+    port: u16,
+    username: String,
+    password: String,
+    session_id: String,
+) -> Result<(), String> {
+    amt::end_serial(&host, port, &username, &password, &session_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+// ============================================================================
+// SOL live streaming (desktop mode; direct CIRA connection to the device)
+// ============================================================================
+
+/// Open a live Serial-over-LAN stream against the device's CIRA redirection
+/// port and return a session handle.
+///
+/// Pull incoming serial bytes with [`sol_read`], send keystrokes with
+/// [`sol_write`], poll [`sol_is_closed`] for disconnects, and release with
+/// [`sol_close`]. `use_tls` selects the TLS redirection port (16995); when
+/// `cert_fingerprint` is provided (lowercase hex SHA-256), the TLS handshake
+/// enforces an exact leaf-certificate match.
+///
+/// # Errors
+///
+/// Returns a string description when the redirection connection or the CIRA
+/// handshake fails.
+#[frb]
+pub async fn sol_open_session(
+    host: String,
+    username: String,
+    password: String,
+    use_tls: bool,
+    cert_fingerprint: Option<String>,
+) -> Result<u64, String> {
+    crate::sol::open_session(&host, 0, &username, &password, use_tls, cert_fingerprint)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Drain all serial bytes received on a SOL session since the last call.
+///
+/// # Errors
+///
+/// Returns a string description when the session id is unknown or the
+/// session registry lock is poisoned.
+#[frb(sync)]
+pub fn sol_read(session_id: u64) -> Result<Vec<u8>, String> {
+    crate::sol::read(session_id)
+}
+
+/// Send one keystroke payload to the device over a SOL session.
+///
+/// # Errors
+///
+/// Returns a string description when the session id is unknown, the session
+/// is closed, or the session registry lock is poisoned.
+#[frb(sync)]
+pub fn sol_write(session_id: u64, data: Vec<u8>) -> Result<(), String> {
+    crate::sol::write(session_id, data)
+}
+
+/// Whether a SOL session's background pump observed a disconnect.
+///
+/// # Errors
+///
+/// Returns a string description when the session id is unknown or the
+/// session registry lock is poisoned.
+#[frb(sync)]
+pub fn sol_is_closed(session_id: u64) -> Result<bool, String> {
+    crate::sol::is_closed(session_id)
+}
+
+/// Close a SOL session and free its resources.
+///
+/// # Errors
+///
+/// Returns a string description when the session registry lock is poisoned.
+#[frb(sync)]
+pub fn sol_close(session_id: u64) -> Result<(), String> {
+    crate::sol::close(session_id)
+}
+
+// ============================================================================
+// KVM live streaming (desktop mode; direct CIRA connection to the device)
+// ============================================================================
+
+/// A decoded KVM desktop snapshot ready for rendering.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RfbVideoFrame {
+    /// Pixel width of the desktop.
+    pub width: u32,
+    /// Pixel height of the desktop.
+    pub height: u32,
+    /// Packed RGBA bytes, row-major (`width * height * 4` long).
+    pub rgba: Vec<u8>,
+    /// Monotonic sequence number within the session.
+    pub sequence: u64,
+}
+
+impl From<crate::rfb::RfbFrame> for RfbVideoFrame {
+    fn from(f: crate::rfb::RfbFrame) -> Self {
+        Self {
+            width: f.width,
+            height: f.height,
+            rgba: f.rgba,
+            sequence: f.sequence,
+        }
+    }
+}
+
+/// Open a live KVM stream against the device's CIRA redirection port and
+/// return a session handle.
+///
+/// The Rust core runs the full RFB conversation (version exchange, security
+/// selection, encoding negotiation, tile decoding) in the background. Pull
+/// decoded desktop snapshots with [`kvm_read`], send input events with
+/// [`kvm_write`], poll [`kvm_is_closed`] for disconnects, and release with
+/// [`kvm_close`]. `use_tls` selects the TLS redirection port (16995); when
+/// `cert_fingerprint` is provided (lowercase hex SHA-256), the TLS handshake
+/// enforces an exact leaf-certificate match.
+///
+/// # Errors
+///
+/// Returns a string description when the redirection connection or the CIRA
+/// handshake fails.
+#[frb]
+pub async fn kvm_open_session(
+    host: String,
+    username: String,
+    password: String,
+    use_tls: bool,
+    cert_fingerprint: Option<String>,
+) -> Result<u64, String> {
+    crate::kvm_stream::open_session(&host, &username, &password, use_tls, cert_fingerprint)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Drain all decoded desktop frames received on a KVM session since the
+/// last call.
+///
+/// # Errors
+///
+/// Returns a string description when the session id is unknown or the
+/// session registry lock is poisoned.
+#[frb(sync)]
+pub fn kvm_read(session_id: u64) -> Result<Vec<RfbVideoFrame>, String> {
+    crate::kvm_stream::read(session_id)
+        .map(|frames| frames.into_iter().map(RfbVideoFrame::from).collect())
+        .map_err(|e| e.to_string())
+}
+
+/// Send one input-event payload (RFB-encoded keyboard/mouse message) to the
+/// device over a KVM session.
+///
+/// # Errors
+///
+/// Returns a string description when the session id is unknown, the session
+/// is closed, or the session registry lock is poisoned.
+#[frb(sync)]
+pub fn kvm_write(session_id: u64, data: Vec<u8>) -> Result<(), String> {
+    crate::kvm_stream::write(session_id, data)
+}
+
+/// Whether a KVM session's background pump observed a disconnect.
+///
+/// # Errors
+///
+/// Returns a string description when the session id is unknown or the
+/// session registry lock is poisoned.
+#[frb(sync)]
+pub fn kvm_is_closed(session_id: u64) -> Result<bool, String> {
+    crate::kvm_stream::is_closed(session_id)
+}
+
+/// Close a KVM session and free its resources.
+///
+/// # Errors
+///
+/// Returns a string description when the session registry lock is poisoned.
+#[frb(sync)]
+pub fn kvm_close(session_id: u64) -> Result<(), String> {
+    crate::kvm_stream::close(session_id)
+}
+
+// ============================================================================
+// Generic WS-MAN operations (desktop mode; mobile goes through the relay)
+// ============================================================================
+
+/// Send a raw WS-MAN SOAP action to a device and return the response XML.
+///
+/// `action` is the WS-Man operation (`Enumerate`, `Get`, `Pull`, ...);
+/// `resource_uri` targets the management resource; `body_xml` is an optional
+/// raw XML fragment placed inside the action element; `selectors` carries
+/// optional WS-Man selector pairs as `[name, value]` lists.
+#[frb]
+// The FFI surface mirrors the WS-MAN parameter list one-to-one; grouping the
+// arguments would only obscure the generated Dart API.
+#[allow(clippy::too_many_arguments)]
+pub async fn wsman_request(
+    host: String,
+    port: u16,
+    username: String,
+    password: String,
+    use_tls: bool,
+    certificate_pin: Option<String>,
+    action: String,
+    resource_uri: String,
+    body_xml: Option<String>,
+    selectors: Option<Vec<ListString>>,
+) -> Result<WsmanResponse, String> {
+    let cert_policy = match certificate_pin {
+        Some(pin) => crate::wsman::CertPolicy::PinOnly(pin),
+        None => crate::wsman::CertPolicy::SystemTrust,
+    };
+    let mut client = crate::wsman::AmtWsmanClient::with_cert_policy(
+        &host,
+        port,
+        &username,
+        &password,
+        use_tls,
+        cert_policy,
+    );
+    let mut soap = crate::wsman::SoapRequest::new(action.clone(), resource_uri).with_timeout(30);
+    if let Some(body) = body_xml.filter(|b| !b.is_empty()) {
+        soap = soap.with_body(body);
+    }
+    if let Some(sels) = selectors {
+        for pair in sels {
+            if pair.len() == 2 {
+                soap = soap.with_selector(&pair[0], &pair[1]);
+            }
+        }
+    }
+    let response = client.request(&soap).await.map_err(|e| e.to_string())?;
+    Ok(WsmanResponse {
+        xml: response.xml,
+        fault: response.fault,
+        status: i32::from(response.status),
+    })
+}
+
+/// A selector pair (`[name, value]`) for [`wsman_request`].
+pub type ListString = Vec<String>;
+
+/// Response of a [`wsman_request`] call.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WsmanResponse {
+    /// Raw XML body of the WS-MAN response.
+    pub xml: String,
+    /// SOAP fault string, when the device returned a fault.
+    pub fault: Option<String>,
+    /// HTTP status code of the response.
+    pub status: i32,
+}

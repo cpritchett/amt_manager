@@ -1,0 +1,191 @@
+import 'dart:io';
+
+import 'package:flutter/services.dart' show MethodChannel;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+import 'package:amt_manager/models/device.dart';
+import 'package:amt_manager/services/manual_device_service.dart';
+import 'package:amt_manager/services/storage_service.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  setUpAll(() {
+    sqfliteFfiInit();
+    databaseFactory = databaseFactoryFfi;
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(
+      const MethodChannel('plugins.flutter.io/path_provider'),
+      (call) async => Directory.systemTemp.path,
+    );
+    final secureStoreValues = <String, String>{};
+    messenger.setMockMethodCallHandler(
+      const MethodChannel('plugins.it_nomads.com/flutter_secure_storage'),
+      (call) async {
+        switch (call.method) {
+          case 'read':
+            return secureStoreValues[call.arguments['key'] as String];
+          case 'write':
+            final args = call.arguments;
+            secureStoreValues[args['key'] as String] = args['value'] as String;
+            return null;
+          case 'delete':
+            secureStoreValues.remove(call.arguments['key'] as String);
+            return null;
+          default:
+            return null;
+        }
+      },
+    );
+  });
+
+  group('ManualDeviceService.validateHost', () {
+    test('accepts dotted-quad IPv4 addresses', () {
+      expect(ManualDeviceService.validateHost('192.168.1.100'), isNull);
+      expect(ManualDeviceService.validateHost('10.0.0.1'), isNull);
+    });
+
+    test('rejects out-of-range octets', () {
+      expect(ManualDeviceService.validateHost('999.1.1.1'), isNotNull);
+      expect(ManualDeviceService.validateHost('1.2.3.256'), isNotNull);
+    });
+
+    test('accepts hostnames', () {
+      expect(ManualDeviceService.validateHost('my-host.local'), isNull);
+    });
+
+    test('rejects empty and invalid input', () {
+      expect(ManualDeviceService.validateHost(''), isNotNull);
+      expect(ManualDeviceService.validateHost('   '), isNotNull);
+      expect(ManualDeviceService.validateHost('bad host!'), isNotNull);
+    });
+  });
+
+  group('ManualDeviceService.stableDeviceId', () {
+    test('is deterministic and prefixed', () {
+      final id = ManualDeviceService.stableDeviceId('192.168.1.100');
+      expect(id, startsWith('amt-'));
+      expect(id, hasLength(20)); // 'amt-' + 16 hex chars
+      expect(id, ManualDeviceService.stableDeviceId('192.168.1.100'));
+      expect(id, isNot(ManualDeviceService.stableDeviceId('192.168.1.101')));
+    });
+  });
+
+  group('ManualDeviceService persistence', () {
+    late ManualDeviceService service;
+
+    setUp(() async {
+      await StorageService().init();
+      service = ManualDeviceService();
+      // Start from a clean slate for each test.
+      for (final device in await service.loadDevices()) {
+        await service.removeDevice(device.id);
+      }
+    });
+
+    test('added devices round-trip through storage', () async {
+      final added = await service.addDevice(
+        host: '192.168.1.100',
+        name: 'Lab Machine',
+      );
+      expect(added.isManual, isTrue);
+      expect(added.name, 'Lab Machine');
+      expect(added.ipAddress, '192.168.1.100');
+      expect(added.httpsPort, 16993);
+      expect(added.httpPort, 16992);
+      expect(added.tags, contains('manual'));
+
+      final loaded = await service.loadDevices();
+      expect(loaded, hasLength(1));
+      expect(loaded.single.id, added.id);
+      expect(loaded.single.name, 'Lab Machine');
+      expect(loaded.single.isManual, isTrue);
+    });
+
+    test('name defaults to the host address', () async {
+      final added = await service.addDevice(host: '10.0.0.5');
+      expect(added.name, '10.0.0.5');
+    });
+
+    test('custom HTTPS port sets the HTTPS port', () async {
+      final added = await service.addDevice(host: '10.0.0.6', httpsPort: 443);
+      expect(added.httpsPort, 443);
+      expect(added.httpPort, 16992);
+      expect(added.useTls, isTrue);
+    });
+
+    test('HTTP mode uses the HTTP port', () async {
+      final added = await service.addDevice(
+        host: '10.0.0.7',
+        httpsPort: 16992,
+        useTls: false,
+      );
+      expect(added.httpPort, 16992);
+      expect(added.managementPort, 16992);
+      expect(added.useTls, isFalse);
+    });
+
+    test('editing a device persists the updated fields', () async {
+      final added = await service.addDevice(host: '10.0.0.8');
+      await service.updateDevice(added.copyWith(
+        name: 'Updated Lab',
+        ipAddress: '10.0.0.9',
+        httpsPort: 16993,
+        useTls: true,
+      ));
+
+      final loaded = await service.loadDevices();
+      expect(loaded.single.name, 'Updated Lab');
+      expect(loaded.single.ipAddress, '10.0.0.9');
+      expect(loaded.single.httpsPort, 16993);
+      expect(loaded.single.isManual, isTrue);
+    });
+
+    test('editing preserves the manual tag even if omitted', () async {
+      final added = await service.addDevice(host: '10.0.0.9');
+      // Simulate the add-dialog path: a rebuilt device without tags.
+      await service.updateDevice(added.copyWith(name: 'Renamed'));
+
+      final loaded = await service.loadDevices();
+      expect(loaded.single.tags, contains('manual'));
+    });
+
+    test('removing a device deletes it from storage', () async {
+      final added = await service.addDevice(host: '10.0.0.7');
+      await service.removeDevice(added.id);
+      final loaded = await service.loadDevices();
+      expect(loaded.where((d) => d.id == added.id), isEmpty);
+    });
+
+    test('re-adding the same host updates instead of duplicating', () async {
+      await service.addDevice(host: '10.0.0.8', name: 'Old Name');
+      await service.addDevice(host: '10.0.0.8', name: 'New Name');
+      final loaded = await service.loadDevices();
+      expect(loaded.where((d) => d.ipAddress == '10.0.0.8'), hasLength(1));
+      expect(loaded.single.name, 'New Name');
+    });
+  });
+
+  group('AmtDevice manual flag serialization', () {
+    test('isManual survives a JSON round trip', () {
+      final device = AmtDevice(
+        id: 'amt-abc',
+        name: 'Test',
+        ipAddress: '1.2.3.4',
+        lastSeen: DateTime.now(),
+        isManual: true,
+      );
+      final restored = AmtDevice.fromJson(device.toJson());
+      expect(restored.isManual, isTrue);
+    });
+
+    test('defaults to false when absent from JSON', () {
+      final restored = AmtDevice.fromJson({
+        'id': 'x',
+        'ipAddress': '1.2.3.4',
+      });
+      expect(restored.isManual, isFalse);
+    });
+  });
+}

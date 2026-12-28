@@ -1,122 +1,154 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-void main() {
-  runApp(const MyApp());
-}
+import 'bridge/frb_generated.dart';
+import 'models/device.dart';
+import 'providers/device_provider.dart';
+import 'screens/device_detail_screen.dart';
+import 'screens/device_list_screen.dart';
+import 'screens/kvm_screen.dart';
+import 'screens/settings_screen.dart';
+import 'screens/terminal_screen.dart';
+import 'services/relay_trust.dart';
+import 'services/storage_service.dart';
+import 'utils/theme.dart';
 
-class MyApp extends StatelessWidget {
-  const MyApp({super.key});
-
-  // This widget is the root of your application.
-  @override
-  Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'Flutter Demo',
-      theme: ThemeData(
-        // This is the theme of your application.
-        //
-        // TRY THIS: Try running your application with "flutter run". You'll see
-        // the application has a purple toolbar. Then, without quitting the app,
-        // try changing the seedColor in the colorScheme below to Colors.green
-        // and then invoke "hot reload" (save your changes or press the "hot
-        // reload" button in a Flutter-supported IDE, or press "r" if you used
-        // the command line to start the app).
-        //
-        // Notice that the counter didn't reset back to zero; the application
-        // state is not lost during the reload. To reset the state, use hot
-        // restart instead.
-        //
-        // This works for code too, not just values: Most code changes can be
-        // tested with just a hot reload.
-        colorScheme: .fromSeed(seedColor: Colors.deepPurple),
-      ),
-      home: const MyHomePage(title: 'Flutter Demo Home Page'),
-    );
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  // Initialize encrypted credential storage before the UI starts so that
+  // services (discovery, AMT, KVM) can safely use it.
+  await StorageService().init();
+  // Load the Rust core FFI library (desktop mode). On mobile the native lib
+  // is bundled with the app; if loading fails we fall back to relay-only
+  // mode, where all device traffic goes through the relay server.
+  try {
+    await RustLib.init();
+  } catch (e) {
+    // ignore: avoid_print
+    print('Rust core unavailable, falling back to relay mode: $e');
   }
+  // Wire the trust-on-first-use prompt so https/wss relay connections can
+  // ask the user to confirm an unknown certificate fingerprint.
+  RelayTrust.instance.onUnknownCertificate = _promptForRelayTrust;
+
+  runApp(
+    const ProviderScope(
+      child: AmtManagerApp(),
+    ),
+  );
 }
 
-class MyHomePage extends StatefulWidget {
-  const MyHomePage({super.key, required this.title});
-
-  // This widget is the home page of your application. It is stateful, meaning
-  // that it has a State object (defined below) that contains fields that affect
-  // how it looks.
-
-  // This class is the configuration for the state. It holds the values (in this
-  // case the title) provided by the parent (in this case the App widget) and
-  // used by the build method of the State. Fields in a Widget subclass are
-  // always marked "final".
-
-  final String title;
-
-  @override
-  State<MyHomePage> createState() => _MyHomePageState();
-}
-
-class _MyHomePageState extends State<MyHomePage> {
-  int _counter = 0;
-
-  void _incrementCounter() {
-    setState(() {
-      // This call to setState tells the Flutter framework that something has
-      // changed in this State, which causes it to rerun the build method below
-      // so that the display can reflect the updated values. If we changed
-      // _counter without calling setState(), then the build method would not be
-      // called again, and so nothing would appear to happen.
-      _counter++;
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    // This method is rerun every time setState is called, for instance as done
-    // by the _incrementCounter method above.
-    //
-    // The Flutter framework has been optimized to make rerunning build methods
-    // fast, so that you can just rebuild anything that needs updating rather
-    // than having to individually change instances of widgets.
-    return Scaffold(
-      appBar: AppBar(
-        // TRY THIS: Try changing the color here to a specific color (to
-        // Colors.amber, perhaps?) and trigger a hot reload to see the AppBar
-        // change color while the other colors stay the same.
-        backgroundColor: Theme.of(context).colorScheme.inversePrimary,
-        // Here we take the value from the MyHomePage object that was created by
-        // the App.build method, and use it to set our appbar title.
-        title: Text(widget.title),
+/// Show a blocking dialog asking the user to trust a relay's certificate
+/// fingerprint (trust-on-first-use). Returns true when the user confirms.
+Future<bool> _promptForRelayTrust(String host, String fingerprint) async {
+  final confirmed = await showDialog<bool>(
+    context: navigatorKey.currentState!.overlay!.context,
+    barrierDismissible: false,
+    builder: (context) => AlertDialog(
+      title: const Text('Trust relay server?'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('First connection to $host over TLS.'),
+          const SizedBox(height: 12),
+          const Text(
+            'Verify this fingerprint matches the one shown by the relay '
+            'server at startup, then confirm:',
+          ),
+          const SizedBox(height: 8),
+          SelectableText(
+            fingerprint,
+            style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+          ),
+          const SizedBox(height: 12),
+          const Text(
+            'The fingerprint will be pinned. If it changes later, the '
+            'connection will be refused.',
+          ),
+        ],
       ),
-      body: Center(
-        // Center is a layout widget. It takes a single child and positions it
-        // in the middle of the parent.
-        child: Column(
-          // Column is also a layout widget. It takes a list of children and
-          // arranges them vertically. By default, it sizes itself to fit its
-          // children horizontally, and tries to be as tall as its parent.
-          //
-          // Column has various properties to control how it sizes itself and
-          // how it positions its children. Here we use mainAxisAlignment to
-          // center the children vertically; the main axis here is the vertical
-          // axis because Columns are vertical (the cross axis would be
-          // horizontal).
-          //
-          // TRY THIS: Invoke "debug painting" (choose the "Toggle Debug Paint"
-          // action in the IDE, or press "p" in the console), to see the
-          // wireframe for each widget.
-          mainAxisAlignment: .center,
-          children: [
-            const Text('You have pushed the button this many times:'),
-            Text(
-              '$_counter',
-              style: Theme.of(context).textTheme.headlineMedium,
-            ),
-          ],
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(false),
+          child: const Text('Refuse'),
         ),
-      ),
-      floatingActionButton: FloatingActionButton(
-        onPressed: _incrementCounter,
-        tooltip: 'Increment',
-        child: const Icon(Icons.add),
-      ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(true),
+          child: const Text('Trust and pin'),
+        ),
+      ],
+    ),
+  );
+  return confirmed ?? false;
+}
+
+/// Root navigator key so services can surface dialogs outside widget context.
+final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
+
+class AmtManagerApp extends ConsumerWidget {
+  const AmtManagerApp({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    return MaterialApp(
+      navigatorKey: navigatorKey,
+      title: 'AMT Manager',
+      debugShowCheckedModeBanner: false,
+      theme: AppTheme.lightTheme,
+      darkTheme: AppTheme.darkTheme,
+      themeMode: ThemeMode.system,
+      home: const DeviceListScreen(),
+      onGenerateRoute: (settings) {
+        final name = settings.name ?? '/';
+        final segments = name.split('/').where((s) => s.isNotEmpty).toList();
+
+        if (name == '/settings') {
+          return MaterialPageRoute(builder: (_) => const SettingsScreen());
+        }
+
+        // /device/<id> and its sub-routes
+        if (segments.isNotEmpty &&
+            segments.first == 'device' &&
+            segments.length >= 2) {
+          final deviceId = Uri.decodeComponent(segments[1]);
+          final device = _findDevice(ref, deviceId);
+          if (device != null) {
+            switch (segments.length) {
+              case 2:
+                return MaterialPageRoute(
+                  builder: (_) => DeviceDetailScreen(device: device),
+                );
+              case 3:
+                switch (segments[2]) {
+                  case 'kvm':
+                    return MaterialPageRoute(
+                      builder: (_) => KvmScreen(deviceId: deviceId),
+                    );
+                  case 'terminal':
+                    return MaterialPageRoute(
+                      builder: (_) => TerminalScreen(deviceId: deviceId),
+                    );
+                  default:
+                    break;
+                }
+            }
+          }
+        }
+
+        // Unknown route — fall back to the device list with a message.
+        return MaterialPageRoute(
+          builder: (_) => const DeviceListScreen(),
+        );
+      },
     );
+  }
+
+  AmtDevice? _findDevice(WidgetRef ref, String deviceId) {
+    final devices = ref.read(devicesProvider).devices;
+    for (final device in devices) {
+      if (device.id == deviceId) return device;
+    }
+    return null;
   }
 }

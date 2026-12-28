@@ -1,0 +1,38 @@
+[package]
+name = "amt_manager-relay"
+version = "0.0.1"
+edition = "2021"
+description = "WebSocket relay server for AMT Manager mobile ↔ AMT bridge"
+
+[dependencies]
+axum = { version = "0.7", features = ["ws"] }
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
+futures-util = "0.3"
+tracing = "0.1"
+tracing-subscriber = "0.3"
+anyhow = "1"
+
+# AMT protocol library (WS-MAN Digest client, RMCP discovery)
+amt_manager-core = { path = "../rust-core" }
+aes-gcm = { version = "0.10", features = ["std"] }
+base64 = "0.22"
+hex = "0.4"
+rand = "0.9"
+
+# TLS termination (always on; see load_tls_identity)
+rcgen = "0.13"
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "logging", "tls12"] }
+tokio-rustls = { version = "0.26" }
+rustls-pemfile = "2"
+sha2 = "0.10"
+hyper-util = { version = "0.1", features = ["tokio", "server", "http1", "http2", "service"] }
+
+
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true

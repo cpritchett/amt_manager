@@ -1,6 +1,6 @@
 {
-    "name": "amt_manager",
-    "short_name": "amt_manager",
+    "name": "AMT Manager",
+    "short_name": "AMT Manager",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#0175C2",
