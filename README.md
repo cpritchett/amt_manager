@@ -243,6 +243,10 @@ Honest description of what is and isn't protected:
 | Scripting / MeshCommander scripts | Not implemented | No equivalent of MeshCommander's script runner |
 | TLS certificate pinning | Supported (required) | `CertPolicy::Pin` / `CertPolicy::PinOnly` enforce the SHA-256 leaf fingerprint after every response; unpinned devices are rejected by proxied WS-MAN and CIRA redirection |
 
+The KVM **Keyboard** toggle currently enables both keyboard and mouse input.
+See the [KVM session controls roadmap](ROADMAP.md#kvm-session-controls) for
+planned controls and ideas under evaluation.
+
 ## Current implementation status
 
 This is a usable Rust/Flutter prototype, not a production-ready replacement.
