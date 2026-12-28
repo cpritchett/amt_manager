@@ -278,3 +278,7 @@ git push origin v1.0.0
 - The relay, app, Rust core, and CI need integration, key-rotation, backup,
   rate-limit, request-size-limit, release-signing, and hardware-validation
   tests described in the roadmap.
+
+## Contributing
+
+See [Contributing](CONTRIBUTING.md) for testing, reporting bugs and responsible use of AI.
