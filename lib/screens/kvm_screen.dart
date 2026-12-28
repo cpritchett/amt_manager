@@ -1,9 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/gestures.dart'
-    show
-        PointerScrollEvent,
-        kPrimaryMouseButton,
-        kSecondaryMouseButton;
+    show PointerScrollEvent, kPrimaryMouseButton, kSecondaryMouseButton;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/kvm_session.dart';
@@ -23,8 +20,6 @@ class KvmScreen extends ConsumerStatefulWidget {
 }
 
 class _KvmScreenState extends ConsumerState<KvmScreen> {
-  bool _isFullscreen = false;
-
   /// Whether keyboard input is forwarded to the device. Off by default so
   /// typing in this app never accidentally reaches a remote machine.
   bool _inputEnabled = false;
@@ -35,32 +30,7 @@ class _KvmScreenState extends ConsumerState<KvmScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('KVM Remote Desktop'),
-        actions: [
-          IconButton(
-            icon:
-                Icon(_isFullscreen ? Icons.fullscreen_exit : Icons.fullscreen),
-            onPressed: () => setState(() => _isFullscreen = !_isFullscreen),
-          ),
-          PopupMenuButton<String>(
-            onSelected: (value) {
-              switch (value) {
-                case 'fullscreen':
-                  setState(() => _isFullscreen = true);
-                  break;
-                case 'reset':
-                  // Reset KVM session
-                  ref.read(kvmSessionProvider.notifier).stop();
-                  break;
-              }
-            },
-            itemBuilder: (_) => [
-              const PopupMenuItem(
-                  value: 'fullscreen', child: Text('Fullscreen')),
-              const PopupMenuItem(value: 'reset', child: Text('Reset Session')),
-            ],
-          ),
-        ],
+        title: const Text('Remote desktop'),
       ),
       body: Column(
         children: [
@@ -81,24 +51,30 @@ class _KvmScreenState extends ConsumerState<KvmScreen> {
                 // onTapUp, sending release-then-press — the device never
                 // saw a valid click — and onScaleUpdate only fired during
                 // drag gestures, so plain mouse movement was never sent.)
-                onPointerHover: (e) => _sendMouseMove(_toVideoCoords(e.position)),
+                onPointerHover: (e) =>
+                    _sendMouseMove(_toVideoCoords(e.position)),
                 onPointerDown: (e) {
                   final pos = _toVideoCoords(e.position);
                   if (e.buttons == kPrimaryMouseButton) {
-                    _sendMouseButton(pos, KvmInputEncoder.buttonLeft, isDown: true);
+                    _sendMouseButton(pos, KvmInputEncoder.buttonLeft,
+                        isDown: true);
                   } else if (e.buttons == kSecondaryMouseButton) {
-                    _sendMouseButton(pos, KvmInputEncoder.buttonRight, isDown: true);
+                    _sendMouseButton(pos, KvmInputEncoder.buttonRight,
+                        isDown: true);
                   }
                 },
                 onPointerUp: (e) {
                   final pos = _toVideoCoords(e.position);
                   if (e.buttons == kPrimaryMouseButton) {
-                    _sendMouseButton(pos, KvmInputEncoder.buttonLeft, isDown: false);
+                    _sendMouseButton(pos, KvmInputEncoder.buttonLeft,
+                        isDown: false);
                   } else if (e.buttons == kSecondaryMouseButton) {
-                    _sendMouseButton(pos, KvmInputEncoder.buttonRight, isDown: false);
+                    _sendMouseButton(pos, KvmInputEncoder.buttonRight,
+                        isDown: false);
                   }
                 },
-                onPointerMove: (e) => _sendMouseMove(_toVideoCoords(e.position)),
+                onPointerMove: (e) =>
+                    _sendMouseMove(_toVideoCoords(e.position)),
                 onPointerSignal: (e) {
                   if (e is PointerScrollEvent) {
                     final delta = (-e.scrollDelta.dy).round();
@@ -111,29 +87,16 @@ class _KvmScreenState extends ConsumerState<KvmScreen> {
                 child: Container(
                   color: Colors.black,
                   child: Center(
-                    child: session.state == KvmState.connecting
-                        ? const Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              CircularProgressIndicator(),
-                              SizedBox(height: 16),
-                              Text('Connecting to KVM...'),
-                            ],
-                          )
-                        : session.state == KvmState.connected
-                            ? _buildVideoDisplay(session)
-                            : session.state == KvmState.error
-                                ? const Column(
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    children: [
-                                      Icon(Icons.error_outline,
-                                          size: 64, color: Colors.red),
-                                      SizedBox(height: 16),
-                                      Text('Connection failed',
-                                          style: TextStyle(fontSize: 18)),
-                                    ],
-                                  )
-                                : _buildStartScreen(context),
+                    child: switch (session.state) {
+                      KvmState.connecting => const CircularProgressIndicator(
+                          semanticsLabel: 'Connecting to KVM'),
+                      KvmState.connected ||
+                      KvmState.paused =>
+                        _buildVideoDisplay(session),
+                      _ => SingleChildScrollView(
+                          child: _buildStartScreen(context,
+                              failed: session.state == KvmState.error)),
+                    },
                   ),
                 ),
               ),
@@ -141,7 +104,9 @@ class _KvmScreenState extends ConsumerState<KvmScreen> {
           ),
 
           // Control bar
-          _buildControlBar(session),
+          if (session.state == KvmState.connected ||
+              session.state == KvmState.paused)
+            SafeArea(top: false, child: _buildControlBar(session)),
         ],
       ),
     );
@@ -187,17 +152,18 @@ class _KvmScreenState extends ConsumerState<KvmScreen> {
     );
   }
 
-  Widget _buildStartScreen(BuildContext context) {
+  Widget _buildStartScreen(BuildContext context, {required bool failed}) {
     // Capture context before the async gap to satisfy lint rules
     final scaffoldMessenger = ScaffoldMessenger.of(context);
     return Column(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
-        Icon(Icons.monitor, size: 80, color: Colors.grey[600]),
+        Icon(failed ? Icons.error_outline : Icons.monitor_rounded,
+            size: 56, color: const Color(0xFFA5C7FF)),
         const SizedBox(height: 16),
         Text(
-          'Ready to connect',
-          style: TextStyle(fontSize: 18, color: Colors.grey[600]),
+          failed ? 'Connection failed' : 'Ready to connect',
+          style: const TextStyle(fontSize: 18, color: Colors.white),
         ),
         const SizedBox(height: 24),
         FilledButton.icon(
@@ -216,7 +182,7 @@ class _KvmScreenState extends ConsumerState<KvmScreen> {
             }
           },
           icon: const Icon(Icons.play_arrow),
-          label: const Text('Start KVM'),
+          label: Text(failed ? 'Try again' : 'Start KVM'),
         ),
       ],
     );
@@ -250,12 +216,6 @@ class _KvmScreenState extends ConsumerState<KvmScreen> {
                 ? (value) => setState(() => _inputEnabled = value)
                 : null,
           ),
-          _controlButton(Icons.mouse, 'Mouse', () {}),
-          _controlButton(Icons.screen_share, 'Share Screen', () {}),
-          _controlButton(Icons.file_upload, 'File Transfer', () {}),
-          _controlButton(Icons.power_settings_new, 'Power', () {
-            // Power options dialog
-          }),
           if (connected)
             _controlButton(
               Icons.stop,
@@ -279,7 +239,8 @@ class _KvmScreenState extends ConsumerState<KvmScreen> {
   void _handleKeyEvent(KeyEvent event) {
     if (!_inputEnabled) return;
     final kvm = ref.read(kvmServiceProvider);
-    final String label = event.character ?? event.logicalKey.keyLabel.toLowerCase();
+    final String label =
+        event.character ?? event.logicalKey.keyLabel.toLowerCase();
     Uint8List? data;
     if (event is KeyDownEvent || event is KeyRepeatEvent) {
       data = KvmInputEncoder.encodeKey(label, isDown: true);
@@ -307,10 +268,9 @@ class _KvmScreenState extends ConsumerState<KvmScreen> {
     // the widget area maps 1:1 (positions stay in range regardless).
     final desktop = ref.read(kvmServiceProvider).desktopSize;
     if (desktop == null || desktop.isEmpty) return position;
-    final scale =
-        (area.width / desktop.width) < (area.height / desktop.height)
-            ? area.width / desktop.width
-            : area.height / desktop.height;
+    final scale = (area.width / desktop.width) < (area.height / desktop.height)
+        ? area.width / desktop.width
+        : area.height / desktop.height;
     final destWidth = desktop.width * scale;
     final destHeight = desktop.height * scale;
     final offsetX = (area.width - destWidth) / 2;

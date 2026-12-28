@@ -10,6 +10,7 @@ import '../services/manual_device_service.dart';
 import '../services/relay_trust.dart';
 import '../services/storage_service.dart';
 import '../widgets/certificate_dialog.dart';
+import '../widgets/hardware.dart';
 
 /// Device detail screen — shows device info and action buttons
 class DeviceDetailScreen extends ConsumerStatefulWidget {
@@ -54,6 +55,7 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
     showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
+        scrollable: true,
         title: Text(title),
         content: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 520, maxHeight: 360),
@@ -76,216 +78,281 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
     );
   }
 
+  bool _sending = false;
+
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final demo = ref.watch(demoModeProvider);
+    final wide = MediaQuery.sizeOf(context).width >= 850 &&
+        MediaQuery.textScalerOf(context).scale(14) < 19;
+    final details = Card(
+        child: Padding(
+      padding: const EdgeInsets.all(22),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text('Device information',
+            style: theme.textTheme.titleMedium!
+                .copyWith(fontWeight: FontWeight.bold)),
+        const SizedBox(height: 14),
+        _infoRow(
+            'Connection', device.useTls ? 'HTTPS (TLS)' : 'HTTP (unencrypted)'),
+        _infoRow('AMT version', device.amtVersion),
+        _infoRow('Manufacturer', device.manufacturer),
+        _infoRow('Model', device.model),
+        _infoRow('Serial number', device.serialNumber),
+        _infoRow('UUID', device.uuid),
+        _infoRow('Mode', device.managementMode),
+      ]),
+    ));
+
+    final actions = Card(
+        child: Column(children: [
+      _action(
+          Icons.monitor_outlined,
+          'KVM',
+          'Remote desktop',
+          demo
+              ? null
+              : () => Navigator.pushNamed(
+                  context, '/device/${Uri.encodeComponent(device.id)}/kvm')),
+      _action(
+          Icons.terminal_rounded,
+          'Terminal',
+          'Serial over LAN',
+          demo
+              ? null
+              : () => Navigator.pushNamed(context,
+                  '/device/${Uri.encodeComponent(device.id)}/terminal')),
+      _action(
+          Icons.power_settings_new_rounded,
+          'Power',
+          _sending
+              ? 'Sending request…'
+              : demo
+                  ? 'Preview power controls'
+                  : 'Start, shut down or restart',
+          _sending ? null : _showPowerDialog),
+      const Divider(),
+      _action(
+          Icons.verified_user_outlined,
+          'Certificate',
+          'Review the TLS fingerprint',
+          demo
+              ? null
+              : () async {
+                  final changed =
+                      await showCertificateDialog(context, device: device);
+                  if (changed && mounted) {
+                    _showMessage('Certificate pin updated for ${device.name}');
+                  }
+                }),
+      _action(Icons.album_outlined, 'IDER', 'Attach or detach an ISO',
+          demo ? null : () => _showIderDialog(context)),
+    ]));
+
     return Scaffold(
       appBar: AppBar(
-        title: Text(device.name),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.edit_outlined),
-            tooltip: 'Edit device',
-            onPressed: () => _showEditDialog(context),
-          ),
-          IconButton(
-            icon: const Icon(Icons.key),
-            tooltip: 'Set credentials',
-            onPressed: () => _showCredentialDialog(context),
-          ),
-          IconButton(
-            icon: const Icon(Icons.delete_outline),
-            onPressed: () => _showDeleteDialog(context),
-          ),
-        ],
-      ),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          // Device info card
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
+          toolbarHeight: 68,
+          title: Text(demo ? 'Offline demo' : 'Devices'),
+          actions: [
+            if (!demo) ...[
+              IconButton(
+                  icon: const Icon(Icons.edit_outlined),
+                  tooltip: 'Edit device',
+                  onPressed: () => _showEditDialog(context)),
+              IconButton(
+                  icon: const Icon(Icons.key),
+                  tooltip: 'Set credentials',
+                  onPressed: () => _showCredentialDialog(context)),
+              IconButton(
+                  icon: const Icon(Icons.delete_outline),
+                  tooltip: 'Remove device',
+                  onPressed: () => _showDeleteDialog(context)),
+              const SizedBox(width: 10),
+            ],
+          ]),
+      body: SafeArea(
+          child: Align(
+              alignment: Alignment.topCenter,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 1120),
+                child: ListView(
+                    padding: EdgeInsets.all(wide ? 32 : 16),
                     children: [
-                      CircleAvatar(
-                        backgroundColor:
-                            device.isOnline ? Colors.green : Colors.grey,
-                        child:
-                            Icon(Icons.circle, size: 12, color: Colors.white),
-                      ),
-                      const SizedBox(width: 12),
-                      Text(
-                        device.isOnline ? 'Online' : 'Offline',
-                        style: Theme.of(context).textTheme.titleMedium,
-                      ),
-                    ],
-                  ),
-                  const Divider(),
-                  _infoRow('IP Address',
-                      '${device.ipAddress}:${device.managementPort}'),
-                  _infoRow('AMT Version',
-                      device.amtVersion.isEmpty ? 'N/A' : device.amtVersion),
-                  _infoRow('Manufacturer', device.manufacturer),
-                  _infoRow('Model', device.model),
-                  _infoRow(
-                      'Serial Number',
-                      device.serialNumber.isEmpty
-                          ? 'N/A'
-                          : device.serialNumber),
-                  _infoRow('UUID', device.uuid.isEmpty ? 'N/A' : device.uuid),
-                  _infoRow('Management Mode', device.managementMode),
-                ],
-              ),
-            ),
-          ),
+                      _identityBanner(wide),
+                      const SizedBox(height: 20),
+                      if (wide)
+                        Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(flex: 6, child: details),
+                              const SizedBox(width: 20),
+                              Expanded(flex: 5, child: actions),
+                            ])
+                      else ...[actions, const SizedBox(height: 16), details],
+                      if (demo)
+                        Padding(
+                            padding: const EdgeInsets.only(top: 16),
+                            child: Text(
+                                'Sample devices only. No network connection or credentials are used.',
+                                style: theme.textTheme.bodySmall!
+                                    .copyWith(color: colors.onSurfaceVariant))),
+                    ]),
+              ))),
+    );
+  }
 
-          const SizedBox(height: 16),
-
-          // Action buttons
-          Text(
-            'Actions',
-            style: Theme.of(context).textTheme.titleMedium,
-          ),
-          const SizedBox(height: 8),
-          _actionGrid(context),
-        ],
-      ),
+  Widget _identityBanner(bool wide) {
+    final theme = Theme.of(context);
+    return DecoratedBox(
+      decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(20),
+          gradient: const LinearGradient(
+              colors: [Color(0xFF142849), Color(0xFF20448D), Color(0xFF3264CB)],
+              begin: Alignment.centerLeft,
+              end: Alignment.topRight)),
+      child: Padding(
+          padding:
+              EdgeInsets.symmetric(horizontal: wide ? 32 : 20, vertical: 22),
+          child: Row(children: [
+            Expanded(
+                child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                  Row(mainAxisSize: MainAxisSize.min, children: [
+                    Icon(device.isOnline ? Icons.circle : Icons.circle_outlined,
+                        size: 10,
+                        color: device.isOnline
+                            ? const Color(0xFF6FEAD1)
+                            : Colors.white70),
+                    const SizedBox(width: 8),
+                    Flexible(
+                        child: Text(
+                            device.isOnline ? 'AMT online' : 'AMT unverified',
+                            style: theme.textTheme.labelLarge!
+                                .copyWith(color: Colors.white))),
+                  ]),
+                  const SizedBox(height: 12),
+                  Text(device.name,
+                      style: (wide
+                              ? theme.textTheme.headlineLarge
+                              : theme.textTheme.headlineSmall)!
+                          .copyWith(
+                              color: Colors.white,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: -0.7)),
+                  const SizedBox(height: 4),
+                  SelectableText('${device.ipAddress}:${device.managementPort}',
+                      style: theme.textTheme.bodyMedium!
+                          .copyWith(color: const Color(0xFFDCE9FF))),
+                ])),
+            const SizedBox(width: 12),
+            HardwareArt(
+                model: device.model,
+                online: device.isOnline,
+                size: wide ? 136 : 78),
+          ])),
     );
   }
 
   Widget _infoRow(String label, String value) {
+    final theme = Theme.of(context);
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(
-            width: 120,
-            child: Text(
-              label,
-              style: TextStyle(color: Colors.grey[600]),
-            ),
-          ),
+        padding: const EdgeInsets.symmetric(vertical: 9),
+        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Expanded(
-            child: Text(
-              value,
-              style: const TextStyle(fontWeight: FontWeight.w500),
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-        ],
-      ),
+              flex: 4,
+              child: Text(label,
+                  style: theme.textTheme.bodyMedium!
+                      .copyWith(color: theme.colorScheme.onSurfaceVariant))),
+          const SizedBox(width: 12),
+          Expanded(
+              flex: 6,
+              child: SelectableText(value.isEmpty ? 'Unknown' : value,
+                  style: theme.textTheme.bodyMedium!
+                      .copyWith(fontWeight: FontWeight.w600))),
+        ]));
+  }
+
+  Widget _action(
+      IconData icon, String label, String help, VoidCallback? onTap) {
+    final theme = Theme.of(context);
+    return ListTile(
+      enabled: onTap != null,
+      onTap: onTap,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 3),
+      leading:
+          Icon(icon, color: onTap == null ? null : theme.colorScheme.primary),
+      title: Text(label, style: const TextStyle(fontWeight: FontWeight.w600)),
+      subtitle: Text(help),
+      trailing:
+          onTap == null ? null : const Icon(Icons.chevron_right, size: 20),
     );
   }
 
-  Widget _actionGrid(BuildContext context) {
-    final actions = [
-      _DeviceAction(
-        icon: Icons.monitor,
-        label: 'KVM',
-        color: Colors.purple,
-        route: '/device/${device.id}/kvm',
-      ),
-      _DeviceAction(
-        icon: Icons.terminal,
-        label: 'Terminal',
-        color: Colors.teal,
-        route: '/device/${device.id}/terminal',
-      ),
-      _DeviceAction(
-        icon: Icons.power_settings_new,
-        label: 'Power',
-        color: Colors.orange,
-        onTap: () => _showPowerDialog(context),
-      ),
-      _DeviceAction(
-        icon: Icons.verified_user,
-        label: 'Certificate',
-        color: Colors.green,
-        onTap: () async {
-          final changed = await showCertificateDialog(context, device: device);
-          if (changed && mounted) {
-            _showMessage('Certificate pin updated for ${device.name}');
-          }
-        },
-      ),
-      _DeviceAction(
-        icon: Icons.album,
-        label: 'IDER',
-        color: Colors.indigo,
-        onTap: () => _showIderDialog(context),
-      ),
-    ];
-
-    return GridView.builder(
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 2,
-        mainAxisSpacing: 8,
-        crossAxisSpacing: 8,
-        childAspectRatio: 1,
-      ),
-      itemCount: actions.length,
-      itemBuilder: (context, index) {
-        final action = actions[index];
-        return _ActionButton(
-          icon: action.icon,
-          label: action.label,
-          color: action.color,
-          onTap:
-              action.onTap ?? () => Navigator.pushNamed(context, action.route!),
-        );
-      },
-    );
-  }
-
-  /// Power management dialog — sends WS-MAN RequestState to AMT_PowerService.
-  void _showPowerDialog(BuildContext context) {
-    const powerStates = [
-      ('On', Icons.arrow_upward),
-      ('ForceOff', Icons.arrow_downward),
-      ('GracefulShutdown', Icons.power_settings_new),
-      ('ForceRestart', Icons.refresh),
-    ];
-
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Power — ${device.name}'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            for (final (label, icon) in powerStates)
-              ListTile(
-                leading: Icon(icon),
-                title: Text(label),
-                onTap: () async {
-                  Navigator.pop(ctx);
-                  _showMessage('Sending $label…');
-                  try {
-                    final ok = await _amtService.powerAction(device, label);
-                    _showMessage(ok
-                        ? 'Power action "$label" sent'
-                        : 'Power action "$label" failed');
-                  } catch (e) {
-                    _showMessage('Power action failed: $e');
-                  }
-                },
-              ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
-          ),
-        ],
-      ),
-    );
+  Future<void> _showPowerDialog() async {
+    final target = device;
+    final demo = ref.read(demoModeProvider);
+    final choice = await showDialog<_PowerChoice>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+              title: Text('Power controls for ${target.name}'),
+              scrollable: true,
+              content: SizedBox(
+                  width: 360,
+                  child: Column(mainAxisSize: MainAxisSize.min, children: [
+                    for (final choice in _PowerChoice.values)
+                      ListTile(
+                          leading: Icon(choice.icon),
+                          title: Text(choice.label),
+                          onTap: () => Navigator.pop(ctx, choice)),
+                  ])),
+              actions: [
+                TextButton(
+                    onPressed: () => Navigator.pop(ctx),
+                    child: const Text('Cancel'))
+              ],
+            ));
+    if (!mounted || choice == null) return;
+    final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+              scrollable: true,
+              title: Text('${choice.label} ${target.name}?'),
+              content: Text(
+                  '${target.ipAddress}:${target.managementPort}\n\n${choice.effect}${demo ? '\n\nOffline demo. No command will be sent.' : ''}'),
+              actions: [
+                TextButton(
+                    autofocus: true,
+                    onPressed: () => Navigator.pop(ctx, false),
+                    child: const Text('Cancel')),
+                FilledButton(
+                    style: choice.forced
+                        ? FilledButton.styleFrom(
+                            backgroundColor: Theme.of(ctx).colorScheme.error,
+                            foregroundColor: Theme.of(ctx).colorScheme.onError)
+                        : null,
+                    onPressed: () => Navigator.pop(ctx, true),
+                    child: Text(choice.label)),
+              ],
+            ));
+    if (!mounted || confirmed != true) return;
+    if (demo) {
+      _showMessage('Preview complete. No command sent.');
+      return;
+    }
+    setState(() => _sending = true);
+    try {
+      final ok = await _amtService.powerAction(target, choice.command);
+      _showMessage(ok
+          ? 'Request sent to ${target.name}'
+          : 'Power request failed for ${target.name}');
+    } catch (e) {
+      if (mounted) _showFullError(context, 'Power request failed', e);
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
   }
 
   /// IDER dialog — attach or detach an ISO image via IDE Redirection.
@@ -296,6 +363,7 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
+        scrollable: true,
         title: Text('IDER — ${device.name}'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
@@ -380,6 +448,7 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) {
           return AlertDialog(
+            scrollable: true,
             title: const Text('AMT Credentials'),
             content: Column(
               mainAxisSize: MainAxisSize.min,
@@ -398,10 +467,9 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
                       icon: Icon(showPassword
                           ? Icons.visibility_off
                           : Icons.visibility),
-                      tooltip:
-                          showPassword ? 'Hide password' : 'Show password',
-                      onPressed: () => setDialogState(
-                          () => showPassword = !showPassword),
+                      tooltip: showPassword ? 'Hide password' : 'Show password',
+                      onPressed: () =>
+                          setDialogState(() => showPassword = !showPassword),
                     ),
                   ),
                 ),
@@ -554,6 +622,7 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
           }
 
           return AlertDialog(
+            scrollable: true,
             title: const Text('Edit Device'),
             content: Column(
               mainAxisSize: MainAxisSize.min,
@@ -612,6 +681,7 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
+        scrollable: true,
         title: const Text('Remove Device'),
         content: Text('Are you sure you want to remove ${device.name}? '
             'Stored credentials will be deleted.'),
@@ -643,49 +713,18 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
   }
 }
 
-class _DeviceAction {
+enum _PowerChoice {
+  on('Power on', 'On', Icons.power_settings_new,
+      'Request that this machine start.'),
+  shutdown('Shut down', 'GracefulShutdown', Icons.power_off_outlined,
+      'Ask the operating system to shut down. Running services will stop.'),
+  restart('Force restart', 'ForceRestart', Icons.restart_alt,
+      'Restart immediately. Unsaved work may be lost.'),
+  off('Force off', 'ForceOff', Icons.power_off,
+      'Cut power immediately. Unsaved work may be lost.');
+
+  const _PowerChoice(this.label, this.command, this.icon, this.effect);
+  final String label, command, effect;
   final IconData icon;
-  final String label;
-  final Color color;
-  final String? route;
-  final VoidCallback? onTap;
-  _DeviceAction({
-    required this.icon,
-    required this.label,
-    required this.color,
-    this.route,
-    this.onTap,
-  });
-}
-
-class _ActionButton extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  final Color color;
-  final VoidCallback onTap;
-
-  const _ActionButton({
-    required this.icon,
-    required this.label,
-    required this.color,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Card(
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(12),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(icon, size: 36, color: color),
-            const SizedBox(height: 8),
-            Text(label, style: const TextStyle(fontSize: 12)),
-          ],
-        ),
-      ),
-    );
-  }
+  bool get forced => this == restart || this == off;
 }

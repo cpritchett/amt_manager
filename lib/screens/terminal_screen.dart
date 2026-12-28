@@ -272,6 +272,12 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final name = ref
+        .watch(devicesProvider)
+        .devices
+        .where((d) => d.id == widget.deviceId)
+        .firstOrNull
+        ?.name;
     return Scaffold(
       appBar: AppBar(
         leading: IconButton(
@@ -279,7 +285,7 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
           tooltip: 'Back',
           onPressed: _handleBack,
         ),
-        title: Text('Terminal — ${widget.deviceId}'),
+        title: Text(name ?? 'Terminal', overflow: TextOverflow.ellipsis),
         actions: [
           if (!_isConnected)
             FilledButton(

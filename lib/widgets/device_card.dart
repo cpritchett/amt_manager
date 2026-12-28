@@ -1,85 +1,179 @@
 import 'package:material_ui/material_ui.dart';
 import '../models/device.dart';
-import '../utils/theme.dart';
+import 'hardware.dart';
 
-/// Card widget for displaying an AMT device with quick actions
-class DeviceCard extends StatelessWidget {
-  final AmtDevice device;
-  final bool showDragHandle;
+/// Keep the labels and rows on the same grid. On phones each device stacks
+/// its connection details under its name instead.
+class DeviceColumns extends StatelessWidget {
+  const DeviceColumns(
+      {super.key,
+      required this.identity,
+      required this.address,
+      required this.version,
+      required this.status});
+  final Widget identity, address, version, status;
 
-  const DeviceCard({
-    super.key,
-    required this.device,
-    this.showDragHandle = false,
-  });
+  @override
+  Widget build(BuildContext context) => Row(children: [
+        Expanded(flex: 4, child: identity),
+        Expanded(flex: 4, child: address),
+        Expanded(flex: 2, child: version),
+        SizedBox(width: 114, child: status),
+        const SizedBox(width: 24),
+      ]);
+}
+
+class DeviceTableHeader extends StatelessWidget {
+  const DeviceTableHeader({super.key});
 
   @override
   Widget build(BuildContext context) {
-    return Card(
-      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-      child: ListTile(
-        leading: CircleAvatar(
-          backgroundColor:
-              device.isOnline ? AppTheme.statusOnline : AppTheme.statusOffline,
-          child: Icon(
-            _getDeviceIcon(),
-            color: Colors.white,
-          ),
-        ),
-        title: Text(
-          device.name,
-          style: const TextStyle(fontWeight: FontWeight.w600),
-        ),
-        subtitle: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('${device.ipAddress}:${device.managementPort}'),
-            if (device.amtVersion.isNotEmpty)
-              Text('AMT ${device.amtVersion}',
-                  style: TextStyle(fontSize: 12, color: Colors.grey[600])),
-            Wrap(
-              spacing: 4,
-              children: device.tags
-                  .map((tag) => Chip(
-                        label: Text(tag),
-                        visualDensity: VisualDensity.compact,
-                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      ))
-                  .toList(),
-            ),
-          ],
-        ),
-        trailing: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (showDragHandle)
-              const Icon(Icons.drag_handle, color: Colors.grey),
-            Icon(Icons.chevron_right, color: Colors.grey[400]),
-          ],
-        ),
-        onTap: () {
-          Navigator.pushNamed(context, '/device/${device.id}');
-        },
+    final theme = Theme.of(context);
+    return Container(
+      color: theme.colorScheme.surfaceContainerLow,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+      child: DefaultTextStyle(
+        style: theme.textTheme.labelMedium!.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+            fontWeight: FontWeight.w600),
+        child: const DeviceColumns(
+            identity: Text('Device'),
+            address: Text('Management address'),
+            version: Text('Firmware'),
+            status: Text('AMT status')),
       ),
     );
   }
+}
 
-  IconData _getDeviceIcon() {
-    if (device.model.toLowerCase().contains('laptop') ||
-        device.model.toLowerCase().contains('notebook')) {
-      return Icons.laptop_mac;
-    } else if (device.model.toLowerCase().contains('phone') ||
-        device.model.toLowerCase().contains('mobile')) {
-      return Icons.phone_iphone;
-    } else if (device.model.toLowerCase().contains('server')) {
-      return Icons.dns;
-    } else if (device.model.toLowerCase().contains('tablet')) {
-      return Icons.tablet_mac;
-    } else if (device.model.toLowerCase().contains('nuc') ||
-        device.model.toLowerCase().contains('mini')) {
-      return Icons.storage;
-    } else {
-      return Icons.computer;
-    }
+class DeviceStatus extends StatelessWidget {
+  const DeviceStatus({super.key, required this.online});
+  final bool online;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final color = online
+        ? (theme.brightness == Brightness.dark
+            ? const Color(0xFF6DE3C4)
+            : const Color(0xFF087561))
+        : theme.colorScheme.onSurfaceVariant;
+    return Row(mainAxisSize: MainAxisSize.min, children: [
+      Icon(online ? Icons.circle : Icons.circle_outlined,
+          size: 10, color: color),
+      const SizedBox(width: 7),
+      Flexible(
+          child: Text(online ? 'Online' : 'Unverified',
+              style: theme.textTheme.labelMedium!
+                  .copyWith(color: color, fontWeight: FontWeight.w600))),
+    ]);
+  }
+}
+
+class DeviceCard extends StatelessWidget {
+  final AmtDevice device;
+  final int? dragIndex;
+  final bool wide;
+
+  const DeviceCard(
+      {super.key, required this.device, this.dragIndex, this.wide = false});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final muted =
+        theme.textTheme.bodySmall!.copyWith(color: colors.onSurfaceVariant);
+    final name = Text(device.name,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style:
+            theme.textTheme.titleSmall!.copyWith(fontWeight: FontWeight.w700));
+    final tags = device.tags.isEmpty ? device.model : device.tags.join(' · ');
+    final address = Row(children: [
+      Tooltip(
+          message: device.useTls ? 'TLS configured' : 'Unencrypted HTTP',
+          child: Icon(
+              device.useTls ? Icons.lock_outline : Icons.lock_open_outlined,
+              size: 15,
+              color: device.useTls ? colors.onSurfaceVariant : colors.error)),
+      const SizedBox(width: 6),
+      Flexible(
+          child: Text('${device.ipAddress}:${device.managementPort}',
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.bodyMedium!.copyWith(
+                  fontFeatures: const [FontFeature.tabularFigures()]))),
+    ]);
+    final version = Text(
+        device.amtVersion.isEmpty ? 'Unknown' : 'AMT ${device.amtVersion}',
+        style: wide ? theme.textTheme.bodyMedium : muted);
+    final status = DeviceStatus(online: device.isOnline);
+    final art =
+        HardwareArt(model: device.model, online: device.isOnline, size: 44);
+    final grip = dragIndex == null
+        ? art
+        : ReorderableDragStartListener(
+            index: dragIndex!,
+            child: MouseRegion(
+                cursor: SystemMouseCursors.grab,
+                child: Tooltip(message: 'Drag to reorder', child: art)));
+    final identity = Row(children: [
+      if (wide) ...[grip, const SizedBox(width: 14)],
+      Expanded(
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        name,
+        if (tags.isNotEmpty) ...[
+          const SizedBox(height: 3),
+          Text(tags, style: muted, overflow: TextOverflow.ellipsis)
+        ],
+      ])),
+      const SizedBox(width: 8),
+    ]);
+    return Material(
+        color: colors.surface,
+        child: InkWell(
+          onTap: () => Navigator.pushNamed(
+              context, '/device/${Uri.encodeComponent(device.id)}'),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+            decoration: BoxDecoration(
+                border: Border(top: BorderSide(color: colors.outlineVariant))),
+            child: Stack(alignment: Alignment.centerRight, children: [
+              if (wide)
+                DeviceColumns(
+                    identity: identity,
+                    address: address,
+                    version: version,
+                    status: status)
+              else
+                Padding(
+                    padding: const EdgeInsets.only(right: 20),
+                    child: Row(children: [
+                      grip,
+                      const SizedBox(width: 12),
+                      Expanded(
+                          child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                            identity,
+                            const SizedBox(height: 5),
+                            address,
+                            const SizedBox(height: 7),
+                            Wrap(
+                                spacing: 14,
+                                runSpacing: 5,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  status,
+                                  if (device.amtVersion.isNotEmpty) version
+                                ]),
+                          ]))
+                    ])),
+              Icon(Icons.chevron_right,
+                  size: 20, color: colors.onSurfaceVariant),
+            ]),
+          ),
+        ));
   }
 }

@@ -91,6 +91,7 @@ class AmtManagerApp extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final demo = ref.watch(demoModeProvider);
     return MaterialApp(
       navigatorKey: navigatorKey,
       title: 'AMT Manager',
@@ -103,7 +104,7 @@ class AmtManagerApp extends ConsumerWidget {
         final name = settings.name ?? '/';
         final segments = name.split('/').where((s) => s.isNotEmpty).toList();
 
-        if (name == '/settings') {
+        if (!demo && name == '/settings') {
           return MaterialPageRoute(builder: (_) => const SettingsScreen());
         }
 
@@ -119,7 +120,7 @@ class AmtManagerApp extends ConsumerWidget {
                 return MaterialPageRoute(
                   builder: (_) => DeviceDetailScreen(device: device),
                 );
-              case 3:
+              case 3 when !demo:
                 switch (segments[2]) {
                   case 'kvm':
                     return MaterialPageRoute(

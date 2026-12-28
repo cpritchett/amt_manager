@@ -14,7 +14,8 @@ void main() {
   setUpAll(() {
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
-    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(
       const MethodChannel('plugins.flutter.io/path_provider'),
       (call) async => Directory.systemTemp.path,
@@ -53,6 +54,12 @@ void main() {
 
     test('accepts hostnames', () {
       expect(ManualDeviceService.validateHost('my-host.local'), isNull);
+    });
+
+    test('accepts a management VLAN hostname and rejects empty DNS labels', () {
+      expect(ManualDeviceService.validateHost('nuc01.mgmt.home.arpa'), isNull);
+      expect(ManualDeviceService.validateHost('host..home.arpa'), isNotNull);
+      expect(ManualDeviceService.validateHost('-node.home.arpa'), isNotNull);
     });
 
     test('rejects empty and invalid input', () {

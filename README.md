@@ -1,11 +1,47 @@
-# amt_manager
+# AMT Manager
 
-A standalone Intel AMT remote-management application (MeshCommander-style), built with a Flutter frontend, a Rust core library, and an optional Rust relay server.
+Manage Intel AMT devices from a desktop or phone. Search by name, address,
+tag, model or firmware, check the management endpoint and confirm the
+target before a power operation.
 
-This folder is the consolidated, Git-tracked project documentation and source
-tree. The implementation supports native iOS/Android builds and macOS, Windows,
-and Linux desktop builds. See [ROADMAP.md](ROADMAP.md) for the implementation,
-security, validation, and release checklist.
+![AMT Manager showing six sample devices](docs/images/inventory.png)
+
+## Try it without hardware
+
+With the [build prerequisites](#prerequisites) installed, launch the
+standalone demo from the repository root.
+
+```sh
+flutter pub get
+flutter run -d macos -t lib/demo.dart
+```
+
+Replace `macos` with your Flutter device ID as needed. The demo skips
+discovery, storage and native core initialization. Try the Manual filter,
+search for `NUC` and open Power on a sample device. Confirming a preview
+sends no command. Other live controls are disabled. Restart with
+`lib/main.dart` to manage real devices.
+
+## In a homelab
+
+<img src="docs/images/device.png" alt="Device details on a phone in dark mode" width="245" align="right">
+
+- The regular app starts discovery on launch. Use it on a management
+  network you administer. For a device on a different VLAN, choose
+  **Add device** and enter a reachable address such as
+  `nuc01.mgmt.home.arpa`. Leave TLS enabled and verify fingerprints.
+- **Online** means the AMT controller responded. The host operating
+  system may still be off. **Unverified** means the app has no current
+  confirmation. It can include saved machines outside the last scan.
+- Drag a device illustration to reorder the unfiltered list. The saved
+  order applies to the full inventory. Search and filters disable dragging.
+- On a phone using a relay, enter its reachable HTTPS address and token
+  in **Settings**. Compare the certificate fingerprint with the relay's
+  startup log. Keep the relay on a trusted network.
+
+<br clear="right">
+
+See the [roadmap](ROADMAP.md) for platform, protocol and release limitations.
 
 ## Architecture
 
@@ -162,9 +198,10 @@ Honest description of what is and isn't protected:
 - **Flutter app storage**: AMT credentials live in a plain SQLite file
   (`amt_credentials.db` in the app documents directory). Individual fields
   (password, certificate PEM) are encrypted with AES-256-GCM; the master key
-  is stored in the OS keychain via `flutter_secure_storage`. The database
-  file itself is *not* encrypted — without the keychain key the ciphertext is
-  not readable, but file metadata (device IDs, usernames) is visible to anyone
+  normally lives in the OS keychain via `flutter_secure_storage`. If
+  keychain access fails, the current fallback can store the master key in
+  that same SQLite database. In that case anyone with the file can recover
+  the encrypted fields. Device IDs and usernames are visible to anyone
   who can read the file. The relay bearer token is stored separately in
   `flutter_secure_storage`; legacy plaintext rows are migrated and removed on
   first read.
@@ -196,7 +233,7 @@ Honest description of what is and isn't protected:
 | SSDP / RMCP+ discovery | Supported | Native (desktop) and via relay `/api/discover` |
 | Manual device add | Supported | Add a device by IP address or hostname from the device list (amt_manager-style "Add Computer"); entries persist across scans and share credentials/pins with discovered devices for the same host |
 | WS-MAN Digest authentication | Supported | Get / Enumerate / Pull / Set actions |
-| Credential storage | Supported | AES-256-GCM per field, keychain master key (see Security above) |
+| Credential storage | Supported | AES-256-GCM per field, keychain with local fallback (see Security above) |
 | Power management | Supported | On / ForceOff / GracefulShutdown / ForceRestart via `AMT_PowerService` RequestState |
 | Device removal | Supported | Deletes local credential + relay-side device record |
 | Serial-over-LAN (SOL) | Experimental | Real session via relay `/api/serial/start` + WebSocket tunnel into the xterm UI; the relay requires a pinned device certificate and performs a CIRA handshake on TLS redirection port 16995. Requires a reachable AMT device with SOL configured. The baud-rate menu is informational only — SOL uses the speed configured on the device |
@@ -214,17 +251,11 @@ The honest status of the principal UI and integration surfaces is:
 - **Implemented:** discovery, manual device entry, search, credential entry,
   WS-MAN power operations, device removal, certificate pinning, relay
   authentication, and SOL/KVM/IDER relay endpoints.
-- **Tested in this checkout:** 65 Rust core unit tests pass and the relay
-  server compiles. The Flutter CLI was not available on `PATH` during this
-  audit, so Flutter analyzer/widget-test results cannot be confirmed here.
 - **Experimental:** CIRA framing, SOL, KVM, IDER, real AMT firmware variants,
   and hardware input. Several protocols pass fake-device or unit tests but
   require validation against the target firmware.
 - **Relay-only gap:** the IDER UI path prefers or requires the relay; direct
   IDER in the Flutter UI is not implemented.
-- **No-op controls:** in the KVM control bar, the Mouse, Share Screen,
-  File Transfer, and Power controls are currently visual placeholders and do
-  not perform actions.
 - **Not implemented:** the MeshCommander script runner, event/alarm views,
   inventory/configuration editors, provisioning, bulk operations, backup/
   restore, crash reporting, and accessibility/internationalization work.
@@ -244,10 +275,8 @@ cd relay-server && cargo build        # compile check
 Lint gates: `rust-core` denies `clippy::all` and `clippy::pedantic`;
 `flutter analyze` must be clean.
 
-Note: the settings screen cannot be exercised end-to-end in widget tests
-because sqflite has no working host implementation under `flutter_test`
-(`openDatabase` never completes in the test binding). The remaining screens
-are covered by widget tests with faked providers and mocked platform channels.
+Widget tests exercise the settings screen with a fake storage provider.
+Verify the system keychain and network paths separately on each target platform.
 
 ## CI/CD
 
