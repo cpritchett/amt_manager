@@ -235,6 +235,8 @@ The honest status of the principal UI and integration surfaces is:
 
 ## Tests
 
+[Run the read-only AMT simulator check](docs/simulator.md) without a vPro machine.
+
 ```bash
 flutter test                          # widget tests
 cd rust-core && cargo test            # unit tests (protocol parsing, crypto, etc.)

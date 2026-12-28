@@ -1449,6 +1449,21 @@ struct ProbedInfo {
     uuid: String,
 }
 
+// Prefer the short AMT id, then the descriptive firmware id used by
+// amtsim. The first software component may be a placeholder or MEBx.
+fn firmware_version<'a>(ids: &[String], versions: &'a [String]) -> Option<&'a String> {
+    for target in ["AMT", "Intel(r) AMT: Firmware Version"] {
+        if let Some((_, version)) = ids
+            .iter()
+            .zip(versions)
+            .find(|(id, version)| id.as_str() == target && !version.is_empty())
+        {
+            return Some(version);
+        }
+    }
+    versions.first()
+}
+
 /// Read identity fields from the resources current AMT firmware exposes.
 ///
 /// Older firmware answered `Get`/`Enumerate` on `AMT_SetupAndConfigurationService`
@@ -1489,19 +1504,10 @@ async fn read_device_info(client: &mut AmtWsmanClient, host: &str) -> Result<Pro
     // Software identity: firmware version (InstanceID "AMT").
     match client.enumerate_all(SOFTWARE_IDENTITY_URI).await {
         Ok(resp) => {
-            // Pair each InstanceID with its VersionString in document order.
             let ids = resp.find_all_text("InstanceID");
             let versions = resp.find_all_text("VersionString");
-            for (id, version) in ids.iter().zip(versions.iter()) {
-                if id == "AMT" && !version.is_empty() {
-                    info.version.clone_from(version);
-                    break;
-                }
-            }
-            if info.version == "Unknown" {
-                if let Some(first) = versions.first() {
-                    info.version.clone_from(first);
-                }
+            if let Some(version) = firmware_version(&ids, &versions) {
+                info.version.clone_from(version);
             }
         }
         Err(err) => log::warn!("Software identity enumeration failed for {host}: {err}"),
@@ -1700,6 +1706,20 @@ pub enum AmtError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prefers_amt_firmware_over_other_software_components() {
+        let ids = [
+            "MEBx".into(),
+            "Intel(r) AMT: Firmware Version".into(),
+            "AMT".into(),
+        ];
+        let versions = ["0.0.0".into(), "14.0.45".into(), "16.1".into()];
+        assert_eq!(firmware_version(&ids, &versions), Some(&versions[2]));
+        assert_eq!(firmware_version(&ids[..2], &versions), Some(&versions[1]));
+        assert_eq!(firmware_version(&[], &versions), Some(&versions[0]));
+        assert_eq!(firmware_version(&ids, &[]), None);
+    }
 
     #[test]
     fn parses_md5_challenge_without_qop() {
