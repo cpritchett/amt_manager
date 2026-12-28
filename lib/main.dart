@@ -120,13 +120,13 @@ class AmtManagerApp extends ConsumerWidget {
                 return MaterialPageRoute(
                   builder: (_) => DeviceDetailScreen(device: device),
                 );
-              case 3 when !demo:
+              case 3:
                 switch (segments[2]) {
                   case 'kvm':
                     return MaterialPageRoute(
-                      builder: (_) => KvmScreen(deviceId: deviceId),
+                      builder: (_) => KvmScreen(device: device),
                     );
-                  case 'terminal':
+                  case 'terminal' when !demo:
                     return MaterialPageRoute(
                       builder: (_) => TerminalScreen(deviceId: deviceId),
                     );

@@ -1,339 +1,388 @@
-import 'package:material_ui/material_ui.dart';
-import 'package:flutter/gestures.dart'
-    show PointerScrollEvent, kPrimaryMouseButton, kSecondaryMouseButton;
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import '../models/kvm_session.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../models/device.dart';
+import '../providers/device_provider.dart';
 import '../providers/kvm_provider.dart';
-import '../services/kvm_input.dart';
-import '../services/rud_parser.dart';
-import '../widgets/kvm_video_view.dart';
+import '../widgets/kvm_input.dart';
+import '../widgets/power_dialog.dart';
 
-/// KVM remote desktop screen with WebRTC video rendering
 class KvmScreen extends ConsumerStatefulWidget {
-  final String deviceId;
-
-  const KvmScreen({super.key, required this.deviceId});
+  final AmtDevice device;
+  const KvmScreen({super.key, required this.device});
 
   @override
   ConsumerState<KvmScreen> createState() => _KvmScreenState();
 }
 
-class _KvmScreenState extends ConsumerState<KvmScreen> {
-  /// Whether keyboard input is forwarded to the device. Off by default so
-  /// typing in this app never accidentally reaches a remote machine.
-  bool _inputEnabled = false;
+class _KvmScreenState extends ConsumerState<KvmScreen>
+    with WidgetsBindingObserver {
+  final _focus = FocusNode();
+  KvmConnection? _connection;
+  late final _input = KvmInput(_send);
+  bool _busy = false, _fullscreen = false, _powerPending = false;
+  bool _leaving = false, _hasVideo = false;
+  String? _failure;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed && _connection != null) {
+      setState(_input.reset);
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _leave();
+    _focus.dispose();
+    super.dispose();
+  }
+
+  void _leave() {
+    if (_leaving) return;
+    _leaving = true;
+    _input.reset();
+    final current = _connection;
+    _connection = null;
+    if (current != null && !_busy) unawaited(_close(current));
+  }
+
+  Future<bool> _close(KvmConnection connection) async {
+    try {
+      await connection.close();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  void _send(List<int> bytes) {
+    final connection = _connection;
+    if (connection == null) return;
+    try {
+      connection.send(bytes);
+    } catch (_) {
+      scheduleMicrotask(() => _lost(connection));
+    }
+  }
+
+  void _lost(KvmConnection connection) {
+    if (_leaving || _connection != connection) return;
+    if (_busy) {
+      _failure = 'Connection lost';
+      return;
+    }
+    unawaited(_switch(connect: false, failure: 'Connection lost'));
+  }
+
+  Future<void> _switch({required bool connect, String? failure}) async {
+    if (_busy || _leaving) return;
+    final old = _connection;
+    setState(() {
+      _busy = true;
+      _hasVideo = false;
+      _input.reset();
+      _connection = null;
+      _fullscreen = false;
+      _failure = failure;
+    });
+    if (old != null && !await _close(old)) {
+      _failure = 'Could not confirm session closure';
+      connect = false;
+    }
+    if (_leaving) return;
+    if (connect) {
+      final next = ref.read(kvmFactoryProvider)();
+      setState(() => _connection = next);
+      try {
+        await next.open(widget.device, () => _lost(next));
+      } catch (_) {
+        _failure = 'Connection failed';
+      }
+      if (_leaving || _failure != null) {
+        _connection = null;
+        await _close(next);
+      }
+    }
+    if (!_leaving) {
+      setState(() => _busy = false);
+      if (_connection != null) _focus.requestFocus();
+    }
+  }
+
+  Widget _display(KvmConnection session) => session.display((pixels, image) {
+        // Keep input disabled until a frame is visible. Some relay clients can
+        // receive stream statistics without being able to decode a desktop.
+        if (!_hasVideo) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!_leaving && session == _connection && !_hasVideo) {
+              setState(() => _hasVideo = true);
+            }
+          });
+        }
+        return _input.desktop(pixels, image);
+      });
+
+  Future<void> _power() async {
+    final current = _connection;
+    if (current == null || _powerPending || _busy) return;
+    final demo = ref.read(demoModeProvider);
+    setState(() {
+      _powerPending = true;
+      _input.releaseKeys();
+      _input.releaseMouse();
+    });
+    try {
+      final choice =
+          await confirmPower(context, widget.device, demo: demo, inKvm: true);
+      if (_leaving || choice == null || current != _connection || _busy) return;
+      if (demo) {
+        _message('Preview complete. No command sent.');
+        return;
+      }
+      final ok =
+          await ref.read(kvmPowerProvider)(widget.device, choice.command);
+      if (!_leaving) {
+        _message(ok
+            ? 'Request sent to ${widget.device.name}'
+            : 'Power request failed');
+      }
+    } catch (_) {
+      if (!_leaving) _message('Power request failed');
+    } finally {
+      if (!_leaving) {
+        setState(() => _powerPending = false);
+        if (current == _connection) _focus.requestFocus();
+      }
+    }
+  }
+
+  void _message(String text) =>
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+
+  void _expand(bool value) {
+    setState(() {
+      _input.releaseMouse();
+      _fullscreen = value;
+    });
+    _focus.requestFocus();
+  }
+
+  KeyEventResult _handleKey(FocusNode node, KeyEvent event) {
+    if (_busy || _powerPending || _connection == null) {
+      return KeyEventResult.ignored;
+    }
+    if (_fullscreen && event.logicalKey == LogicalKeyboardKey.escape) {
+      if (event is KeyDownEvent) _expand(false);
+      return KeyEventResult.handled;
+    }
+    return _input.handleKey(event);
+  }
 
   @override
   Widget build(BuildContext context) {
-    final session = ref.watch(kvmSessionProvider);
-
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Remote desktop'),
-      ),
-      body: Column(
-        children: [
-          // Video display area. Wrapped in a focus scope so keyboard input
-          // can be forwarded to the device when explicitly enabled.
+    final demo = ref.watch(demoModeProvider);
+    final connected = _connection != null && !_busy;
+    final mode = !_input.keyboard && !_input.mouse
+        ? 'View only'
+        : _input.keyboard && _input.mouse
+            ? 'Keyboard + mouse'
+            : _input.keyboard
+                ? 'Keyboard'
+                : 'Mouse';
+    return PopScope(
+      canPop: !_fullscreen,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) {
+          _leave();
+        } else if (_fullscreen) {
+          _expand(false);
+        }
+      },
+      child: Scaffold(
+        backgroundColor: const Color(0xff080f1d),
+        appBar: _fullscreen
+            ? null
+            : AppBar(
+                title: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(widget.device.name, overflow: TextOverflow.ellipsis),
+                      Text(demo ? 'Offline demo' : widget.device.ipAddress,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.bodySmall),
+                    ]),
+                actions: [
+                  if (connected)
+                    Padding(
+                        padding: const EdgeInsets.only(right: 16),
+                        child: Text(mode,
+                            style: Theme.of(context).textTheme.labelMedium)),
+                ],
+              ),
+        body: Column(children: [
           Expanded(
-            child: Focus(
-              autofocus: true,
-              onKeyEvent: (node, event) {
-                _handleKeyEvent(event);
-                return KeyEventResult.ignored;
+              child: Focus(
+            focusNode: _focus,
+            onFocusChange: (focused) {
+              if (!focused) _input.releaseKeys();
+            },
+            onKeyEvent: _handleKey,
+            child: Stack(fit: StackFit.expand, children: [
+              if (_connection != null)
+                Listener(
+                    onPointerDown: (_) => _focus.requestFocus(),
+                    child: _display(_connection!))
+              else if (!_busy)
+                _startScreen(demo),
+              if (_busy)
+                const ColoredBox(
+                    color: Color(0xff080f1d),
+                    child: Center(
+                        child: CircularProgressIndicator(
+                            semanticsLabel: 'Updating KVM session'))),
+              if (_fullscreen)
+                Positioned(
+                    top: 8,
+                    right: 8,
+                    child: SafeArea(
+                        child: IconButton.filled(
+                            style: IconButton.styleFrom(
+                                backgroundColor: Colors.black87,
+                                foregroundColor: Colors.white),
+                            tooltip: 'Exit fullscreen',
+                            onPressed: () => _expand(false),
+                            icon: const Icon(Icons.fullscreen_exit_rounded)))),
+            ]),
+          )),
+          if (connected && !_fullscreen) _toolbar(),
+        ]),
+      ),
+    );
+  }
+
+  Widget _startScreen(bool demo) => Center(
+          child: SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Icon(
+              _failure == null
+                  ? Icons.desktop_windows_outlined
+                  : Icons.link_off,
+              size: 44,
+              color: const Color(0xff95bcff)),
+          const SizedBox(height: 16),
+          Text(_failure ?? (demo ? 'Offline console' : 'Remote desktop'),
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                  fontWeight: FontWeight.w600,
+                  fontSize: 22,
+                  color: Colors.white)),
+          const SizedBox(height: 6),
+          Text(
+              switch (_failure) {
+                'Connection lost' =>
+                  'If the machine restarted, wait for it to come back online.',
+                null => demo
+                    ? 'Try the controls on a simulated display.'
+                    : 'Sessions start in view-only mode.',
+                _ => 'Check the device, credentials and connection settings.',
               },
-              child: Listener(
-                // Raw pointer events give correct ordering and continuous
-                // motion: moves stream on every hover/drag, and button
-                // state is tracked explicitly so press always precedes
-                // release. (The previous GestureDetector onTap fired AFTER
-                // onTapUp, sending release-then-press — the device never
-                // saw a valid click — and onScaleUpdate only fired during
-                // drag gestures, so plain mouse movement was never sent.)
-                onPointerHover: (e) =>
-                    _sendMouseMove(_toVideoCoords(e.position)),
-                onPointerDown: (e) {
-                  final pos = _toVideoCoords(e.position);
-                  if (e.buttons == kPrimaryMouseButton) {
-                    _sendMouseButton(pos, KvmInputEncoder.buttonLeft,
-                        isDown: true);
-                  } else if (e.buttons == kSecondaryMouseButton) {
-                    _sendMouseButton(pos, KvmInputEncoder.buttonRight,
-                        isDown: true);
-                  }
-                },
-                onPointerUp: (e) {
-                  final pos = _toVideoCoords(e.position);
-                  if (e.buttons == kPrimaryMouseButton) {
-                    _sendMouseButton(pos, KvmInputEncoder.buttonLeft,
-                        isDown: false);
-                  } else if (e.buttons == kSecondaryMouseButton) {
-                    _sendMouseButton(pos, KvmInputEncoder.buttonRight,
-                        isDown: false);
-                  }
-                },
-                onPointerMove: (e) =>
-                    _sendMouseMove(_toVideoCoords(e.position)),
-                onPointerSignal: (e) {
-                  if (e is PointerScrollEvent) {
-                    final delta = (-e.scrollDelta.dy).round();
-                    if (delta != 0) {
-                      _sendMouseWheel(_toVideoCoords(e.position), delta);
-                    }
-                  }
-                },
-                behavior: HitTestBehavior.opaque,
-                child: Container(
-                  color: Colors.black,
-                  child: Center(
-                    child: switch (session.state) {
-                      KvmState.connecting => const CircularProgressIndicator(
-                          semanticsLabel: 'Connecting to KVM'),
-                      KvmState.connected ||
-                      KvmState.paused =>
-                        _buildVideoDisplay(session),
-                      _ => SingleChildScrollView(
-                          child: _buildStartScreen(context,
-                              failed: session.state == KvmState.error)),
-                    },
-                  ),
-                ),
-              ),
-            ),
-          ),
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: Color(0xffb8c8df))),
+          const SizedBox(height: 24),
+          FilledButton.icon(
+              onPressed: () => _switch(connect: true),
+              icon: Icon(_failure == null ? Icons.play_arrow : Icons.refresh),
+              label: Text(_failure == null ? 'Start KVM' : 'Try again')),
+        ]),
+      ));
 
-          // Control bar
-          if (session.state == KvmState.connected ||
-              session.state == KvmState.paused)
-            SafeArea(top: false, child: _buildControlBar(session)),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildVideoDisplay(KvmSession session) {
-    // Render decoded H.264 video from the Rust core decoder, with a stats
-    // overlay fed by the raw RUD frame stream.
-    final kvm = ref.read(kvmServiceProvider);
-    return Stack(
-      children: [
-        Positioned.fill(
-          child: KvmVideoView(frames: kvm.decodedFrames),
-        ),
-        StreamBuilder<RudFrame>(
-          stream: kvm.videoFrames,
-          builder: (context, snapshot) {
-            if (!snapshot.hasData && kvm.frameCount == 0) {
-              return const SizedBox.shrink();
+  Widget _toolbar() => Material(
+      color: Theme.of(context).colorScheme.surface,
+      child: SafeArea(
+          top: false,
+          child: LayoutBuilder(builder: (context, constraints) {
+            final compact = constraints.maxWidth < 740 ||
+                MediaQuery.textScalerOf(context).scale(14) > 17;
+            Widget action(IconData icon, String label, VoidCallback? tap,
+                {bool? selected, bool danger = false}) {
+              final colors = Theme.of(context).colorScheme;
+              final color = danger
+                  ? colors.error
+                  : selected == true
+                      ? colors.onPrimaryContainer
+                      : colors.onSurface;
+              final fill = selected == true ? colors.primaryContainer : null;
+              return Semantics(
+                  toggled: selected,
+                  child: compact
+                      ? IconButton(
+                          tooltip: label,
+                          icon: Icon(icon),
+                          onPressed: tap,
+                          style: IconButton.styleFrom(
+                              foregroundColor: color, backgroundColor: fill))
+                      : TextButton.icon(
+                          onPressed: tap,
+                          icon: Icon(icon, size: 19),
+                          label: Text(label),
+                          style: TextButton.styleFrom(
+                              foregroundColor: color, backgroundColor: fill)));
             }
-            final frame = snapshot.data;
-            return Positioned(
-              left: 8,
-              bottom: 8,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: BoxDecoration(
-                  color: Colors.black54,
-                  borderRadius: BorderRadius.circular(4),
-                ),
-                child: Text(
-                  'Frame ${kvm.frameCount}'
-                  '${frame != null ? ': ${frame.payload.length} bytes' : ''}'
-                  '${frame?.isKeyframe == true ? ' (keyframe)' : ''} · '
-                  '${kvm.keyframeCount} keyframes · ${kvm.resyncCount} resyncs',
-                  style: const TextStyle(color: Colors.white70, fontSize: 12),
-                ),
-              ),
-            );
-          },
-        ),
-      ],
-    );
-  }
 
-  Widget _buildStartScreen(BuildContext context, {required bool failed}) {
-    // Capture context before the async gap to satisfy lint rules
-    final scaffoldMessenger = ScaffoldMessenger.of(context);
-    return Column(
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: [
-        Icon(failed ? Icons.error_outline : Icons.monitor_rounded,
-            size: 56, color: const Color(0xFFA5C7FF)),
-        const SizedBox(height: 16),
-        Text(
-          failed ? 'Connection failed' : 'Ready to connect',
-          style: const TextStyle(fontSize: 18, color: Colors.white),
-        ),
-        const SizedBox(height: 24),
-        FilledButton.icon(
-          onPressed: () async {
-            try {
-              await ref
-                  .read(kvmSessionProvider.notifier)
-                  .start(widget.deviceId);
-            } catch (e) {
-              // Check mounted synchronously before using context across the async gap
-              if (mounted) {
-                scaffoldMessenger.showSnackBar(
-                  SnackBar(content: Text('Failed to start KVM: $e')),
-                );
-              }
-            }
-          },
-          icon: const Icon(Icons.play_arrow),
-          label: Text(failed ? 'Try again' : 'Start KVM'),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildControlBar(KvmSession session) {
-    final connected =
-        session.state == KvmState.connected || session.state == KvmState.paused;
-    return Container(
-      padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 16),
-      decoration: BoxDecoration(
-        color: Theme.of(context).cardColor,
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.1),
-            blurRadius: 4,
-            offset: const Offset(0, -2),
-          ),
-        ],
-      ),
-      child: Wrap(
-        spacing: 8,
-        alignment: WrapAlignment.center,
-        children: [
-          // Keyboard toggle: when enabled, physical key events are encoded
-          // and forwarded to the device through the relay tunnel.
-          FilterChip(
-            label: Text(_inputEnabled ? 'Keyboard: on' : 'Keyboard: off'),
-            selected: _inputEnabled,
-            onSelected: connected
-                ? (value) => setState(() => _inputEnabled = value)
-                : null,
-          ),
-          if (connected)
-            _controlButton(
-              Icons.stop,
-              'Stop',
-              () => ref.read(kvmSessionProvider.notifier).stop(),
-              color: Colors.red,
-            ),
-        ],
-      ),
-    );
-  }
-
-  /// Map a Flutter key event to an RFB key message and send it.
-  ///
-  /// Uses the event's produced [KeyEvent.character] when available (the
-  /// exact character including shift/caps state), mirroring the original
-  /// client's `charCodeAt(3)` rule; falls back to the lowercased key label
-  /// for named keys ('enter', 'shift left', ...). Flutter's keyLabel is
-  /// UPPERCASE for letters, so encoding from it alone would send lowercase
-  /// keysyms for every letter press.
-  void _handleKeyEvent(KeyEvent event) {
-    if (!_inputEnabled) return;
-    final kvm = ref.read(kvmServiceProvider);
-    final String label =
-        event.character ?? event.logicalKey.keyLabel.toLowerCase();
-    Uint8List? data;
-    if (event is KeyDownEvent || event is KeyRepeatEvent) {
-      data = KvmInputEncoder.encodeKey(label, isDown: true);
-    } else if (event is KeyUpEvent) {
-      data = KvmInputEncoder.encodeKey(label, isDown: false);
-    }
-    if (data != null) {
-      kvm.sendInput(data);
-    }
-  }
-
-  /// Map a pointer position (relative to the Listener) into desktop pixel
-  /// coordinates, accounting for the letterboxed video scaling.
-  ///
-  /// The video is painted centered and scaled-to-fit inside the available
-  /// area (see KvmVideoView's painter), so widget-space positions must be
-  /// un-letterboxed before being sent as absolute RFB pointer coordinates.
-  /// Falls back to the raw position when no frame has arrived yet.
-  Offset _toVideoCoords(Offset position) {
-    final box = context.findRenderObject() as RenderBox?;
-    if (box == null || !box.hasSize) return position;
-    final area = box.size;
-    // Desktop dimensions come from the most recent decoded picture; the
-    // service tracks them via the frame stream. Until one arrives, assume
-    // the widget area maps 1:1 (positions stay in range regardless).
-    final desktop = ref.read(kvmServiceProvider).desktopSize;
-    if (desktop == null || desktop.isEmpty) return position;
-    final scale = (area.width / desktop.width) < (area.height / desktop.height)
-        ? area.width / desktop.width
-        : area.height / desktop.height;
-    final destWidth = desktop.width * scale;
-    final destHeight = desktop.height * scale;
-    final offsetX = (area.width - destWidth) / 2;
-    final offsetY = (area.height - destHeight) / 2;
-    final dx = (position.dx - offsetX) / scale;
-    final dy = (position.dy - offsetY) / scale;
-    return Offset(
-      dx.clamp(0, desktop.width - 1),
-      dy.clamp(0, desktop.height - 1),
-    );
-  }
-
-  /// Send an absolute pointer move when input forwarding is enabled.
-  void _sendMouseMove(Offset position) {
-    if (!_inputEnabled) return;
-    ref
-        .read(kvmServiceProvider)
-        .sendInput(KvmInputEncoder.encodeMouseMove(position.dx, position.dy));
-  }
-
-  /// Send a button press/release at the given position.
-  void _sendMouseButton(Offset position, int button, {required bool isDown}) {
-    if (!_inputEnabled) return;
-    ref.read(kvmServiceProvider).sendInput(KvmInputEncoder.encodeMouseButton(
-          position.dx,
-          position.dy,
-          button,
-          isDown: isDown,
-        ));
-  }
-
-  /// Send a wheel scroll at the last known pointer position. RFB wheel
-  /// events are pairs (bit set, bit cleared), so two messages go out.
-  void _sendMouseWheel(Offset position, int delta) {
-    if (!_inputEnabled || delta == 0) return;
-    final kvm = ref.read(kvmServiceProvider);
-    for (final msg
-        in KvmInputEncoder.encodeMouseWheel(position.dx, position.dy, delta)) {
-      kvm.sendInput(msg);
-    }
-  }
-
-  Widget _controlButton(IconData icon, String label, VoidCallback onPressed,
-      {Color? color}) {
-    return InkWell(
-      onTap: onPressed,
-      borderRadius: BorderRadius.circular(8),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        decoration: BoxDecoration(
-          color: (color ?? Theme.of(context).colorScheme.primaryContainer)
-              .withValues(alpha: 0.3),
-          borderRadius: BorderRadius.circular(8),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 24, color: color),
-            const SizedBox(height: 2),
-            Text(label, style: const TextStyle(fontSize: 10)),
-          ],
-        ),
-      ),
-    );
-  }
+            return Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Center(
+                    child: Wrap(
+                        alignment: WrapAlignment.center,
+                        spacing: compact ? 2 : 6,
+                        children: [
+                      action(
+                          Icons.keyboard_outlined,
+                          'Keyboard',
+                          !_hasVideo
+                              ? null
+                              : () {
+                                  setState(() {
+                                    _input.keyboard = !_input.keyboard;
+                                    if (!_input.keyboard) _input.releaseKeys();
+                                  });
+                                  _focus.requestFocus();
+                                },
+                          selected: _input.keyboard),
+                      action(
+                          Icons.mouse_outlined,
+                          'Mouse',
+                          !_hasVideo
+                              ? null
+                              : () {
+                                  setState(() {
+                                    _input.mouse = !_input.mouse;
+                                    if (!_input.mouse) _input.releaseMouse();
+                                  });
+                                  _focus.requestFocus();
+                                },
+                          selected: _input.mouse),
+                      action(Icons.fullscreen_rounded, 'Fullscreen',
+                          () => _expand(true)),
+                      action(Icons.power_settings_new, 'Power',
+                          _powerPending ? null : _power),
+                      action(Icons.refresh_rounded, 'Reconnect',
+                          _powerPending ? null : () => _switch(connect: true)),
+                      action(Icons.stop_circle_outlined, 'Stop',
+                          () => _switch(connect: false),
+                          danger: true),
+                    ])));
+          })));
 }

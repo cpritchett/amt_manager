@@ -11,6 +11,7 @@ import '../services/relay_trust.dart';
 import '../services/storage_service.dart';
 import '../widgets/certificate_dialog.dart';
 import '../widgets/hardware.dart';
+import '../widgets/power_dialog.dart';
 
 /// Device detail screen — shows device info and action buttons
 class DeviceDetailScreen extends ConsumerStatefulWidget {
@@ -111,11 +112,9 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
       _action(
           Icons.monitor_outlined,
           'KVM',
-          'Remote desktop',
-          demo
-              ? null
-              : () => Navigator.pushNamed(
-                  context, '/device/${Uri.encodeComponent(device.id)}/kvm')),
+          demo ? 'Try the offline console' : 'Remote desktop',
+          () => Navigator.pushNamed(
+              context, '/device/${Uri.encodeComponent(device.id)}/kvm')),
       _action(
           Icons.terminal_rounded,
           'Terminal',
@@ -294,50 +293,8 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
   Future<void> _showPowerDialog() async {
     final target = device;
     final demo = ref.read(demoModeProvider);
-    final choice = await showDialog<_PowerChoice>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-              title: Text('Power controls for ${target.name}'),
-              scrollable: true,
-              content: SizedBox(
-                  width: 360,
-                  child: Column(mainAxisSize: MainAxisSize.min, children: [
-                    for (final choice in _PowerChoice.values)
-                      ListTile(
-                          leading: Icon(choice.icon),
-                          title: Text(choice.label),
-                          onTap: () => Navigator.pop(ctx, choice)),
-                  ])),
-              actions: [
-                TextButton(
-                    onPressed: () => Navigator.pop(ctx),
-                    child: const Text('Cancel'))
-              ],
-            ));
+    final choice = await confirmPower(context, target, demo: demo);
     if (!mounted || choice == null) return;
-    final confirmed = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-              scrollable: true,
-              title: Text('${choice.label} ${target.name}?'),
-              content: Text(
-                  '${target.ipAddress}:${target.managementPort}\n\n${choice.effect}${demo ? '\n\nOffline demo. No command will be sent.' : ''}'),
-              actions: [
-                TextButton(
-                    autofocus: true,
-                    onPressed: () => Navigator.pop(ctx, false),
-                    child: const Text('Cancel')),
-                FilledButton(
-                    style: choice.forced
-                        ? FilledButton.styleFrom(
-                            backgroundColor: Theme.of(ctx).colorScheme.error,
-                            foregroundColor: Theme.of(ctx).colorScheme.onError)
-                        : null,
-                    onPressed: () => Navigator.pop(ctx, true),
-                    child: Text(choice.label)),
-              ],
-            ));
-    if (!mounted || confirmed != true) return;
     if (demo) {
       _showMessage('Preview complete. No command sent.');
       return;
@@ -711,20 +668,4 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
       ),
     );
   }
-}
-
-enum _PowerChoice {
-  on('Power on', 'On', Icons.power_settings_new,
-      'Request that this machine start.'),
-  shutdown('Shut down', 'GracefulShutdown', Icons.power_off_outlined,
-      'Ask the operating system to shut down. Running services will stop.'),
-  restart('Force restart', 'ForceRestart', Icons.restart_alt,
-      'Restart immediately. Unsaved work may be lost.'),
-  off('Force off', 'ForceOff', Icons.power_off,
-      'Cut power immediately. Unsaved work may be lost.');
-
-  const _PowerChoice(this.label, this.command, this.icon, this.effect);
-  final String label, command, effect;
-  final IconData icon;
-  bool get forced => this == restart || this == off;
 }

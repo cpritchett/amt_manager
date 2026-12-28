@@ -114,7 +114,7 @@ void main() {
       expect(data[1], 0); // no buttons
       expect((data[2] << 8) | data[3], 300);
       expect((data[4] << 8) | data[5], 200);
-      expect(data.length, 7);
+      expect(data, [5, 0, 1, 44, 0, 200]);
     });
 
     test('clamps out-of-range coordinates', () {

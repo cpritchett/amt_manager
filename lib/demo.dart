@@ -8,6 +8,8 @@ import 'package:material_ui/material_ui.dart';
 import 'main.dart' show AmtManagerApp;
 import 'models/device.dart';
 import 'providers/device_provider.dart';
+import 'providers/kvm_provider.dart';
+import 'widgets/kvm_preview.dart';
 
 void main() => runApp(const OfflineDemo());
 
@@ -18,6 +20,7 @@ class OfflineDemo extends StatelessWidget {
   Widget build(BuildContext context) => ProviderScope(
         overrides: [
           demoModeProvider.overrideWithValue(true),
+          kvmFactoryProvider.overrideWithValue(KvmPreview.new),
           devicesProvider.overrideWith(_SampleDevices.new),
         ],
         child: const AmtManagerApp(),

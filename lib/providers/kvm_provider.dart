@@ -1,108 +1,66 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+
 import '../bridge/frb_generated.dart';
 import '../models/device.dart';
-import '../models/kvm_session.dart';
-import '../providers/device_provider.dart';
+import '../services/amt_service.dart';
 import '../services/kvm_service.dart';
 import '../services/storage_service.dart';
+import '../widgets/kvm_video_view.dart';
 
-/// Provider for KVM session management
-final kvmServiceProvider = Provider<KvmService>((ref) => KvmService());
+/// Each attempt owns a fresh transport, decoder and frame subscriptions.
+final kvmFactoryProvider =
+    Provider<KvmConnection Function()>((ref) => _LiveKvm.new);
+final kvmPowerProvider = Provider((ref) => AmtService().powerAction);
 
-final kvmSessionProvider = NotifierProvider<KvmSessionNotifier, KvmSession>(
-  KvmSessionNotifier.new,
-);
+typedef DesktopBuilder = Widget Function(Size pixels, Widget image);
 
-class KvmSessionNotifier extends Notifier<KvmSession> {
-  KvmService? _kvmService;
+abstract interface class KvmConnection {
+  Future<void> open(AmtDevice target, VoidCallback disconnected);
+  Future<void> close();
+  void send(List<int> bytes);
+  Widget display(DesktopBuilder desktop);
+}
+
+class _LiveKvm implements KvmConnection {
+  final _service = KvmService();
 
   @override
-  KvmSession build() => const KvmSession(
-        sessionId: '',
-        deviceId: '',
-        state: KvmState.disconnected,
-      );
-
-  /// Start a KVM session for the given device.
-  ///
-  /// Uses a direct CIRA connection to the device when the Rust core is
-  /// available (desktop mode); falls back to the relay server otherwise
-  /// (mobile mode).
-  Future<void> start(String deviceId) async {
-    state = state.copyWith(state: KvmState.connecting);
-
-    try {
-      // Reuse the provider-managed KvmService instance: the KVM screen reads
-      // decodedFrames from kvmServiceProvider, so creating a second service
-      // here would leave the UI subscribed to a stream that never receives
-      // frames (black screen).
-      _kvmService = ref.read(kvmServiceProvider);
-      final KvmSession session;
-      if (RustLib.instance.initialized) {
-        session = await _startDirect(deviceId, _kvmService!);
-      } else {
-        final relayUrl = await _getRelayServerUrl() ?? 'https://localhost:3001';
-        session = await _kvmService!.startSession(deviceId, relayUrl);
-      }
-      state = session;
-    } catch (e) {
-      state = state.copyWith(state: KvmState.error);
-      rethrow;
-    }
-  }
-
-  /// Resolve device credentials and open a direct CIRA KVM stream.
-  Future<KvmSession> _startDirect(String deviceId, KvmService service) async {
-    final devices = ref.read(devicesProvider).devices;
-    final AmtDevice? device =
-        devices.where((d) => d.id == deviceId).firstOrNull;
-    if (device == null) {
-      throw Exception('Device $deviceId not found');
-    }
+  Future<void> open(AmtDevice target, VoidCallback disconnected) async {
+    _service.onDisconnected = disconnected;
     final storage = StorageService();
     await storage.init();
-    final credential = await storage.getCredential(deviceId);
-    final password = await storage.getPassword(deviceId);
-    if (password == null) {
-      throw Exception('No credentials found for device ${device.name}');
+    if (!RustLib.instance.initialized) {
+      final url = await storage.getRelayServerUrl();
+      if (url == null) throw StateError('No relay configured');
+      await _service.startSession(target.id, url);
+      return;
     }
-    return service.startDirectSession(
-      deviceId,
-      host: device.ipAddress,
+    final credential = await storage.getCredential(target.id);
+    final password = await storage.getPassword(target.id);
+    if (password == null) throw StateError('No saved credentials');
+    await _service.startDirectSession(
+      target.id,
+      host: target.ipAddress,
       username: credential?.username,
       password: password,
-      useTls: device.useTls,
-      certFingerprint: device.certFingerprint.isNotEmpty
-          ? device.certFingerprint
-          : await storage.getDeviceCertFingerprint(deviceId),
+      useTls: target.useTls,
+      certFingerprint: target.certFingerprint.isNotEmpty
+          ? target.certFingerprint
+          : await storage.getDeviceCertFingerprint(target.id),
     );
   }
 
-  /// Stop the current KVM session
-  Future<void> stop() async {
-    if (_kvmService != null && state.sessionId.isNotEmpty) {
-      await _kvmService!.stopSession();
-    }
-    state = const KvmSession(
-      sessionId: '',
-      deviceId: '',
-      state: KvmState.disconnected,
-    );
-  }
+  @override
+  Widget display(DesktopBuilder desktop) => KvmVideoView(
+        key: ObjectKey(_service),
+        service: _service,
+        desktop: desktop,
+      );
 
-  /// Pause/resume the stream
-  Future<void> togglePause() async {
-    if (state.state == KvmState.connected) {
-      state = state.copyWith(state: KvmState.paused);
-    } else if (state.state == KvmState.paused) {
-      state = state.copyWith(state: KvmState.connected);
-    }
-  }
+  @override
+  void send(List<int> bytes) => _service.sendInput(bytes);
 
-  /// Get relay server URL from storage service
-  Future<String?> _getRelayServerUrl() async {
-    final storage = StorageService();
-    await storage.init();
-    return await storage.getRelayServerUrl();
-  }
+  @override
+  Future<void> close() => _service.stopSession();
 }
