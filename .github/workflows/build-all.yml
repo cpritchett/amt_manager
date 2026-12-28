@@ -30,15 +30,13 @@ jobs:
         run: cargo install flutter_rust_bridge_codegen --locked --version 2.13.0
       
       - name: Generate bindings
-        working-directory: amt_manager
         run: flutter_rust_bridge_codegen generate
       
       - name: Build Rust core
-        working-directory: amt_manager/rust-core
+        working-directory: rust-core
         run: cargo build --release
       
       - name: Build Flutter app
-        working-directory: amt_manager
         run: |
           flutter pub get
           flutter build macos --release
@@ -47,7 +45,7 @@ jobs:
         uses: actions/upload-artifact@v5
         with:
           name: amt_manager-macos
-          path: amt_manager/build/macos/**/*.app
+          path: build/macos/**/*.app
           retention-days: 30
 
   build-desktop-linux:
@@ -73,15 +71,13 @@ jobs:
         run: cargo install flutter_rust_bridge_codegen --locked --version 2.13.0
       
       - name: Generate bindings
-        working-directory: amt_manager
         run: flutter_rust_bridge_codegen generate
       
       - name: Build Rust core
-        working-directory: amt_manager/rust-core
+        working-directory: rust-core
         run: cargo build --release
       
       - name: Build Flutter app
-        working-directory: amt_manager
         run: |
           flutter pub get
           flutter build linux --release
@@ -90,7 +86,7 @@ jobs:
         uses: actions/upload-artifact@v5
         with:
           name: amt_manager-linux
-          path: amt_manager/build/linux/**/*.tar.xz
+          path: build/linux/**/*.tar.xz
           retention-days: 30
 
   build-desktop-windows:
@@ -111,16 +107,14 @@ jobs:
         run: cargo install flutter_rust_bridge_codegen --locked --version 2.13.0
       
       - name: Generate bindings
-        working-directory: amt_manager
         shell: bash
         run: flutter_rust_bridge_codegen generate
       
       - name: Build Rust core
-        working-directory: amt_manager/rust-core
+        working-directory: rust-core
         run: cargo build --release
       
       - name: Build Flutter app
-        working-directory: amt_manager
         run: |
           flutter pub get
           flutter build windows --release
@@ -129,7 +123,7 @@ jobs:
         uses: actions/upload-artifact@v5
         with:
           name: amt_manager-windows
-          path: amt_manager/build/windows/**/*.exe
+          path: build/windows/**/*.exe
           retention-days: 30
 
   build-android:
@@ -161,15 +155,12 @@ jobs:
         run: cargo install flutter_rust_bridge_codegen --locked --version 2.13.0
       
       - name: Generate bindings
-        working-directory: amt_manager
         run: flutter_rust_bridge_codegen generate
       
       - name: Build Rust core for Android
-        working-directory: amt_manager
         run: ./scripts/build-android-rust.sh
       
       - name: Build Flutter APK
-        working-directory: amt_manager
         run: |
           flutter pub get
           flutter build apk --release
@@ -178,7 +169,7 @@ jobs:
         uses: actions/upload-artifact@v5
         with:
           name: amt_manager-android
-          path: amt_manager/build/app/outputs/flutter-apk/*.apk
+          path: build/app/outputs/flutter-apk/*.apk
           retention-days: 30
 
   build-ios:
@@ -201,15 +192,12 @@ jobs:
         run: cargo install flutter_rust_bridge_codegen --locked --version 2.13.0
       
       - name: Generate bindings
-        working-directory: amt_manager
         run: flutter_rust_bridge_codegen generate
       
       - name: Build Rust core for iOS
-        working-directory: amt_manager
         run: ./scripts/build-ios-rust.sh
       
       - name: Build Flutter iOS (no codesign)
-        working-directory: amt_manager
         run: |
           flutter pub get
           flutter build ios --release --no-codesign
@@ -218,7 +206,7 @@ jobs:
         uses: actions/upload-artifact@v5
         with:
           name: amt_manager-ios
-          path: amt_manager/build/ios/Runner.xcarchive
+          path: build/ios/Runner.xcarchive
           retention-days: 30
 
   build-relay-server:
@@ -231,14 +219,14 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
       
       - name: Build relay server
-        working-directory: amt_manager/relay-server
+        working-directory: relay-server
         run: cargo build --release
       
       - name: Upload relay server artifact
         uses: actions/upload-artifact@v5
         with:
           name: amt_manager-relay-linux
-          path: amt_manager/relay-server/target/release/amt_manager-relay
+          path: relay-server/target/release/amt_manager-relay
           retention-days: 30
 
   create-release:
