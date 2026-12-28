@@ -18,9 +18,17 @@ flutter run -d macos -t lib/demo.dart
 
 Replace `macos` with your Flutter device ID as needed. The demo skips
 discovery, storage and native core initialization. Try the Manual filter,
-search for `NUC` and open Power on a sample device. Confirming a preview
-sends no command. Other live controls are disabled. Restart with
-`lib/main.dart` to manage real devices.
+search for `NUC` and open a sample device.
+
+- Choose **KVM → Start KVM**, then enable **Mouse** or **Keyboard**.
+  Click, scroll or press a physical key to see the counters change. The
+  simulated display counts presses without showing the characters you type.
+- Choose **Reconnect** to clear the counters and return to view-only mode.
+- Open **Power** and preview a restart. Confirming sends no command.
+
+![The offline KVM input monitor](docs/images/kvm.png)
+
+Restart with `lib/main.dart` to manage real devices.
 
 ## In a homelab
 
@@ -237,15 +245,28 @@ Honest description of what is and isn't protected:
 | Power management | Supported | On / ForceOff / GracefulShutdown / ForceRestart via `AMT_PowerService` RequestState |
 | Device removal | Supported | Deletes local credential + relay-side device record |
 | Serial-over-LAN (SOL) | Experimental | Real session via relay `/api/serial/start` + WebSocket tunnel into the xterm UI; the relay requires a pinned device certificate and performs a CIRA handshake on TLS redirection port 16995. Requires a reachable AMT device with SOL configured. The baud-rate menu is informational only — SOL uses the speed configured on the device |
-| KVM | Experimental | Direct CIRA stream from the Flutter UI on desktop (Rust core opens the redirection session; H.264 decoding runs through openh264 when the native library is available), with a relay fallback (`/api/kvm/start` + WebSocket bridge) for mobile. Input event framing is provisional until verified against real hardware |
+| KVM | Experimental | Direct CIRA/RFB through the Rust core, with a relay fallback (`/api/kvm/start` + WebSocket bridge). Device input and reconnect still need firmware validation. |
 | IDER | Experimental | Attach/detach ISO flow on the device detail screen via `IderService`; prefers the relay `/api/ider/start` and `/api/ider/stop` routes (works on all platforms) and falls back to the native core for direct desktop connections. Requires a reachable AMT device with IDER configured |
 | Certificate management UI | Supported | Device detail screen shows the observed certificate fingerprint, flags pin mismatches, and supports trust-on-first-use pinning plus unpin; pins are enforced on direct connections and by the relay (pinned-TLS redirection and WS-MAN proxy) |
 | Scripting / MeshCommander scripts | Not implemented | No equivalent of MeshCommander's script runner |
 | TLS certificate pinning | Supported (required) | `CertPolicy::Pin` / `CertPolicy::PinOnly` enforce the SHA-256 leaf fingerprint after every response; unpinned devices are rejected by proxied WS-MAN and CIRA redirection |
 
-The KVM **Keyboard** toggle currently enables both keyboard and mouse input.
-See the [KVM session controls roadmap](ROADMAP.md#kvm-session-controls) for
-planned controls and ideas under evaluation.
+### Using KVM
+
+Sessions start in **View only**, with local input forwarding off. The direct
+Rust client still sends one synthetic Ctrl press and release to wake the AMT
+video stream on the first refresh. Once video appears, enable **Mouse** and
+**Keyboard** independently. Tap the display to focus it. Switching away from
+the app releases held input and restores view-only mode. **Fullscreen** fills
+the app window. Use Escape, Back or the exit icon to return.
+
+**Power** shows the connected device and asks for confirmation. A restart can
+interrupt video. **Reconnect** closes the current session and opens a new one
+for the same device. **Stop** ends the session and leaves the viewer open.
+
+Clients without a native decoder can receive relay statistics only. The
+offline demo exercises controls locally and does not emulate AMT firmware.
+[Track hardware validation and deferred KVM features in issue #9](https://github.com/nlistgarten/amt_manager/issues/9).
 
 ## Current implementation status
 

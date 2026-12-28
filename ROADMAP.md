@@ -113,32 +113,13 @@ stable, feature-complete cross-platform AMT manager.
 
 ### KVM session controls
 
-Keep each control hidden until it works on the current platform and connection
-path. Test direct and relay sessions separately.
+Track direct and relay hardware qualification in
+[upstream issue #9](https://github.com/nlistgarten/amt_manager/issues/9).
+The [offline preview](README.md#using-kvm) covers local interaction only.
 
-- [ ] **Mouse** — The Keyboard toggle currently forwards both keyboard and
-  pointer input. Give the mouse its own toggle so an operator can move and
-  click without forwarding keystrokes. Start in view-only mode and release
-  held buttons when control ends.
-- [ ] **Power** — Reuse the device page’s power menu and confirmation inside
-  KVM. Show the connected machine’s name and address. Cancelling must leave
-  the session untouched. Explain a dropped connection after a restart.
-- [ ] **Fullscreen** — Expand the remote display, keep pointer coordinates
-  aligned with the video and provide a visible way back to the window.
-- [ ] **Reconnect** — Replace the old Reset Session action, which only stopped
-  the stream. Close the old session before reconnecting to the same device.
-  Return to view-only mode and offer a retry if reconnecting fails.
-
-#### Ideas to evaluate
-
-- [ ] **Share Screen** — Explore letting a second operator watch the remote
-  console. Require an explicit invitation, show who is watching and let the
-  operator revoke access. Keep the viewer read-only and end sharing when the
-  session closes.
-- [ ] **File Transfer** — Determine whether the goal is to mount installation
-  media or copy files into a running OS. For media, explore a shortcut to the
-  existing IDER flow. For file copies, identify a supported transport and
-  permissions model before promising uploads or downloads.
+- [ ] **Screen sharing** — Define invitation, read-only access and revocation.
+- [ ] **File transfer** — Clarify whether operators need virtual media via
+  IDER or a separate transport for copying files into a running guest.
 
 ### Scripting
 
