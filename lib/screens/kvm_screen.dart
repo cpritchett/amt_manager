@@ -147,7 +147,10 @@ class _KvmScreenState extends ConsumerState<KvmScreen>
           await confirmPower(context, widget.device, demo: demo, inKvm: true);
       if (_leaving || choice == null || current != _connection || _busy) return;
       if (demo) {
-        _message('Preview complete. No command sent.');
+        if (current is SimulatedKvm) {
+          setState(_input.reset);
+          current.simulatePower(choice);
+        }
         return;
       }
       final ok =

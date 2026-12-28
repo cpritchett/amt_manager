@@ -20,13 +20,22 @@ Replace `macos` with your Flutter device ID as needed. The demo skips
 discovery, storage and native core initialization. Try the Manual filter,
 search for `NUC` and open a sample device.
 
-- Choose **KVM → Start KVM**, then enable **Mouse** or **Keyboard**.
-  Click, scroll or press a physical key to see the counters change. The
-  simulated display counts presses without showing the characters you type.
-- Choose **Reconnect** to clear the counters and return to view-only mode.
-- Open **Power** and preview a restart. Confirming sends no command.
+Choose **KVM → Start KVM**. Enable **Keyboard** and **Mouse** to interact
+with the simulated desktop. Drag a title bar or use the square and close
+buttons. Click a dock icon or press Tab to switch apps.
 
-![The offline KVM input monitor](docs/images/kvm.png)
+- **Notes** lets you type, edit and scroll through a note.
+- **Sketch** lets you draw with the mouse. Pick a color or press 1–5.
+  Undo the last stroke with the arrow button or Backspace.
+- **Terminal** understands `help`, `hostname`, `cat notes.txt` and a few
+  other built-in commands. It has no access to a real shell or files.
+- **Power** inside KVM simulates shutdown, startup and restart locally.
+
+Typed text is visible on the simulated screen. Use sample text only.
+The desktop lives in memory. **Reconnect** clears the session and returns
+to view-only mode. **Stop** or leaving KVM also discards your work.
+
+![The offline KVM desktop with Notes open](docs/images/kvm.png)
 
 Restart with `lib/main.dart` to manage real devices.
 

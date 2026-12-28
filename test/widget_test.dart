@@ -1,7 +1,7 @@
 import 'dart:io' show Directory;
 import 'dart:typed_data' show Uint8List;
 
-import 'package:flutter/services.dart' show MethodChannel;
+import 'package:flutter/services.dart' show MethodChannel, LogicalKeyboardKey;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -238,16 +238,27 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Start KVM'));
     await tester.pumpAndSettle();
-    expect(find.text('Input monitor'), findsOneWidget);
+    expect(find.text('Type a note…'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
+    await tester.tapAt(tester.getCenter(find.text('Terminal')));
+    await tester.pumpAndSettle();
+    expect(find.text('Type a note…'), findsOneWidget);
+    expect(find.text('Terminal'), findsOneWidget);
+    await tester.tap(find.text('Keyboard'));
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
+    await tester.pumpAndSettle();
+    expect(find.text('Type a note…'), findsNothing);
     await tester.tap(find.text('Mouse'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Input monitor'));
+    await tester.tapAt(tester.getCenter(find.text('Terminal')));
     await tester.pumpAndSettle();
-    expect(find.text('1'), findsOneWidget);
+    expect(find.text('Terminal'), findsNWidgets(3));
     await tester.tap(find.text('Reconnect'));
     await tester.pumpAndSettle();
     expect(find.text('View only'), findsOneWidget);
-    expect(find.text('0'), findsNWidgets(3));
+    expect(find.text('Terminal'), findsOneWidget);
+    expect(find.text('Type a note…'), findsOneWidget);
     await tester.tap(find.text('Power'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Force restart'));
@@ -256,7 +267,9 @@ void main() {
     expect(find.textContaining('No command will be sent'), findsOneWidget);
     await tester.tap(find.text('Force restart'));
     await tester.pumpAndSettle();
-    expect(find.text('Preview complete. No command sent.'), findsOneWidget);
+    expect(find.text('Starting Atlas…'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('Try your desktop'), findsOneWidget);
   });
 
   testWidgets(

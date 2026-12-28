@@ -7,6 +7,7 @@ import '../services/amt_service.dart';
 import '../services/kvm_service.dart';
 import '../services/storage_service.dart';
 import '../widgets/kvm_video_view.dart';
+import '../widgets/power_dialog.dart';
 
 /// Each attempt owns a fresh transport, decoder and frame subscriptions.
 final kvmFactoryProvider =
@@ -20,6 +21,10 @@ abstract interface class KvmConnection {
   Future<void> close();
   void send(List<int> bytes);
   Widget display(DesktopBuilder desktop);
+}
+
+abstract interface class SimulatedKvm implements KvmConnection {
+  void simulatePower(PowerChoice choice);
 }
 
 class _LiveKvm implements KvmConnection {
