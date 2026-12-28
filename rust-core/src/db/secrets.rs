@@ -3,9 +3,9 @@
 //! Stores device credentials encrypted at rest with:
 //! - AES-256-GCM encryption of sensitive fields (password, certificate PEM)
 //! - Master key stored in the OS keychain (Keychain / DPAPI / libsecret)
-//! - A plain SQLite database file for structured storage
+//! - A plain `SQLite` database file for structured storage
 //!
-//! Note: the database file itself is *not* encrypted by SQLite — only the
+//! Note: the database file itself is *not* encrypted by `SQLite` — only the
 //! sensitive columns are encrypted with the master key before they reach the
 //! file. The file location can be overridden with `AMT_MANAGER_DB_PATH`.
 
@@ -127,7 +127,7 @@ impl SecretStore {
 
     /// Open or create the encrypted credential store at an explicit path.
     // Kept `async` so callers do not need to change if real async I/O is added.
-    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    #[allow(clippy::unused_async)]
     pub async fn open(db_path: &str) -> Result<Self, StoreError> {
         let master_key = Self::get_or_create_master_key()?;
 
