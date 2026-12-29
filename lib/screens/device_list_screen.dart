@@ -4,12 +4,14 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'group_refresh_screen.dart';
 import '../models/capabilities.dart';
 import '../models/credential.dart';
 import '../models/device.dart';
 import '../models/inventory_view.dart';
 import '../providers/capability_provider.dart';
 import '../providers/device_provider.dart';
+import '../providers/storage_provider.dart';
 import '../services/amt_service.dart';
 import '../services/discovery_service.dart';
 import '../services/manual_device_service.dart';
@@ -260,6 +262,7 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
       ),
       onChanged: ref.read(searchQueryProvider.notifier).setQuery,
     );
+    final saved = devices.where((d) => demo || d.isManual).toList();
     final actions = Wrap(
         alignment: WrapAlignment.center,
         spacing: 10,
@@ -308,7 +311,21 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
                       ),
                     ],
                   ),
-                  if (!demo && state.devices.isNotEmpty) actions,
+                  if (state.devices.isNotEmpty)
+                    Wrap(spacing: 10, runSpacing: 6, children: [
+                      if (saved.isNotEmpty)
+                        OutlinedButton.icon(
+                            onPressed: state.isLoading
+                                ? null
+                                : () => Navigator.push(
+                                    context,
+                                    MaterialPageRoute<void>(
+                                        builder: (_) => GroupRefreshScreen(
+                                            devices: saved))),
+                            icon: const Icon(Icons.checklist_rounded, size: 19),
+                            label: const Text('Check devices')),
+                      if (!demo) actions,
+                    ]),
                 ]),
             if (state.devices.isNotEmpty || filtered) ...[
               SizedBox(height: wide ? 18 : 12),
@@ -344,7 +361,12 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
             if (state.isLoading) ...[
               const SizedBox(height: 12),
               const LinearProgressIndicator(
-                  semanticsLabel: 'Discovering AMT devices')
+                  semanticsLabel: 'Discovering AMT devices'),
+              Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton(
+                      onPressed: ref.read(devicesProvider.notifier).discardScan,
+                      child: const Text('Discard scan results')))
             ],
             if (state.error != null) ...[
               const SizedBox(height: 12),
@@ -373,12 +395,8 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
                               TextButton.icon(
                                   style: TextButton.styleFrom(
                                       foregroundColor: colors.onErrorContainer),
-                                  onPressed: () => ref
-                                      .read(devicesProvider.notifier)
-                                      .refresh(
-                                          range: state.failedScan!.isEmpty
-                                              ? null
-                                              : state.failedScan),
+                                  onPressed: () =>
+                                      _reviewScope(state.failedScan!),
                                   icon: const Icon(Icons.refresh),
                                   label: Text(FlowText.retry.of(context))),
                           ]))),
@@ -429,8 +447,7 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
                         icon: const Icon(Icons.refresh_rounded),
                         onPressed: state.isLoading
                             ? null
-                            : () =>
-                                ref.read(devicesProvider.notifier).refresh()),
+                            : () => _showAdvancedScanDialog(context)),
                     IconButton(
                         tooltip: 'Settings',
                         icon: const Icon(Icons.settings_outlined),
@@ -471,7 +488,7 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
                                               ? 'Scan incomplete'
                                               : FlowText.empty.of(context),
                                       subtitle: state.isLoading
-                                          ? 'Checking the local network for Intel AMT.'
+                                          ? 'Waiting for the reviewed scan to finish.'
                                           : 'Scan your management network or add a device by hostname or IP address.'))
                             else if (pending == 0)
                               SliverToBoxAdapter(
@@ -544,6 +561,63 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
             ])));
   }
 
+  Future<void> _reviewScope(String range) async {
+    final direct = DiscoveryService.direct;
+    String? relay;
+    try {
+      if (!direct) relay = await ref.read(storageProvider).getRelayServerUrl();
+    } catch (_) {
+      relay = null;
+    }
+    if (!mounted) return;
+    final endpoint = Uri.tryParse(relay ?? '');
+    final configured = direct ||
+        (endpoint != null &&
+            endpoint.scheme == 'https' &&
+            endpoint.host.isNotEmpty);
+    final proceed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+                title: const Text('Review network scope'),
+                scrollable: true,
+                content: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                          direct
+                              ? 'From this device'
+                              : configured
+                                  ? 'From relay ${endpoint!.host}:${endpoint.port}'
+                                  : 'Configure an HTTPS relay in Settings first.',
+                          style: Theme.of(ctx).textTheme.titleMedium),
+                      const SizedBox(height: 12),
+                      Text(range.isEmpty
+                          ? 'Automatic local subnet and local multicast'
+                          : range),
+                      if (!direct)
+                        const Text(
+                            'Use a current relay. Older versions may also send local multicast. The relay returns its full inventory.'),
+                      const SizedBox(height: 12),
+                      const Text(
+                          'Only scan networks you administer. Discarding results keeps the current list. Requests already sent may finish.'),
+                    ]),
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.pop(ctx, false),
+                      child: const Text('Cancel')),
+                  FilledButton(
+                      onPressed:
+                          configured ? () => Navigator.pop(ctx, true) : null,
+                      child: const Text('Start scan')),
+                ]));
+    if (mounted && proceed == true) {
+      await ref
+          .read(devicesProvider.notifier)
+          .refresh(range: range.isEmpty ? null : range, relay: relay);
+    }
+  }
+
   void _showAdvancedScanDialog(BuildContext context) {
     final rangeController = TextEditingController();
     String? errorText;
@@ -562,9 +636,7 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
               }
             }
             Navigator.pop(ctx);
-            await ref.read(devicesProvider.notifier).refresh(
-                  range: range.isEmpty ? null : range,
-                );
+            await _reviewScope(range);
           }
 
           return AlertDialog(
