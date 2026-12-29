@@ -11,6 +11,7 @@
 
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce};
+#[cfg(not(target_os = "android"))]
 use keyring::Entry;
 use rand::random;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -22,6 +23,7 @@ use uuid::Uuid;
 // Database Schema
 // ============================================================================
 
+#[cfg(any(test, not(target_os = "android")))]
 const SCHEMA: &str = r"
 CREATE TABLE IF NOT EXISTS credentials (
     id TEXT PRIMARY KEY,
@@ -119,6 +121,7 @@ pub struct SecretStore {
     master_key: Vec<u8>,
 }
 
+#[cfg(not(target_os = "android"))]
 static FIRST_OPEN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 impl SecretStore {
@@ -127,6 +130,7 @@ impl SecretStore {
         Self::open(&default_db_path().to_string_lossy()).await
     }
 
+    #[cfg(not(target_os = "android"))]
     /// Open or create the encrypted credential store at an explicit path.
     // Kept `async` so callers do not need to change if real async I/O is added.
     // Newer Clippy versions split this diagnostic into two lints.
@@ -163,6 +167,14 @@ impl SecretStore {
         Ok(Self { db, master_key })
     }
 
+    // keyring 1.x has no Android backend. Never substitute a file-backed
+    // key or create a new native database on this platform.
+    #[cfg(target_os = "android")]
+    #[allow(clippy::unused_async)]
+    pub async fn open(_db_path: &str) -> Result<Self, StoreError> {
+        Err(StoreError::UnsupportedKeyring)
+    }
+
     /// Build a store from an explicit master key (used by tests and callers
     /// that manage their own key material).
     #[cfg(test)]
@@ -176,6 +188,7 @@ impl SecretStore {
         Ok(Self { db, master_key })
     }
 
+    #[cfg(not(target_os = "android"))]
     fn resolve_key(
         populated: bool,
         read: impl Fn() -> Result<String, keyring::Error>,
@@ -406,6 +419,10 @@ pub struct CredentialEntry {
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
+    #[cfg(target_os = "android")]
+    #[error("Native keyring unavailable on Android. Use Flutter secure storage.")]
+    UnsupportedKeyring,
+
     #[error("Database error: {0}")]
     Database(#[from] rusqlite::Error),
 
@@ -415,6 +432,7 @@ pub enum StoreError {
     #[error("Decryption failed: {0}")]
     Decryption(String),
 
+    #[cfg(not(target_os = "android"))]
     #[error("Cannot access the credential key. Unlock the keychain and retry.")]
     Keychain(#[from] keyring::Error),
 
@@ -484,6 +502,7 @@ mod tests {
         std::env::remove_var("AMT_MANAGER_DB_PATH");
     }
 
+    #[cfg(not(target_os = "android"))]
     #[test]
     fn only_an_empty_store_and_absent_key_allow_verified_creation() {
         use keyring::Error::{NoEntry, WrongCredentialPlatform};

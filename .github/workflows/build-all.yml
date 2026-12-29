@@ -57,7 +57,7 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libsecret-1-dev
       
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
@@ -82,11 +82,21 @@ jobs:
           flutter pub get
           flutter build linux --release
       
+      - name: Verify and archive Linux bundle
+        run: |
+          bundle=build/linux/x64/release/bundle
+          test -x "$bundle/amt_manager"
+          test -s "$bundle/lib/libflutter_linux_gtk.so"
+          test -s "$bundle/data/icudtl.dat"
+          python3 -c 'import ctypes, sys; ctypes.CDLL(sys.argv[1]).frb_get_rust_content_hash' "$bundle/lib/libamt_manager_core.so"
+          tar -C "$bundle" -cJf "$PWD/build/amt_manager-linux.tar.xz" .
+
       - name: Upload Linux artifact
         uses: actions/upload-artifact@v5
         with:
           name: amt_manager-linux
-          path: build/linux/**/*.tar.xz
+          path: build/amt_manager-linux.tar.xz
+          if-no-files-found: error
           retention-days: 30
 
   build-desktop-windows:
@@ -119,11 +129,23 @@ jobs:
           flutter pub get
           flutter build windows --release
       
+      - name: Verify and archive Windows bundle
+        shell: pwsh
+        run: |
+          $bundle = "build/windows/x64/runner/Release"
+          foreach ($file in "amt_manager.exe", "flutter_windows.dll", "data/icudtl.dat") {
+            if (!(Test-Path "$bundle/$file" -PathType Leaf)) { throw "Missing $file" }
+          }
+          python -c 'import ctypes, sys; ctypes.CDLL(sys.argv[1]).frb_get_rust_content_hash' "$bundle/amt_manager_core.dll"
+          if ($LASTEXITCODE -ne 0) { throw "Could not load the Rust bridge" }
+          Compress-Archive -Path "$bundle/*" -DestinationPath build/amt_manager-windows.zip
+
       - name: Upload Windows artifact
         uses: actions/upload-artifact@v5
         with:
           name: amt_manager-windows
-          path: build/windows/**/*.exe
+          path: build/amt_manager-windows.zip
+          if-no-files-found: error
           retention-days: 30
 
   build-android:
@@ -149,7 +171,7 @@ jobs:
           targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
       
       - name: Install cargo-ndk
-        run: cargo install cargo-ndk --locked
+        run: cargo install cargo-ndk --version 4.1.2 --locked
       
       - name: Install flutter_rust_bridge_codegen
         run: cargo install flutter_rust_bridge_codegen --locked --version 2.13.0
@@ -165,11 +187,20 @@ jobs:
           flutter pub get
           flutter build apk --release
       
+      - name: Check native libraries in the APK
+        run: |
+          apk=build/app/outputs/flutter-apk/app-release.apk
+          unzip -Z1 "$apk" > "$RUNNER_TEMP/apk-files"
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            grep -Fx "lib/$abi/libamt_manager_core.so" "$RUNNER_TEMP/apk-files"
+          done
+
       - name: Upload Android artifact
         uses: actions/upload-artifact@v5
         with:
           name: amt_manager-android
-          path: build/app/outputs/flutter-apk/*.apk
+          path: build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
           retention-days: 30
 
   build-ios:
@@ -186,7 +217,7 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
       
       - name: Install flutter_rust_bridge_codegen
         run: cargo install flutter_rust_bridge_codegen --locked --version 2.13.0
@@ -202,11 +233,25 @@ jobs:
           flutter pub get
           flutter build ios --release --no-codesign
       
+      - name: Verify and archive unsigned iOS app
+        run: |
+          app=build/ios/iphoneos/Runner.app
+          test -s "$app/Runner"
+          xcrun vtool -show-build "$app/Frameworks/amt_manager_core.framework/amt_manager_core" | grep -E 'platform IOS$'
+          ditto -c -k --keepParent "$app" build/amt_manager-ios-unsigned.zip
+
+      - name: Build iOS simulator and verify embedded core
+        run: |
+          flutter build ios --simulator --debug
+          app=build/ios/iphonesimulator/Runner.app
+          xcrun vtool -show-build "$app/Frameworks/amt_manager_core.framework/amt_manager_core" | grep -E 'platform IOSSIMULATOR$'
+
       - name: Upload iOS artifact
         uses: actions/upload-artifact@v5
         with:
           name: amt_manager-ios
-          path: build/ios/Runner.xcarchive
+          path: build/amt_manager-ios-unsigned.zip
+          if-no-files-found: error
           retention-days: 30
 
   build-relay-server:
@@ -244,6 +289,7 @@ jobs:
       - name: Download all artifacts
         uses: actions/download-artifact@v5
       
+      # Mobile jobs produce unsigned verification builds only (see #19).
       - name: Create release
         uses: softprops/action-gh-release@v3
         with:
@@ -251,8 +297,6 @@ jobs:
             amt_manager-macos/**/*
             amt_manager-linux/**/*
             amt_manager-windows/**/*
-            amt_manager-android/**/*
-            amt_manager-ios/**/*
             amt_manager-relay-linux/**/*
           draft: false
           prerelease: false
