@@ -34,3 +34,25 @@ This test sends no power commands. The simulator implements
 `AMT_PowerService/RequestState`. An HTTP success alone cannot confirm a
 power operation. Test actual power changes, discovery, TLS pinning, KVM,
 serial and virtual media separately with authorized hardware.
+
+## Relay lifecycle on loopback
+
+Run `cargo test --locked --manifest-path relay-server/Cargo.toml` from the
+repository root. CI runs this before building the Linux relay. No simulator
+process, subnet, relay token, keychain or AMT machine is needed.
+
+The API fixture runs the real router over HTTP on an ephemeral loopback port.
+It substitutes discovery results and a synthetic Digest/SOAP peer, including
+the app's power and virtual media requests. The redirection peer negotiates
+CIRA over pinned TLS and exchanges test bytes for KVM and serial. These
+checks cover wire formats, ticket use and teardown. They cannot establish
+whether firmware accepts a command, displays video or mounts media.
+
+On Unix a separate test launches the TLS binary with background discovery off,
+uses SIGTERM, restarts it and checks that malformed state prevents startup.
+The relay stops accepting connections, cancels bridges and discovery, allows
+up to ten seconds for HTTP requests to drain and flushes an atomic snapshot.
+KVM and serial grants are memory-only. Devices, pins and encrypted credentials
+survive. If startup reports a damaged snapshot or key, preserve the directory
+and restore a matching relay-state.json and relay.key (or RELAY_CRYPTO_KEY)
+from backup. Never generate a replacement key to unlock existing data.

@@ -5,6 +5,7 @@ edition = "2021"
 description = "WebSocket relay server for AMT Manager mobile ↔ AMT bridge"
 
 [dependencies]
+tempfile = "3"
 axum = { version = "0.7", features = ["ws"] }
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
@@ -40,4 +41,3 @@ strip = true
 [dev-dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 tokio-tungstenite = "0.24"
-tempfile = "3"

@@ -55,6 +55,8 @@ impl Lab {
         let state = RelayState {
             devices: Arc::new(Mutex::new(vec![host])),
             sessions: Sessions::default(),
+            snapshot: Arc::default(),
+            discovery: vec![DeviceInfo::new("127.0.0.2", 16992)],
             pending_ttl: pending,
             active_ttl: active,
             redirect_port: device.local_addr().unwrap().port(),
@@ -323,6 +325,221 @@ async fn expired_stopped_and_shutdown_sessions_cannot_attach() {
             assert!(!matches!(ws.next().await, Some(Ok(Frame::Binary(_)))));
             lab.empty().await;
         }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn flutter_device_lifecycle_and_wsman_actions() {
+    timeout(Duration::from_secs(20), exercise_api())
+        .await
+        .unwrap();
+}
+
+async fn exercise_api() {
+    let lab = Lab::new(LIMIT, LIMIT).await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let actions = Arc::new(Mutex::new(Vec::new()));
+    let log = actions.clone();
+    async fn soap(
+        State(log): State<Arc<Mutex<Vec<String>>>>,
+        headers: HeaderMap,
+        body: String,
+    ) -> Response {
+        let auth = headers
+            .get("authorization")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default();
+        if !auth.starts_with("Digest ") || auth.contains("rejected") {
+            return (
+                StatusCode::UNAUTHORIZED,
+                [(
+                    "www-authenticate",
+                    r#"Digest realm="lab", nonce="fixture", qop="auth", algorithm=MD5"#,
+                )],
+            )
+                .into_response();
+        }
+        log.lock().await.push(body.clone());
+        if body.contains("BrokenRead") {
+            return (StatusCode::INTERNAL_SERVER_ERROR,"<s:Envelope><s:Body><s:Fault><s:Reason><s:Text>Access Denied</s:Text></s:Reason></s:Fault></s:Body></s:Envelope>").into_response();
+        }
+        "<s:Envelope><s:Body><SystemName>Desk</SystemName><InstanceID>AMT</InstanceID><VersionString>16.1</VersionString><SessionID>fixture-media</SessionID><ReturnValue>0</ReturnValue></s:Body></s:Envelope>".into_response()
+    }
+    let app = Router::new()
+        .route("/wsman", get(soap).post(soap))
+        .with_state(log);
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let creds = json!({"host":"127.0.0.1","port":port,"useTls":false,"username":"admin","password":"placeholder"});
+    let discovery = lab
+        .post("/api/discover", json!({"range":"127.0.0.2"}))
+        .await;
+    assert_eq!(discovery, json!({"status":"ok","count":2}));
+    let added = lab.post("/api/devices", creds.clone()).await;
+    let device = &added["device"];
+    let id = device["id"].as_str().unwrap();
+    assert_eq!(device["httpPort"], port);
+    assert_eq!(device["amtVersion"], "16.1");
+    assert_eq!(device["ipAddress"], "127.0.0.1");
+    assert_eq!(device["useTls"], false);
+    assert!(device["lastSeen"].is_number() && device["managementMode"].is_string());
+    let list = lab
+        .client
+        .get(lab.url("/api/devices"))
+        .header("X-Relay-Token", TOKEN)
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert!(list["devices"].as_array().unwrap().contains(device));
+    assert!(!list.to_string().contains("placeholder"));
+    assert_eq!(
+        lab.post("/api/credentials/validate", creds.clone()).await["status"],
+        "ok"
+    );
+    let mut changed = creds.clone();
+    changed["username"] = json!("rejected");
+    let bad = lab
+        .client
+        .post(lab.url("/api/credentials/validate"))
+        .header("X-Relay-Token", TOKEN)
+        .json(&changed)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), 401);
+    changed["username"] = json!("updated");
+    assert_eq!(lab.post("/api/credentials", changed).await["status"], "ok");
+    let stored = lab
+        .state
+        .devices
+        .lock()
+        .await
+        .iter()
+        .find(|d| d.id == id)
+        .unwrap()
+        .clone();
+    assert_eq!(
+        lookup_credentials(&lab.state, &stored).await.unwrap().0,
+        "updated"
+    );
+    for (action, status) in [
+        ("Get@urn:fixture", "ok"),
+        ("RequestState@urn:power", "ok"),
+        ("BrokenRead@urn:fixture", "fault"),
+    ] {
+        let result = lab
+            .post(
+                "/api/wsman/proxy",
+                json!({"deviceId":id,"action":action,"body":"<Fixture/>"}),
+            )
+            .await;
+        assert_eq!(result["status"], status, "{result}");
+    }
+    let media = lab
+        .post(
+            "/api/ider/start",
+            json!({"deviceId":id,"isoPath":"fixture.iso"}),
+        )
+        .await;
+    assert_eq!(media["status"], "Attached", "{media}");
+    assert_eq!(media["sessionId"], "fixture-media");
+    assert_eq!(
+        lab.post(
+            &format!("/api/ider/stop?deviceId={id}"),
+            json!({"sessionId":media["sessionId"]})
+        )
+        .await["status"],
+        "ok"
+    );
+    let seen = actions.lock().await.join("");
+    for op in [
+        "RequestState",
+        "StartMediaFamily",
+        "StopMediaFamily",
+        "EndSession",
+        "fixture.iso",
+    ] {
+        assert!(seen.contains(op), "{op}");
+    }
+    server.abort();
+    let _ = server.await;
+    let failed = lab
+        .client
+        .post(lab.url("/api/devices"))
+        .header("X-Relay-Token", TOKEN)
+        .json(&creds)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(failed.status(), 502);
+    let bad = lab
+        .client
+        .post(lab.url("/api/kvm/start"))
+        .header("X-Relay-Token", TOKEN)
+        .json(&json!({"deviceId":5}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), 422);
+    assert_eq!(
+        lab.post("/api/serial/start", json!({"deviceId":"missing"}))
+            .await["status"],
+        "error"
+    );
+    for status in [200, 404] {
+        let response = lab
+            .client
+            .delete(lab.url(&format!("/api/devices?deviceId={id}")))
+            .header("X-Relay-Token", TOKEN)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+    }
+    assert!(lookup_credentials(&lab.state, &stored).await.is_none());
+}
+
+#[tokio::test]
+async fn restart_preserves_pins_credentials_and_identity_but_never_live_grants() {
+    timeout(LIMIT, async {
+        let lab = Lab::new(LIMIT, LIMIT).await;
+        let (_, url) = lab.start("serial").await;
+        let pin = lab.state.devices.lock().await[0].cert_fingerprint.clone();
+        let mut state = lab.state.clone();
+        state.discovery = vec![DeviceInfo::new("127.0.0.1", 16992)];
+        run_discovery_scan(&state, None).await;
+        flush_state(&state).await.unwrap();
+        let path = state_file_path(state.data_dir.as_ref().unwrap());
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(!raw.contains("synthetic") && !raw.contains("ticket"));
+        let mut restarted = Lab::new(LIMIT, LIMIT).await;
+        restarted.state.data_dir = state.data_dir.clone();
+        restarted.state.devices.lock().await.clear();
+        restarted.state.credentials.lock().await.clear();
+        load_persisted_state(&restarted.state).await.unwrap();
+        let device = restarted.state.devices.lock().await[0].clone();
+        assert_eq!(device.id, "test");
+        assert_eq!(device.cert_fingerprint, pin);
+        assert_eq!(
+            lookup_credentials(&restarted.state, &device)
+                .await
+                .unwrap()
+                .1,
+            "synthetic"
+        );
+        denied(&url.replace(&lab.addr.to_string(), &restarted.addr.to_string())).await;
+        let mut wrong = restarted.state.clone();
+        wrong.crypto_key = Arc::new([9; 32]);
+        assert!(load_persisted_state(&wrong).await.is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
+        std::fs::write(&path, "broken").unwrap();
+        assert!(load_persisted_state(&restarted.state).await.is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "broken");
     })
     .await
     .unwrap();

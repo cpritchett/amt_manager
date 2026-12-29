@@ -218,6 +218,10 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
       
+      - name: Test relay on loopback
+        working-directory: relay-server
+        run: cargo test --locked
+
       - name: Build relay server
         working-directory: relay-server
         run: cargo build --release

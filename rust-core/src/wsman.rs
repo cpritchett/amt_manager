@@ -1498,6 +1498,7 @@ async fn read_device_info(client: &mut AmtWsmanClient, host: &str) -> Result<Pro
                 info.mode = mode;
             }
         }
+        Err(err @ AmtError::Auth(_)) => return Err(err),
         Err(err) => log::warn!("Setup service enumeration failed for {host}: {err}"),
     }
 

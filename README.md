@@ -154,6 +154,8 @@ any later mismatch is a hard failure.
 | Environment variable | Default | Purpose |
 |---|---|---|
 | `RELAY_PORT` | `3001` | Listen port |
+| `RELAY_BIND` | `0.0.0.0` | Local IP to listen on. Use `127.0.0.1` for local testing |
+| `RELAY_BACKGROUND_DISCOVERY` | on | Set to `off` to disable automatic scans. Explicit discovery remains available |
 | `RELAY_AUTH_TOKEN` | *(required)* | Bearer token for all non-health endpoints. The relay refuses to start if this is unset or empty |
 | `RELAY_CRYPTO_KEY` | *(random)* | 64-hex-char AES key for encrypting stored credentials; if unset a key is generated and persisted to `relay.key` (mode 0600) in the data directory |
 | `RELAY_DATA_DIR` | platform app-data dir (`amt_manager-relay`) | Where `relay.key`, `relay-cert.pem`, `relay-key.pem` and `relay-state.json` (persisted devices + credentials) live |
@@ -250,7 +252,7 @@ The honest status of the principal UI and integration surfaces is:
 ```bash
 flutter test                          # widget tests
 cd rust-core && cargo test            # unit tests (protocol parsing, crypto, etc.)
-cd relay-server && cargo build        # compile check
+cd relay-server && cargo test --locked  # isolated loopback fixtures
 ```
 
 Lint gates: `rust-core` denies `clippy::all` and `clippy::pedantic`;

@@ -15,7 +15,7 @@ mod db;
 #[allow(dead_code)] // discovery helpers are consumed by the relay server crate
 pub mod discover;
 mod ider;
-pub use ider::{attach_iso, detach_iso};
+pub use ider::{attach_iso, attach_with_client, detach_iso, detach_with_client};
 pub mod h264;
 mod kvm;
 /// KVM live streaming over the CIRA redirection port.
