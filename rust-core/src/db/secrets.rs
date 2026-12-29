@@ -119,6 +119,8 @@ pub struct SecretStore {
     master_key: Vec<u8>,
 }
 
+static FIRST_OPEN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 impl SecretStore {
     /// Open or create the encrypted credential store at the default path.
     pub async fn open_default() -> Result<Self, StoreError> {
@@ -129,8 +131,6 @@ impl SecretStore {
     // Kept `async` so callers do not need to change if real async I/O is added.
     #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
     pub async fn open(db_path: &str) -> Result<Self, StoreError> {
-        let master_key = Self::get_or_create_master_key()?;
-
         if let Some(parent) = PathBuf::from(db_path).parent() {
             if !parent.as_os_str().is_empty() && !parent.exists() {
                 std::fs::create_dir_all(parent).map_err(|e| {
@@ -145,6 +145,19 @@ impl SecretStore {
         let db = Connection::open(db_path)?;
         db.execute_batch(SCHEMA)?;
 
+        // Concurrent first opens in this process must agree on the same key.
+        let _guard = FIRST_OPEN
+            .lock()
+            .map_err(|_| StoreError::Decryption("Retry after restarting the app".into()))?;
+        let populated = db.query_row("SELECT EXISTS(SELECT 1 FROM credentials)", [], |row| {
+            row.get(0)
+        })?;
+        let entry = Entry::new("amt_manager", "master-key");
+        let master_key = Self::resolve_key(
+            populated,
+            || entry.get_password(),
+            |key| entry.set_password(key),
+        )?;
         Ok(Self { db, master_key })
     }
 
@@ -161,32 +174,29 @@ impl SecretStore {
         Ok(Self { db, master_key })
     }
 
-    /// Get or create a master key from the OS keychain
-    fn get_or_create_master_key() -> Result<Vec<u8>, StoreError> {
-        if let Some(key) = Self::load_from_keychain() {
-            return Ok(key);
+    fn resolve_key(
+        populated: bool,
+        read: impl Fn() -> Result<String, keyring::Error>,
+        write: impl FnOnce(&str) -> Result<(), keyring::Error>,
+    ) -> Result<Vec<u8>, StoreError> {
+        let invalid = || StoreError::Decryption("Restore the matching credential key".into());
+        match read() {
+            Ok(value) => hex::decode(value)
+                .ok()
+                .filter(|k| k.len() == 32)
+                .ok_or_else(invalid),
+            Err(keyring::Error::NoEntry) if !populated => {
+                let key: [u8; 32] = random();
+                let encoded = hex::encode(key);
+                write(&encoded)?;
+                if read()? != encoded {
+                    return Err(invalid());
+                }
+                Ok(key.to_vec())
+            }
+            Err(keyring::Error::NoEntry) => Err(invalid()),
+            Err(err) => Err(err.into()),
         }
-
-        let mut key = [0u8; 32];
-        for byte in &mut key {
-            *byte = random();
-        }
-
-        Self::store_in_keychain(&key)?;
-
-        Ok(key.to_vec())
-    }
-
-    fn load_from_keychain() -> Option<Vec<u8>> {
-        let entry = Entry::new("amt_manager", "master-key");
-        let password = entry.get_password().ok()?;
-        hex::decode(password).ok()
-    }
-
-    fn store_in_keychain(key: &[u8]) -> Result<(), StoreError> {
-        let entry = Entry::new("amt_manager", "master-key");
-        entry.set_password(&hex::encode(key))?;
-        Ok(())
     }
 
     /// Encrypt a value with AES-256-GCM using the master key.
@@ -222,16 +232,32 @@ impl SecretStore {
         String::from_utf8(plaintext).map_err(|e| StoreError::Decryption(e.to_string()))
     }
 
-    /// Decrypt a certificate blob, falling back to plaintext for legacy rows.
-    ///
-    /// New writes are AES-GCM encrypted. Rows written before this fix stored
-    /// the PEM in plaintext; those are passed through unchanged so old entries
-    /// keep working until they are re-saved.
-    fn decrypt_cert(&self, blob: &[u8]) -> Option<String> {
-        match self.decrypt_value(blob) {
-            Ok(text) => Some(text),
-            Err(_) => String::from_utf8(blob.to_vec()).ok(),
+    /// Migrate only a single parseable legacy certificate. Arbitrary UTF-8
+    /// or a damaged encrypted value must never become a trust decision.
+    fn read_certificate(&self, id: &str, blob: &[u8]) -> Result<String, StoreError> {
+        use rustls::pki_types::{pem::PemObject, CertificateDer};
+        if let Ok(clear) = self.decrypt_value(blob) {
+            return Ok(clear);
         }
+        let invalid = || StoreError::Decryption("Unreadable certificate".into());
+        let clear = std::str::from_utf8(blob).map_err(|_| invalid())?;
+        let pem = clear.trim();
+        if !pem.starts_with("-----BEGIN CERTIFICATE-----")
+            || !pem.ends_with("-----END CERTIFICATE-----")
+            || pem.matches("-----BEGIN").count() != 1
+            || pem.matches("-----END").count() != 1
+        {
+            return Err(invalid());
+        }
+        let cert = CertificateDer::from_pem_slice(pem.as_bytes()).map_err(|_| invalid())?;
+        rustls::RootCertStore::empty()
+            .add(cert)
+            .map_err(|_| invalid())?;
+        self.db.execute(
+            "UPDATE credentials SET cert_pem=?1 WHERE id=?2 AND CAST(cert_pem AS BLOB)=?3",
+            params![self.encrypt_value(clear)?, id, blob],
+        )?;
+        Ok(clear.into())
     }
 }
 
@@ -271,7 +297,7 @@ pub async fn get_credential(device_id: &str) -> Result<Option<CredentialEntry>, 
     let row: Option<CredentialRow> = store
         .db
         .query_row(
-            "SELECT id, device_id, username, password_encrypted, cert_pem, created_at
+            "SELECT id, device_id, username, password_encrypted, CAST(cert_pem AS BLOB), created_at
              FROM credentials WHERE device_id = ?1",
             params![device_id],
             |row| {
@@ -294,7 +320,8 @@ pub async fn get_credential(device_id: &str) -> Result<Option<CredentialEntry>, 
     let decrypted_password = store.decrypt_value(&password_encrypted)?;
     let decrypted_cert = cert_pem
         .as_deref()
-        .and_then(|blob| store.decrypt_cert(blob));
+        .map(|blob| store.read_certificate(&id, blob))
+        .transpose()?;
 
     Ok(Some(CredentialEntry {
         id,
@@ -321,7 +348,7 @@ pub async fn list_credentials() -> Result<Vec<CredentialEntry>, StoreError> {
     let store = SecretStore::open_default().await?;
 
     let mut stmt = store.db.prepare(
-        "SELECT id, device_id, username, password_encrypted, cert_pem, created_at
+        "SELECT id, device_id, username, password_encrypted, CAST(cert_pem AS BLOB), created_at
          FROM credentials ORDER BY created_at DESC",
     )?;
 
@@ -336,15 +363,14 @@ pub async fn list_credentials() -> Result<Vec<CredentialEntry>, StoreError> {
         ))
     })?;
 
+    let rows = rows.collect::<Result<Vec<_>, _>>()?;
     let mut entries = Vec::new();
-    for row in rows {
-        let (id, device_id, username, password_encrypted, cert_pem, created_at) = row?;
-        let Ok(password) = store.decrypt_value(&password_encrypted) else {
-            continue;
-        };
+    for (id, device_id, username, password_encrypted, cert_pem, created_at) in rows {
+        let password = store.decrypt_value(&password_encrypted)?;
         let cert = cert_pem
             .as_deref()
-            .and_then(|blob| store.decrypt_cert(blob));
+            .map(|blob| store.read_certificate(&id, blob))
+            .transpose()?;
         entries.push(CredentialEntry {
             id,
             device_id,
@@ -387,7 +413,7 @@ pub enum StoreError {
     #[error("Decryption failed: {0}")]
     Decryption(String),
 
-    #[error("Keychain error: {0}")]
+    #[error("Cannot access the credential key. Unlock the keychain and retry.")]
     Keychain(#[from] keyring::Error),
 
     #[error("UTF-8 error: {0}")]
@@ -454,5 +480,134 @@ mod tests {
         std::env::set_var("AMT_MANAGER_DB_PATH", "/tmp/custom_amt.db");
         assert_eq!(default_db_path(), PathBuf::from("/tmp/custom_amt.db"));
         std::env::remove_var("AMT_MANAGER_DB_PATH");
+    }
+
+    #[test]
+    fn only_an_empty_store_and_absent_key_allow_verified_creation() {
+        use keyring::Error::{NoEntry, WrongCredentialPlatform};
+        let never = |_: &str| panic!("unexpected replacement");
+        assert!(SecretStore::resolve_key(true, || Err(NoEntry), never).is_err());
+        assert!(SecretStore::resolve_key(false, || Err(WrongCredentialPlatform), never).is_err());
+        assert!(SecretStore::resolve_key(false, || Ok("ff".into()), never).is_err());
+        assert!(SecretStore::resolve_key(false, || Err(NoEntry), |_| Ok(())).is_err());
+        let value = std::cell::RefCell::new(None);
+        let read = || value.borrow().clone().ok_or(NoEntry);
+        let key = SecretStore::resolve_key(false, read, |v| {
+            value.replace(Some(v.to_owned()));
+            Ok(())
+        })
+        .unwrap();
+        assert!(SecretStore::resolve_key(true, read, never).unwrap() == key);
+    }
+
+    #[test]
+    fn mixed_certificates_migrate_once_and_survive_interruption() {
+        let store = test_store();
+        let pem = include_str!("../../../test/fixtures/legacy-cert.pem");
+        let encrypted = store.encrypt_value(pem).unwrap();
+        store
+            .db
+            .execute(
+                "INSERT INTO credentials(id,device_id,username,password_encrypted,cert_pem)
+            VALUES ('a','a','test',?1,?2),('b','b','test',?1,?3)",
+                params![store.encrypt_value("fixture").unwrap(), pem, encrypted],
+            )
+            .unwrap();
+        let read = |id: &str| {
+            store
+                .db
+                .query_row(
+                    "SELECT CAST(cert_pem AS BLOB) FROM credentials WHERE id=?1",
+                    [id],
+                    |r| r.get::<_, Vec<u8>>(0),
+                )
+                .unwrap()
+        };
+        store.db.execute_batch("CREATE TRIGGER interrupt BEFORE UPDATE ON credentials BEGIN SELECT RAISE(ABORT,'interrupted'); END").unwrap();
+        assert!(store.read_certificate("a", &read("a")).is_err());
+        assert_eq!(read("a"), pem.as_bytes());
+        store.db.execute_batch("DROP TRIGGER interrupt").unwrap();
+        assert_eq!(store.read_certificate("a", &read("a")).unwrap(), pem);
+        let migrated = read("a");
+        assert_ne!(migrated, pem.as_bytes());
+        for id in ["a", "b"] {
+            assert_eq!(store.read_certificate(id, &read(id)).unwrap(), pem);
+        }
+        for invalid in [
+            "broken",
+            "-----BEGIN CERTIFICATE-----\nAQID\n-----END CERTIFICATE-----",
+            &pem.repeat(2),
+        ] {
+            assert!(store.read_certificate("a", invalid.as_bytes()).is_err());
+        }
+        assert_eq!(read("a"), migrated);
+        assert_eq!(read("b"), encrypted);
+    }
+
+    #[test]
+    fn offline_rotation_checks_new_and_rollback_copies_after_reopen() {
+        let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        std::fs::create_dir(&dir).unwrap();
+        let original = dir.join("original.db");
+        let staged = dir.join("staged.db");
+        let open = |path: &std::path::Path, byte| {
+            SecretStore::with_master_key(Connection::open(path).unwrap(), vec![byte; 32]).unwrap()
+        };
+        let read = |store: &SecretStore| {
+            store
+                .db
+                .query_row(
+                    "SELECT password_encrypted, cert_pem FROM credentials",
+                    [],
+                    |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?)),
+                )
+                .unwrap()
+        };
+        let pem = include_str!("../../../test/fixtures/legacy-cert.pem");
+        let old = open(&original, 7);
+        old.db
+            .execute(
+                "INSERT INTO credentials(id,device_id,username,password_encrypted,cert_pem)
+            VALUES ('a','a','test',?1,?2)",
+                params![
+                    old.encrypt_value("synthetic").unwrap(),
+                    old.encrypt_value(pem).unwrap()
+                ],
+            )
+            .unwrap();
+        drop(old);
+        std::fs::copy(&original, &staged).unwrap();
+        let old = open(&original, 7);
+        let next = open(&staged, 9);
+        let (password, cert) = read(&old);
+        for commit in [false, true] {
+            let tx = next.db.unchecked_transaction().unwrap();
+            tx.execute(
+                "UPDATE credentials SET password_encrypted=?1, cert_pem=?2",
+                params![
+                    next.encrypt_value(&old.decrypt_value(&password).unwrap())
+                        .unwrap(),
+                    next.encrypt_value(&old.decrypt_value(&cert).unwrap())
+                        .unwrap()
+                ],
+            )
+            .unwrap();
+            if commit {
+                tx.commit().unwrap();
+            } else {
+                drop(tx);
+                assert_eq!(read(&next).0, password);
+            }
+        }
+        drop(old);
+        drop(next);
+        for (file, key) in [(&original, 7), (&staged, 9)] {
+            let store = open(file, key);
+            let (password, cert) = read(&store);
+            assert_eq!(store.decrypt_value(&password).unwrap(), "synthetic");
+            assert_eq!(store.decrypt_value(&cert).unwrap(), pem);
+            assert!(open(file, 16 - key).decrypt_value(&password).is_err());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

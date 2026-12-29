@@ -62,6 +62,21 @@ pub async fn attach_iso(
     let use_tls = resolved_port == DEFAULT_HTTPS_PORT;
     let mut client = AmtWsmanClient::new(host, resolved_port, username, password, use_tls);
 
+    attach_with_client(&mut client, device_id, iso_path).await
+}
+
+/// Attach media using a caller-configured transport and certificate policy.
+///
+/// # Errors
+/// Returns an error on empty input or a failed WS-MAN request.
+pub async fn attach_with_client(
+    client: &mut AmtWsmanClient,
+    device_id: &str,
+    iso_path: &str,
+) -> Result<crate::api::IderSession, AmtError> {
+    if iso_path.is_empty() {
+        return Err(AmtError::Auth("ISO path must not be empty".to_string()));
+    }
     // Step 1: open the IDER mux.
     let request_body = concat!(
         "<e:RequestState>",
@@ -117,6 +132,17 @@ pub async fn detach_iso(
     let use_tls = port == DEFAULT_HTTPS_PORT;
     let mut client = AmtWsmanClient::new(host, port, username, password, use_tls);
 
+    detach_with_client(&mut client, session_id).await
+}
+
+/// Detach media using the same transport policy as attachment.
+///
+/// # Errors
+/// Returns an error if ending the session fails.
+pub async fn detach_with_client(
+    client: &mut AmtWsmanClient,
+    session_id: &str,
+) -> Result<(), AmtError> {
     // Stop the media first so the guest sees a clean eject.
     let stop_body = "<e:StopMediaFamily></e:StopMediaFamily>";
     let _ = client

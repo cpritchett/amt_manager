@@ -916,6 +916,21 @@ pub struct AmtWsmanClient {
     captured_fingerprint: Arc<Mutex<Option<String>>>,
 }
 
+/// Keep raw FFI and proxy requests from bypassing power admission. IDER
+/// also uses `RequestState`, with a different selector and resource.
+#[must_use]
+pub fn is_power_action(action: &str, resource: &str, body: &str) -> bool {
+    let action = action.trim().to_ascii_lowercase();
+    let resource = resource.to_ascii_lowercase();
+    let body = body.to_ascii_lowercase();
+    action.ends_with("requestpowerstatechange")
+        || body.contains("requestpowerstatechange")
+        || ((action.ends_with("requeststate") || body.contains("requeststate"))
+            && (resource.contains("powerservice")
+                || resource.contains("powermanagementservice")
+                || body.contains("powerstate")))
+}
+
 impl AmtWsmanClient {
     /// Create a client for `host:port` that accepts any certificate.
     ///
@@ -957,15 +972,25 @@ impl AmtWsmanClient {
             // enforced from `TlsInfo` (reqwest does not expose rustls hooks).
             .tls_info(true);
 
-        // AcceptInvalid and PinOnly disable chain validation; SystemTrust and
-        // Pin go through normal verification. PinOnly compensates by enforcing
-        // the leaf fingerprint on every response.
-        if matches!(
-            cert_policy,
-            CertPolicy::AcceptInvalid | CertPolicy::PinOnly(_)
-        ) {
-            builder = builder.danger_accept_invalid_certs(true);
-        }
+        // On pinned self-signed devices enforce trust in the handshake,
+        // before sending any SOAP body. Keep the response check as well.
+        let cert_policy = match cert_policy {
+            CertPolicy::PinOnly(pin) if use_tls => {
+                let normalized: String = pin
+                    .chars()
+                    .filter(|c| *c != ':' && !c.is_whitespace())
+                    .collect();
+                if let Ok(config) = crate::sol::build_tls_config(Some(&normalized)) {
+                    builder = builder.use_preconfigured_tls((*config).clone());
+                }
+                CertPolicy::PinOnly(normalized)
+            }
+            CertPolicy::AcceptInvalid => {
+                builder = builder.danger_accept_invalid_certs(true);
+                CertPolicy::AcceptInvalid
+            }
+            policy => policy,
+        };
 
         let client = builder.build().unwrap_or_default();
 
@@ -1051,11 +1076,23 @@ impl AmtWsmanClient {
     /// when certificate pinning is enabled and the fingerprint does not match,
     /// and [`AmtError::NotAmt`] when the endpoint does not present a Digest challenge.
     pub async fn request(&mut self, soap: &SoapRequest) -> Result<SoapResponse, AmtError> {
+        if let CertPolicy::PinOnly(pin) = &self.cert_policy {
+            if self.use_tls && (pin.len() != 64 || !pin.bytes().all(|c| c.is_ascii_hexdigit())) {
+                return Err(AmtError::Auth(
+                    "A verified SHA-256 certificate pin is required".into(),
+                ));
+            }
+        }
         let mut last_fault = String::new();
+        if is_power_action(&soap.action, &soap.resource_uri, &soap.body_xml) {
+            return Err(AmtError::Auth("Use the journaled power API".into()));
+        }
 
         // AMT firmware intermittently answers well-formed requests with
         // transient faults (e:Concurrency, e:TimedOut, SchemaValidationError).
-        // Retry a bounded number of times before giving up.
+        // Only repeat known reads. A transient fault after a write does
+        // not establish that the device did nothing.
+        let repeatable = matches!(soap.action.as_str(), "Get" | "Enumerate");
         for attempt in 0..3u8 {
             let response = self.request_once(soap).await?;
 
@@ -1064,7 +1101,7 @@ impl AmtWsmanClient {
             }
 
             let fault = response.fault.clone().unwrap_or_default();
-            if !is_transient_fault(&fault) || attempt == 2 {
+            if !repeatable || !is_transient_fault(&fault) || attempt == 2 {
                 return Ok(response);
             }
 
@@ -1081,12 +1118,25 @@ impl AmtWsmanClient {
     }
 
     /// Single WS-MAN round trip including the digest challenge handshake.
-    async fn request_once(&mut self, soap: &SoapRequest) -> Result<SoapResponse, AmtError> {
+    pub(crate) async fn request_once(
+        &mut self,
+        soap: &SoapRequest,
+    ) -> Result<SoapResponse, AmtError> {
         let url = format!("{}{WSMAN_PATH}", self.base_url());
         let envelope = soap.to_envelope();
 
-        // First attempt without credentials to obtain the challenge.
-        let mut response = self.post_raw(&url, &envelope, None).await?;
+        // Challenge with a read so a power write goes on the wire once.
+        let power = is_power_action(&soap.action, &soap.resource_uri, &soap.body_xml);
+        let mut response = if power {
+            let probe = SoapRequest::new("Get", &soap.resource_uri).to_envelope();
+            let challenge = self.post_raw(&url, &probe, None).await?;
+            if challenge.status().as_u16() != 401 {
+                return Err(AmtError::NotAmt("Expected a Digest challenge".into()));
+            }
+            challenge
+        } else {
+            self.post_raw(&url, &envelope, None).await?
+        };
 
         if response.status().as_u16() == 401 {
             let header = response
@@ -1111,7 +1161,7 @@ impl AmtWsmanClient {
             response = self.post_raw(&url, &envelope, Some(auth.as_str())).await?;
 
             // Retry once more if the nonce went stale between attempts.
-            if response.status().as_u16() == 401 {
+            if !power && response.status().as_u16() == 401 {
                 if let Some(header) = response
                     .headers()
                     .get(WWW_AUTHENTICATE)
@@ -1449,6 +1499,21 @@ struct ProbedInfo {
     uuid: String,
 }
 
+// Prefer the short AMT id, then the descriptive firmware id used by
+// amtsim. The first software component may be a placeholder or MEBx.
+fn firmware_version<'a>(ids: &[String], versions: &'a [String]) -> Option<&'a String> {
+    for target in ["AMT", "Intel(r) AMT: Firmware Version"] {
+        if let Some((_, version)) = ids
+            .iter()
+            .zip(versions)
+            .find(|(id, version)| id.as_str() == target && !version.is_empty())
+        {
+            return Some(version);
+        }
+    }
+    versions.first()
+}
+
 /// Read identity fields from the resources current AMT firmware exposes.
 ///
 /// Older firmware answered `Get`/`Enumerate` on `AMT_SetupAndConfigurationService`
@@ -1483,25 +1548,17 @@ async fn read_device_info(client: &mut AmtWsmanClient, host: &str) -> Result<Pro
                 info.mode = mode;
             }
         }
+        Err(err @ AmtError::Auth(_)) => return Err(err),
         Err(err) => log::warn!("Setup service enumeration failed for {host}: {err}"),
     }
 
     // Software identity: firmware version (InstanceID "AMT").
     match client.enumerate_all(SOFTWARE_IDENTITY_URI).await {
         Ok(resp) => {
-            // Pair each InstanceID with its VersionString in document order.
             let ids = resp.find_all_text("InstanceID");
             let versions = resp.find_all_text("VersionString");
-            for (id, version) in ids.iter().zip(versions.iter()) {
-                if id == "AMT" && !version.is_empty() {
-                    info.version.clone_from(version);
-                    break;
-                }
-            }
-            if info.version == "Unknown" {
-                if let Some(first) = versions.first() {
-                    info.version.clone_from(first);
-                }
+            if let Some(version) = firmware_version(&ids, &versions) {
+                info.version.clone_from(version);
             }
         }
         Err(err) => log::warn!("Software identity enumeration failed for {host}: {err}"),
@@ -1700,6 +1757,20 @@ pub enum AmtError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prefers_amt_firmware_over_other_software_components() {
+        let ids = [
+            "MEBx".into(),
+            "Intel(r) AMT: Firmware Version".into(),
+            "AMT".into(),
+        ];
+        let versions = ["0.0.0".into(), "14.0.45".into(), "16.1".into()];
+        assert_eq!(firmware_version(&ids, &versions), Some(&versions[2]));
+        assert_eq!(firmware_version(&ids[..2], &versions), Some(&versions[1]));
+        assert_eq!(firmware_version(&[], &versions), Some(&versions[0]));
+        assert_eq!(firmware_version(&ids, &[]), None);
+    }
 
     #[test]
     fn parses_md5_challenge_without_qop() {
