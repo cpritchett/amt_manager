@@ -127,7 +127,9 @@ impl SecretStore {
 
     /// Open or create the encrypted credential store at an explicit path.
     // Kept `async` so callers do not need to change if real async I/O is added.
-    #[allow(clippy::unused_async)]
+    // Newer Clippy versions split this diagnostic into two lints.
+    #[allow(unknown_lints)]
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
     pub async fn open(db_path: &str) -> Result<Self, StoreError> {
         let master_key = Self::get_or_create_master_key()?;
 
