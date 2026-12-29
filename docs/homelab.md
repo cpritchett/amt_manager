@@ -1,6 +1,6 @@
 # Connect your first device
 
-Start with a provisioned Intel AMT controller and a management network you administer. For a trial without network traffic, use the [demo](demo.md).
+First, [check that the machine supports AMT](index.md#how-amt-fits-into-vpro). Enable and configure AMT on a management network you administer before connecting. For a trial without network traffic, use the [demo](demo.md).
 
 ## Choose a path
 
