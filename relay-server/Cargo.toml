@@ -27,7 +27,6 @@ rand = "0.9"
 rcgen = "0.13"
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "logging", "tls12"] }
 tokio-rustls = { version = "0.26" }
-rustls-pemfile = "2"
 sha2 = "0.10"
 hyper-util = { version = "0.1", features = ["tokio", "server", "http1", "http2", "service"] }
 
@@ -41,4 +40,4 @@ strip = true
 [dev-dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 tokio-tungstenite = "0.24"
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
