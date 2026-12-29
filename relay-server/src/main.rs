@@ -181,6 +181,8 @@ struct RelayState {
     snapshot: Arc<Mutex<()>>,
     #[cfg(test)]
     discovery: Vec<DeviceInfo>,
+    #[cfg(test)]
+    flush_pause: Arc<std::sync::Mutex<Option<Arc<FlushPause>>>>,
     pending_ttl: Duration,
     active_ttl: Duration,
     redirect_port: u16,
@@ -199,11 +201,142 @@ struct RelayState {
     data_dir: Option<std::path::PathBuf>,
 }
 
+/// Constant-time string comparison over SHA-256 digests so neither length
+/// nor prefix mismatches leak via timing.
+pub(crate) fn constant_time_eq(a: &str, b: &str) -> bool {
+    use sha2::Digest;
+    let da = sha2::Sha256::digest(a.as_bytes());
+    let db = sha2::Sha256::digest(b.as_bytes());
+    let mut diff = 0u8;
+    for (x, y) in da.iter().zip(db.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ValidatedHost {
+    Ip(std::net::IpAddr),
+    Hostname(String),
+}
+
+impl ValidatedHost {
+    /// Canonical string stored in device records and credential keys (IPv6 unbracketed).
+    fn canonical(&self) -> String {
+        match self {
+            Self::Ip(ip) => ip.to_string(),
+            Self::Hostname(name) => name.clone(),
+        }
+    }
+
+    /// Host portion for URL authorities and socket address strings (IPv6 bracketed).
+    fn url_host(&self) -> String {
+        match self {
+            Self::Ip(std::net::IpAddr::V6(v6)) => format!("[{v6}]"),
+            Self::Ip(std::net::IpAddr::V4(v4)) => v4.to_string(),
+            Self::Hostname(name) => name.clone(),
+        }
+    }
+
+    /// TLS server name using `ServerName::IpAddress` for IP literals.
+    fn server_name(&self) -> anyhow::Result<rustls::pki_types::ServerName<'static>> {
+        match self {
+            Self::Ip(ip) => Ok(rustls::pki_types::ServerName::IpAddress((*ip).into())),
+            Self::Hostname(name) => rustls::pki_types::ServerName::try_from(name.clone())
+                .map_err(|_| anyhow::anyhow!("invalid server name {name}")),
+        }
+    }
+}
+
+/// Accept only a bare `std::net::IpAddr` or an RFC 1123 ASCII hostname.
+fn validate_host(raw: &str) -> Result<ValidatedHost, &'static str> {
+    if raw.is_empty()
+        || raw
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '/' | '?' | '#' | '@'))
+    {
+        return Err("Invalid host");
+    }
+    if let Ok(ip) = raw.parse::<std::net::IpAddr>() {
+        return Ok(ValidatedHost::Ip(ip));
+    }
+    if raw.contains(':') || raw.len() > 253 {
+        return Err("Invalid host");
+    }
+    for label in raw.split('.') {
+        let bytes = label.as_bytes();
+        if bytes.is_empty()
+            || bytes.len() > 63
+            || bytes[0] == b'-'
+            || bytes[bytes.len() - 1] == b'-'
+            || !bytes.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'-')
+        {
+            return Err("Invalid host");
+        }
+    }
+    let final_label = raw.rsplit('.').next().unwrap_or(raw);
+    if final_label.bytes().all(|b| b.is_ascii_digit())
+        || final_label.starts_with("0x")
+        || final_label.starts_with("0X")
+    {
+        return Err("Invalid host");
+    }
+    Ok(ValidatedHost::Hostname(raw.to_ascii_lowercase()))
+}
+
+fn resolve_endpoint_port(port: u16, use_tls: Option<bool>) -> (bool, u16) {
+    let use_tls = use_tls.unwrap_or(port == 16993);
+    let resolved_port = if port == 0 {
+        if use_tls {
+            16993
+        } else {
+            16992
+        }
+    } else {
+        port
+    };
+    (use_tls, resolved_port)
+}
+
+fn build_device_record(
+    core_device: &amt_manager_core::DeviceInfo,
+    canonical_host: &str,
+    use_tls: bool,
+) -> DeviceInfo {
+    let mut device = DeviceInfo::from_core(core_device);
+    device.ip_address = canonical_host.to_string();
+    device.name = canonical_host.to_string();
+    device.use_tls = use_tls;
+    if use_tls {
+        device.https_port = core_device.port;
+        device.http_port = 16992;
+    } else {
+        device.http_port = core_device.port;
+    }
+    device.id = Uuid::new_v4().to_string();
+    device
+}
+
+fn find_registered_device_index(
+    devices: &[DeviceInfo],
+    canonical_host: &str,
+    use_tls: bool,
+    resolved_port: u16,
+) -> Option<usize> {
+    devices.iter().position(|d| {
+        d.ip_address.eq_ignore_ascii_case(canonical_host)
+            && (if use_tls { d.https_port } else { d.http_port }) == resolved_port
+    })
+}
+
 impl RelayState {
     fn is_authenticated(&self, headers: &HeaderMap) -> bool {
         self.auth_token.as_deref().is_some_and(|token| {
             !token.is_empty()
-                && headers.get("x-relay-token").and_then(|v| v.to_str().ok()) == Some(token)
+                && headers
+                    .get("x-relay-token")
+                    .and_then(|v| v.to_str().ok())
+                    .is_some_and(|provided| constant_time_eq(token, provided))
         })
     }
 }
@@ -569,11 +702,17 @@ async fn load_persisted_state(state: &RelayState) -> anyhow::Result<()> {
 
 // Serialize writers before taking a snapshot so an older write cannot win.
 // Never truncate the last known good file in place.
+#[cfg(test)]
+struct FlushPause {
+    entered: tokio::sync::Notify,
+    release: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+}
+
 async fn flush_state(state: &RelayState) -> anyhow::Result<()> {
     let Some(dir) = &state.data_dir else {
         return Ok(());
     };
-    let _writer = state.snapshot.lock().await;
+    let writer = state.snapshot.clone().lock_owned().await;
     let devices = state.devices.lock().await;
     let snapshot = PersistedState {
         devices: devices.clone(),
@@ -581,7 +720,19 @@ async fn flush_state(state: &RelayState) -> anyhow::Result<()> {
     };
     drop(devices);
     let dir = dir.clone();
+    #[cfg(test)]
+    let flush_pause = state.flush_pause.clone();
     tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        let _writer = writer;
+        #[cfg(test)]
+        if let Some(pause) = flush_pause.lock().unwrap().take() {
+            pause.entered.notify_one();
+            let (lock, cvar) = &*pause.release;
+            let mut ready = lock.lock().unwrap();
+            while !*ready {
+                ready = cvar.wait(ready).unwrap();
+            }
+        }
         std::fs::create_dir_all(&dir)?;
         let mut file = tempfile::NamedTempFile::new_in(&dir)?;
         serde_json::to_writer_pretty(&mut file, &snapshot)?;
@@ -645,6 +796,8 @@ async fn main() -> anyhow::Result<()> {
         snapshot: Arc::default(),
         #[cfg(test)]
         discovery: Vec::new(),
+        #[cfg(test)]
+        flush_pause: Arc::default(),
         pending_ttl: Duration::from_secs(60),
         active_ttl: Duration::from_secs(8 * 3600),
         redirect_port: cira::REDIRECT_TLS_PORT,
@@ -728,28 +881,16 @@ async fn main() -> anyhow::Result<()> {
                     return;
                 }
             };
-            let mut builder =
-                hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new());
-            builder
-                .http1()
-                .timer(hyper_util::rt::TokioTimer::new())
-                .header_read_timeout(Duration::from_secs(15));
-            builder.http2().max_concurrent_streams(32);
-            let conn = builder.serve_connection_with_upgrades(
-                hyper_util::rt::TokioIo::new(stream),
-                hyper_util::service::TowerToHyperService::new(app),
-            );
-            tokio::pin!(conn);
-            let result = tokio::select! {
-                result=&mut conn=>result,
-                _=draining.changed()=> {
-                    conn.as_mut().graceful_shutdown();
-                    conn.await
-                }
-            };
-            if let Err(e) = result {
-                tracing::debug!("connection error from {peer}: {e}");
-            }
+            serve_connection(
+                stream,
+                app,
+                peer,
+                draining,
+                CONN_INIT_TIMEOUT,
+                H2_KEEPALIVE_INTERVAL,
+                H2_KEEPALIVE_TIMEOUT,
+            )
+            .await;
         });
     }
     drop(listener);
@@ -777,6 +918,81 @@ async fn shutdown_signal() {
     }
     #[cfg(not(unix))]
     let _ = tokio::signal::ctrl_c().await;
+}
+
+const CONN_INIT_TIMEOUT: Duration = Duration::from_secs(15);
+const H2_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
+const H2_KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(15);
+
+async fn serve_connection<I>(
+    stream: I,
+    app: Router,
+    peer: std::net::SocketAddr,
+    mut draining: tokio::sync::watch::Receiver<bool>,
+    init_timeout: Duration,
+    h2_keep_alive_interval: Duration,
+    h2_keep_alive_timeout: Duration,
+) where
+    I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let first_request = Arc::new(tokio::sync::Notify::new());
+    let first_request_seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let notified = first_request.clone();
+    let seen = first_request_seen.clone();
+    let app = app.layer(middleware::from_fn(
+        move |req: Request<axum::body::Body>, next: Next| {
+            let notified = notified.clone();
+            let seen = seen.clone();
+            async move {
+                if !seen.swap(true, std::sync::atomic::Ordering::Release) {
+                    notified.notify_one();
+                }
+                next.run(req).await
+            }
+        },
+    ));
+    let mut builder =
+        hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new());
+    builder
+        .http1()
+        .timer(hyper_util::rt::TokioTimer::new())
+        .header_read_timeout(init_timeout);
+    builder
+        .http2()
+        .timer(hyper_util::rt::TokioTimer::new())
+        .keep_alive_interval(h2_keep_alive_interval)
+        .keep_alive_timeout(h2_keep_alive_timeout)
+        .max_concurrent_streams(32);
+    let conn = builder.serve_connection_with_upgrades(
+        hyper_util::rt::TokioIo::new(stream),
+        hyper_util::service::TowerToHyperService::new(app),
+    );
+    tokio::pin!(conn);
+    let init_deadline = tokio::time::sleep(init_timeout);
+    tokio::pin!(init_deadline);
+    let mut wait_init = true;
+    let result = loop {
+        tokio::select! {
+            result = &mut conn => break result,
+            _ = first_request.notified(), if wait_init => {
+                wait_init = false;
+            }
+            _ = &mut init_deadline, if wait_init => {
+                if !first_request_seen.load(std::sync::atomic::Ordering::Acquire) {
+                    tracing::debug!("connection setup timeout from {peer}");
+                    return;
+                }
+                wait_init = false;
+            }
+            _ = draining.changed() => {
+                conn.as_mut().graceful_shutdown();
+                break conn.await;
+            }
+        }
+    };
+    if let Err(e) = result {
+        tracing::debug!("connection error from {peer}: {e}");
+    }
 }
 
 // ============================================================================
@@ -821,9 +1037,11 @@ async fn run_discovery_scan(state: &RelayState, range: Option<&str>) {
 /// Require the shared token on API routes and a one-use grant on upgrades.
 fn router(state: RelayState) -> Router {
     let limits = Arc::new(limits::Limits::default());
-    let public = Router::new()
+    let ws = Router::new()
         .route("/ws/kvm", get(handler_ws_kvm))
         .route("/ws/serial", get(handler_ws_serial))
+        .with_state((state.clone(), limits.clone()));
+    let public = Router::new()
         .route("/health", get(handler_health))
         .route_layer(middleware::from_fn_with_state(
             limits.clone(),
@@ -858,6 +1076,7 @@ fn router(state: RelayState) -> Router {
         ))
         .merge(public)
         .with_state(state)
+        .merge(ws)
 }
 
 async fn relay_auth_middleware(
@@ -932,16 +1151,28 @@ async fn handler_add_device(
     state: axum::extract::State<RelayState>,
     Json(req): Json<AddDeviceRequest>,
 ) -> axum::response::Response {
-    tracing::info!("Adding device: {}:{}", req.host, req.port);
+    let host = match validate_host(&req.host) {
+        Ok(host) => host,
+        Err(message) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({"status":"error","message":message})),
+            )
+                .into_response();
+        }
+    };
+    let canonical_host = host.canonical();
+    let url_host = host.url_host();
 
     // Verify the device actually speaks AMT WS-MAN before listing it.
     // AMT devices ship factory self-signed certificates, so chain validation
     // is skipped here; the probe captures the leaf fingerprint and stores it
     // on the device record, which later enforces pinning (trust on first use).
-    let use_tls = req.use_tls.unwrap_or(req.port == 16993);
+    let (use_tls, resolved_port) = resolve_endpoint_port(req.port, req.use_tls);
+    tracing::info!("Adding device: {}:{}", url_host, resolved_port);
     let probe = amt_manager_core::wsman::test_device_connection(
-        &req.host,
-        req.port,
+        &url_host,
+        resolved_port,
         &req.username,
         &req.password,
         use_tls,
@@ -956,17 +1187,9 @@ async fn handler_add_device(
         )
             .into_response();
     };
-    let mut device = DeviceInfo::from_core(&core_device);
-    device.use_tls = use_tls;
-    if use_tls {
-        device.https_port = core_device.port;
-        device.http_port = 16992;
-    }
-    device.id = Uuid::new_v4().to_string();
+    let mut device = build_device_record(&core_device, &canonical_host, use_tls);
     let mut devices = state.devices.lock().await;
-    let previous = devices.iter().position(|d| {
-        d.ip_address == req.host && (if use_tls { d.https_port } else { d.http_port }) == req.port
-    });
+    let previous = find_registered_device_index(&devices, &canonical_host, use_tls, resolved_port);
     if let Some(index) = previous {
         let existing = &devices[index];
         if !existing.cert_fingerprint.is_empty()
@@ -1058,12 +1281,23 @@ async fn handler_delete_device(
 async fn handler_validate_credentials(
     Json(req): Json<AddDeviceRequest>,
 ) -> axum::response::Response {
-    let use_tls = req.use_tls.unwrap_or(req.port == 16993);
+    let host = match validate_host(&req.host) {
+        Ok(host) => host,
+        Err(message) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({"status":"error","message":message})),
+            )
+                .into_response();
+        }
+    };
+    let url_host = host.url_host();
+    let (use_tls, resolved_port) = resolve_endpoint_port(req.port, req.use_tls);
     // AMT devices ship factory self-signed certificates; skip chain validation
     // here (the add-device flow captures and pins the fingerprint instead).
     match amt_manager_core::wsman::test_device_connection(
-        &req.host,
-        req.port,
+        &url_host,
+        resolved_port,
         &req.username,
         &req.password,
         use_tls,
@@ -1091,12 +1325,25 @@ async fn handler_save_credentials(
     state: axum::extract::State<RelayState>,
     Json(req): Json<AddDeviceRequest>,
 ) -> axum::response::Response {
+    let host = match validate_host(&req.host) {
+        Ok(host) => host,
+        Err(message) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({"status":"error","message":message})),
+            )
+                .into_response();
+        }
+    };
+    let canonical_host = host.canonical();
+    let (_, resolved_port) = resolve_endpoint_port(req.port, req.use_tls);
     let devices = state.devices.lock().await;
     let registered = devices.iter().find(|d| {
-        d.ip_address == req.host && (d.http_port == req.port || d.https_port == req.port)
+        d.ip_address.eq_ignore_ascii_case(&canonical_host)
+            && (d.http_port == resolved_port || d.https_port == resolved_port)
     });
-    let cred_key =
-        registered.map_or_else(|| format!("{}:{}", req.host, req.port), |d| d.id.clone());
+    let cred_key = registered
+        .map_or_else(|| format!("{canonical_host}:{resolved_port}"), |d| d.id.clone());
     if registered.is_some() {
         state.sessions.revoke(&cred_key);
     }
@@ -1261,10 +1508,18 @@ async fn device_client(state: &RelayState, id: &str) -> Result<(String, AmtWsman
     } else {
         (device.http_port, wsman::CertPolicy::SystemTrust)
     };
-    let host = device.ip_address.clone();
-    let client =
-        AmtWsmanClient::with_cert_policy(&host, port, &username, &password, device.use_tls, policy);
-    Ok((host, client))
+    let host = validate_host(&device.ip_address).map_err(error)?;
+    let url_host = host.url_host();
+    let canonical_host = host.canonical();
+    let client = AmtWsmanClient::with_cert_policy(
+        &url_host,
+        port,
+        &username,
+        &password,
+        device.use_tls,
+        policy,
+    );
+    Ok((canonical_host, client))
 }
 
 /// Start an IDER session (POST /api/ider/start).
@@ -1453,12 +1708,11 @@ async fn open_redirection(
     tokio::time::timeout(Duration::from_secs(15), async {
         match &session.cert_pin {
             Some(pin) => {
-                let addr = format!("{}:{}", session.device_host, port);
+                let host =
+                    validate_host(&session.device_host).map_err(|msg| anyhow::anyhow!("{msg}"))?;
+                let addr = format!("{}:{}", host.url_host(), port);
                 let tcp = TcpStream::connect(&addr).await?;
-                let server_name = rustls::pki_types::ServerName::try_from(
-                    session.device_host.clone(),
-                )
-                .map_err(|_| anyhow::anyhow!("invalid server name {}", session.device_host))?;
+                let server_name = host.server_name()?;
                 let config = amt_manager_core::sol::build_tls_config(Some(pin))?;
                 let connector = tokio_rustls::TlsConnector::from(config);
                 let mut tls = connector.connect(server_name, tcp).await.map_err(|err| {
@@ -1497,27 +1751,52 @@ struct Attach {
 }
 
 async fn handler_ws_kvm(
-    State(state): State<RelayState>,
-    Query(params): Query<Attach>,
+    State((state, limits)): State<(RelayState, Arc<limits::Limits>)>,
+    headers: HeaderMap,
+    params: Result<Query<Attach>, axum::extract::rejection::QueryRejection>,
     ws: Upgrade,
 ) -> Response {
-    attach(state, params, ws, Protocol::Kvm)
+    attach(state, limits, headers, params, ws, Protocol::Kvm)
 }
 
 async fn handler_ws_serial(
-    State(state): State<RelayState>,
-    Query(params): Query<Attach>,
+    State((state, limits)): State<(RelayState, Arc<limits::Limits>)>,
+    headers: HeaderMap,
+    params: Result<Query<Attach>, axum::extract::rejection::QueryRejection>,
     ws: Upgrade,
 ) -> Response {
-    attach(state, params, ws, Protocol::Sol)
+    attach(state, limits, headers, params, ws, Protocol::Sol)
 }
 
-fn attach(state: RelayState, params: Attach, ws: Upgrade, protocol: Protocol) -> Response {
+fn attach(
+    state: RelayState,
+    limits: Arc<limits::Limits>,
+    headers: HeaderMap,
+    params: Result<Query<Attach>, axum::extract::rejection::QueryRejection>,
+    ws: Upgrade,
+    protocol: Protocol,
+) -> Response {
+    if limits::has_disallowed_body_headers(&headers) {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    }
+    let Ok(Query(params)) = params else {
+        return limits.denied().into_response();
+    };
+    if !state
+        .sessions
+        .can_claim(&params.session, &params.ticket, protocol)
+    {
+        return limits.denied().into_response();
+    }
+    let _permit = match limits.admit_upgrade() {
+        Ok(permit) => permit,
+        Err(status) => return status.into_response(),
+    };
     let Some((mut lease, target)) = state
         .sessions
         .claim(params.session, &params.ticket, protocol)
     else {
-        return StatusCode::UNAUTHORIZED.into_response();
+        return limits.denied().into_response();
     };
     let ws = match ws {
         Ok(ws) => ws,
@@ -1612,6 +1891,78 @@ async fn handle_kvm_ws(socket: WebSocket, session: KvmSessionState, session_id: 
     tracing::info!("KVM WebSocket disconnected for session {session_id}");
 }
 
+const MAX_SOL_ACC: usize = 128 * 1024;
+const SOL_SETTINGS_TIMEOUT: Duration = Duration::from_secs(15);
+
+async fn wait_for_sol_settings<R>(
+    device_read: &mut R,
+    mut acc: Vec<u8>,
+    session_id: &str,
+    wait_timeout: Duration,
+) -> Option<Vec<u8>>
+where
+    R: tokio::io::AsyncRead + Unpin,
+{
+    if acc.len() > MAX_SOL_ACC {
+        tracing::warn!("SOL buffer exceeded {MAX_SOL_ACC} bytes for {session_id}");
+        return None;
+    }
+    let mut buf = [0u8; 4096];
+    let wait = async {
+        loop {
+            loop {
+                match ServerMessage::parse(&acc) {
+                    Ok((0, _)) => break,
+                    Ok((consumed, Some(ServerMessage::SettingsResponse))) => {
+                        acc.drain(..consumed);
+                        return Some(acc);
+                    }
+                    Ok((consumed, _)) => {
+                        acc.drain(..consumed);
+                    }
+                    Err(err) => {
+                        tracing::warn!("SOL parse error for {session_id}: {err}");
+                        return None;
+                    }
+                }
+            }
+            match device_read.read(&mut buf).await {
+                Ok(0) | Err(_) => return None,
+                Ok(n) => {
+                    if acc.len().saturating_add(n) > MAX_SOL_ACC {
+                        tracing::warn!("SOL buffer exceeded {MAX_SOL_ACC} bytes for {session_id}");
+                        return None;
+                    }
+                    acc.extend_from_slice(&buf[..n]);
+                }
+            }
+        }
+    };
+    match tokio::time::timeout(wait_timeout, wait).await {
+        Ok(result) => result,
+        Err(_) => {
+            tracing::warn!("Timed out waiting for SOL settings response for {session_id}");
+            None
+        }
+    }
+}
+
+async fn send_sol_serial_state<W: tokio::io::AsyncWrite + Unpin>(
+    device_write: &mut W,
+    sequence: u32,
+    session_id: &str,
+) -> Option<u32> {
+    if device_write
+        .write_all(&cira::build_serial_state(sequence))
+        .await
+        .is_err()
+    {
+        tracing::warn!("Failed to send serial-state frame for SOL session {session_id}");
+        return None;
+    }
+    Some(sequence.wrapping_add(1))
+}
+
 async fn handle_serial_ws(
     socket: WebSocket,
     session: KvmSessionState,
@@ -1632,20 +1983,28 @@ async fn handle_serial_ws(
     let (mut device_read, mut device_write) = tokio::io::split(conn.stream);
     let (mut client_ws, mut client_rx) = socket.split();
 
-    // The original client sends a 0x27 serial-state frame right after the
-    // settings response before any data flows.
-    if device_write
-        .write_all(&cira::build_serial_state(redir.sequence))
+    // Wait for the device's 0x21 settings response before sending 0x27
+    // (SetSerialState) or starting SOL data/keepalive traffic.
+    let Some(mut acc) = wait_for_sol_settings(
+        &mut device_read,
+        std::mem::take(&mut redir.buffered),
+        session_id,
+        SOL_SETTINGS_TIMEOUT,
+    )
+    .await
+    else {
+        return;
+    };
+
+    let Some(mut sequence) = send_sol_serial_state(&mut device_write, redir.sequence, session_id)
         .await
-        .is_err()
-    {
-        tracing::warn!("Failed to send serial-state frame for SOL session {session_id}");
-    }
+    else {
+        return;
+    };
 
     // Device → client: unwrap 0x2A frames into raw serial bytes; drop
     // keepalives and settings chatter. Mirrors the original client's parser.
     let downlink = async {
-        let mut acc = std::mem::take(&mut redir.buffered);
         let mut buf = [0u8; 4096];
         loop {
             // Drain complete messages from the accumulator first.
@@ -1668,7 +2027,13 @@ async fn handle_serial_ws(
             }
             match device_read.read(&mut buf).await {
                 Ok(0) | Err(_) => break,
-                Ok(n) => acc.extend_from_slice(&buf[..n]),
+                Ok(n) => {
+                    if acc.len().saturating_add(n) > MAX_SOL_ACC {
+                        tracing::warn!("SOL buffer exceeded {MAX_SOL_ACC} bytes for {session_id}");
+                        break;
+                    }
+                    acc.extend_from_slice(&buf[..n]);
+                }
             }
         }
     };
@@ -1676,7 +2041,6 @@ async fn handle_serial_ws(
     // Client → device: wrap keystrokes in 0x28 data frames and send a 0x2B
     // keepalive every 2 seconds, like the original client.
     let uplink = async {
-        let mut sequence = redir.sequence;
         let mut keepalive = tokio::time::interval(Duration::from_secs(2));
         keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         keepalive.tick().await; // consume the immediate first tick
