@@ -1,0 +1,59 @@
+# Check an installation or contribute a hardware result
+
+A release can build successfully while the installed client cannot reopen its database, load the native bridge or reach a controller. Record each step separately. An empty cell never means supported.
+
+## Evidence so far
+
+| Target | Artifact and architecture | What ran | Still untested |
+| --- | --- | --- | --- |
+| macOS | Local release app, Apple silicon | Swift Package Manager build from a fresh checkout, ad hoc signature, native framework and loopback client test | Clean OS account, real keychain upgrade, notarized download |
+| Windows | [x64 ZIP](https://github.com/nlistgarten/amt_manager/actions/runs/52551966026/job/162596371240) | Runner loaded the DLL and resolved the bridge symbol | Installed launch and Credential Manager |
+| Linux | [x64 tar.xz](https://github.com/nlistgarten/amt_manager/actions/runs/52551966026/job/162596371428) | Runner loaded the shared library and resolved the bridge symbol | Desktop launch and locked Secret Service |
+| Android | [Unsigned APK](https://github.com/nlistgarten/amt_manager/actions/runs/52551966026/job/162596371387), ARM64, ARMv7, x64 | Libraries inspected in the APK and local App Bundle | Signed install, launch, restart and Keystore |
+| iOS | [Unsigned device app and simulator build](https://github.com/nlistgarten/amt_manager/actions/runs/52551966026/job/162596371360), ARM64 | Embedded framework platform checked on both | Installed launch, upgrade and Keychain |
+
+The linked builds are from [#30](https://github.com/nlistgarten/amt_manager/pull/30) at `3f411e4`. Those desktop artifacts predate the SQLite initialization fix. The local tests below exercise the Windows and Linux **code paths** with a temporary database and simulated secure storage. They cannot certify the corresponding operating systems.
+
+## Repeat a clean installation
+
+1. Use a disposable OS account or test device. Record the commit, OS, architecture, install method and app version. Preserve the original installation and its matching [key backups](credential-recovery.md). Keep the network isolated from real controllers.
+2. Start from a fresh checkout and follow the [build guide](build.md). Keep `lib/bridge/` and `rust-core/src/frb_generated.rs` under version control. Exclude build reports, plugin output under ephemeral directories, Cargo targets and built libraries. Check `git status --short` after building. On macOS verify that Xcode resolves `FlutterGeneratedPluginSwiftPackage`.
+3. Launch the full bundle. Confirm the native core loads through the [loopback bridge test](testing.md#test-capability-detection). A successful relay connection alone cannot establish this. With a missing library, expect relay-only operation. Configure HTTPS and approve the independently verified relay fingerprint. Direct access and native decoding remain unavailable. Restore the matching app bundle to recover.
+4. Save a fictional manual device, a view and a setting. Check the app documents directory for `amt_credentials.db`. Use only sample credentials in the account's secure store. Quit, restart and repeat after upgrading the same app identity. Compare saved identities, pins and preferences privately. Check that locking the secure store blocks credential access and does not replace the original key.
+5. Run `flutter test test/installation_test.dart test/credential_recovery_test.dart`. The restore drill copies a closed database to a fresh location, checks that secrets cannot be opened without the original key, then restores simulated secure items and reopens twice. Delete the test profile when done.
+
+Record each result in [#18](https://github.com/nlistgarten/amt_manager/issues/18). Include which step failed and whether rollback worked.
+
+## Firmware evidence
+
+| Generation and path | State | Evidence |
+| --- | --- | --- |
+| amtsim 14.0.45, direct loopback | Simulated | [Identity, power and capability reads](simulator.md). No physical generation or KVM claim. |
+| Synthetic peers, direct and relay | Simulated | [TLS, streams and relay lifecycle](simulator.md#relay-lifecycle-on-loopback) |
+| Physical AMT and Standard Manageability, direct and relay | Untested | Awaiting [firmware reports](https://github.com/nlistgarten/amt_manager/issues/16) and [KVM reports](https://github.com/nlistgarten/amt_manager/issues/9) |
+
+### One observation per report
+
+Copy this into [#16](https://github.com/nlistgarten/amt_manager/issues/16) or [#9](https://github.com/nlistgarten/amt_manager/issues/9). Use **untested**, **simulated**, **unsupported**, **hardware pass** or **hardware failure**. A timeout, insufficient privileges or missing consent does not establish lack of support.
+
+```text
+Date (UTC), app commit and platform / architecture
+Management profile, generation, firmware and provisioning mode
+Direct or relay, transport and port, required privileges and consent
+One operation and prerequisites
+Expected outcome
+Observed outcome and state
+How the result was verified independently
+Recovery performed or reason skipped
+```
+
+Start with one manually added machine on a network you administer. Read identity and power. Repeat after restarting the app. Test each path separately. Remove hostnames, addresses, serial numbers, IDs, fingerprints, tokens, raw traffic and console output before posting.
+
+| Session | Record separately |
+| --- | --- |
+| Read-only baseline | Manual and duplicate entries, authorized SSDP and RMCP discovery, HTTP 16992 and HTTPS 16993 policy, Digest algorithm and nonce/opaque handling, approved TLS pin and expected mismatch refusal |
+| Redirection with permission | SOL attach and detach, local and remote IDER media recognition and removal, direct and relay disconnect cleanup |
+| KVM with permission | First frame and resolution, four corners at both window sizes, drag and wheel, separate captures, modifier release, reconnect to view-only, consent and cleanup |
+| Disruptive tests | Only on an expendable machine with explicit permission and local recovery. Test each supported power operation separately. Check target confirmation, cancellation and independent state after On, GracefulShutdown, ForceRestart, ForceOff, Sleep, Hibernate or NMI. Leave unsafe cases untested. |
+
+A response acknowledging a power command does not prove the transition occurred. Stop after an ambiguous result and check the machine before trying anything else.
