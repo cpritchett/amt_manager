@@ -4,10 +4,10 @@
 
 | Job | Expected output |
 | --- | --- |
-| macOS | Ad hoc signed app bundle for local testing |
+| macOS | `amt_manager-macos.zip` containing the ad hoc signed app for local testing |
 | Linux | `amt_manager-linux.tar.xz` with the executable, libraries and data |
 | Windows | `amt_manager-windows.zip` with the executable, DLLs and data |
-| Android | Unsigned `app-release.apk` with three native ABIs |
+| Android | Unsigned `app-release.apk` and `app-release.aab` with three native ABIs |
 | iOS | `amt_manager-ios-unsigned.zip` containing the device app. The job also builds a simulator app. |
 | Relay | Linux executable |
 
@@ -19,10 +19,48 @@ Local and pull request builds need no Apple account. macOS uses an ad hoc signat
 
 Reserve distribution signing for the project owner’s Apple Developer team. Keep certificates and provisioning profiles in a protected release environment. Before adding Apple downloads to a release, verify the team identifier against the owner’s approved value. For direct macOS downloads, use the team’s Developer ID Application certificate and [notarize the app](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution). Verify the signature and notarization after extracting the download.
 
-## Before tagging
+## Rehearse without publishing
 
-1. Verify the target commit and all required builds. Extract each artifact on a clean system, check native loading and exercise the documented startup path.
-2. Confirm signatures, notarization where required, checksums and distribution rights. The tag workflow publishes only Linux, Windows and relay artifacts. macOS, iOS and Android stay in Actions until distribution signing is ready. Mobile signing and desktop distribution still need [release qualification](roadmap.md).
-3. Only a maintainer ready to publish should push a `v*` tag. The release job downloads artifacts and creates a public release with draft and prerelease flags off. For a rehearsal, run the workflow on a branch without tagging.
+Run **Build All Platforms → Run workflow** on a branch. Even a manual dispatch on a tag cannot publish. The read-only rehearsal inspects the archives without executing their contents, checks expected files and stages an explicit list. The `release-candidate` artifact lasts seven days. Android, iOS and macOS verification builds stay in Actions. Never distribute them as signed apps.
 
-If publication fails, check the tag prefix, required build results, uploaded paths and the release job's repository write permission.
+To repeat locally, download all six application artifacts from one run into separate directories named after the artifacts. Use Python 3.11 or later. Choose a new output directory each time.
+
+```sh
+gh run download RUN_ID --repo nlistgarten/amt_manager --pattern 'amt_manager-*' --dir downloads
+python3 scripts/test-release.py
+python3 scripts/verify-release.py downloads candidate
+(cd candidate && shasum -a 256 -c SHA256SUMS)
+```
+
+The file checks establish package layout. Test actual native loading, settings and restart separately. Check [installation status](https://github.com/nlistgarten/amt_manager/issues/18) and [desktop qualification](https://github.com/nlistgarten/amt_manager/issues/20).
+
+## Before a release
+
+1. The project owner or delegated release maintainer selects a reviewed commit on `main`. Follow the [contribution guide](https://github.com/nlistgarten/amt_manager/blob/main/CONTRIBUTING.md), reconcile the version and build number in `pubspec.yaml` with native metadata, and review the [license](https://github.com/nlistgarten/amt_manager/blob/main/LICENSE), third-party notices and distribution rights.
+2. Rehearse from that commit. Check all build records, test clean installs and upgrades and rehearse a rollback with backed-up state. The Windows ZIP is portable and has no installer signing claim. Hold public versions until the owner accepts the outstanding platform checks.
+3. Restrict creation of `v*` tags to release maintainers and protect the workflow on the default branch. Enable immutable releases in repository settings. Only push a new version tag such as `v1.2.3` when ready to publish. CI requires a tag push, validates all packages and uses GitHub's workflow identity to attest `SHA256SUMS` before creating a public release. No signing keys are required on PRs.
+4. Verify the published manifest and all three files in an empty directory. Replace `v1.2.3` with the actual tag. A GitHub attestation identifies the build workflow. Platform code signing requires a separate identity.
+
+```sh
+gh release download v1.2.3 --repo nlistgarten/amt_manager
+gh attestation verify SHA256SUMS --repo nlistgarten/amt_manager \
+  --signer-workflow nlistgarten/amt_manager/.github/workflows/build-all.yml \
+  --source-ref refs/tags/v1.2.3
+shasum -a 256 -c SHA256SUMS
+```
+
+Keep the tag, downloads, checksums and attestations together. Retain a verified previous version for rollback. Stop on any failed verification. If a release is faulty, post an advisory, mark it superseded and issue a new version. Never retarget an existing tag or replace files in place. For a local rollback, stop the app or service, restore the old complete bundle and a compatible [state backup](credential-recovery.md), then verify before reconnecting.
+
+## Portable desktop installs
+
+On Linux x64, install GTK 3, Secret Service, a working desktop keyring and the system libraries required by the plugins. Extract `amt_manager-linux.tar.xz` into a fresh, user-owned directory and launch `./amt_manager` there. Check for missing libraries on a verified copy with `ldd ./amt_manager` and `ldd lib/libamt_manager_core.so`. On Windows x64 extract the full ZIP and start `amt_manager.exe` beside the DLLs and data folder. A missing runtime or antivirus warning needs investigation before launch.
+
+Upgrade by extracting into a second directory, never by copying files over the running app. Verify native loading and settings before retiring the previous directory. Removing the portable directory leaves account data and keychain entries. Follow the [recovery guide](credential-recovery.md) before clearing those separately.
+
+## Mobile release ownership
+
+The owner must choose stable package IDs, distribution channels, signing team and recovery contacts before shipping. The example IDs are not ready for stores. Keep mobile assets out of the public upload list until a separately reviewed, protected release job verifies the following.
+
+- **Android** — Protect the upload keystore, alias and passwords in an owner-controlled release environment. Keep an independent encrypted recovery copy with a tested restore. Record the expected signing certificate fingerprint outside the build. Verify the release APK with `apksigner verify --print-certs` and check the App Bundle with `jarsigner -verify -strict` and the intended distribution service. Distinguish the upload identity from a store-managed app signing key. Rehearse key rotation or upload key reset with the chosen distributor.
+- **iOS** — Use the project owner’s team and a provisioning profile matching the bundle ID, entitlements and channel. Verify the exported app’s team, certificate chain and profile. Track profile expiration and rehearse certificate reissuance with a second authorized maintainer.
+- **Both** — Require owner approval, a trusted tag, credentials and matching identities. Fail closed on any missing value. Never expose these credentials to branch builds. Test install, upgrade, restart and removal on disposable devices and record results in [#19](https://github.com/nlistgarten/amt_manager/issues/19) before enabling a channel. Do not attach private keys, tokens or profiles to test reports.
