@@ -1193,11 +1193,9 @@ mod tests {
             handshake(&mut stream, Protocol::Kvm, "admin", "secret"),
         )
         .await;
-        let session = if result.is_err() {
-            panic!("client handshake stalled (5s timeout)");
-        } else {
-            result.unwrap().expect("handshake")
-        };
+        let session = result
+            .expect("client handshake stalled (5s timeout)")
+            .expect("handshake");
         assert_eq!(session.sequence, 1);
         assert_eq!(session.buffered.len(), 0);
         tokio::time::timeout(std::time::Duration::from_secs(5), server)

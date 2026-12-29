@@ -3,9 +3,9 @@
 //! Stores device credentials encrypted at rest with:
 //! - AES-256-GCM encryption of sensitive fields (password, certificate PEM)
 //! - Master key stored in the OS keychain (Keychain / DPAPI / libsecret)
-//! - A plain SQLite database file for structured storage
+//! - A plain `SQLite` database file for structured storage
 //!
-//! Note: the database file itself is *not* encrypted by SQLite — only the
+//! Note: the database file itself is *not* encrypted by `SQLite` — only the
 //! sensitive columns are encrypted with the master key before they reach the
 //! file. The file location can be overridden with `AMT_MANAGER_DB_PATH`.
 
@@ -63,7 +63,7 @@ CREATE INDEX IF NOT EXISTS idx_devices_host ON devices(host);
 ///    - Windows: `%APPDATA%\amt_manager\`
 ///    - Linux: `$XDG_DATA_HOME/amt_manager/` or `~/.local/share/amt_manager/`
 /// 3. Current working directory as a last-resort fallback.
-fn default_db_path() -> PathBuf {
+pub(crate) fn default_db_path() -> PathBuf {
     if let Ok(path) = std::env::var("AMT_MANAGER_DB_PATH") {
         if !path.is_empty() {
             return PathBuf::from(path);
@@ -129,6 +129,8 @@ impl SecretStore {
 
     /// Open or create the encrypted credential store at an explicit path.
     // Kept `async` so callers do not need to change if real async I/O is added.
+    // Newer Clippy versions split this diagnostic into two lints.
+    #[allow(unknown_lints)]
     #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
     pub async fn open(db_path: &str) -> Result<Self, StoreError> {
         if let Some(parent) = PathBuf::from(db_path).parent() {

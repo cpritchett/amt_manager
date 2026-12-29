@@ -42,18 +42,27 @@ typedef TrustPrompt = Future<bool> Function(String host, String fingerprint);
 ///
 /// Plain `http://`/`ws://` URLs are rejected. The relay must use HTTPS/WSS.
 class RelayTrust {
-  RelayTrust._();
-  static final RelayTrust instance = RelayTrust._();
-
-  final StorageService _storage = StorageService();
+  RelayTrust(this._storage);
+  static final RelayTrust instance = RelayTrust(StorageService());
+  final StorageService _storage;
 
   /// Set by the UI layer at startup so [clientFor]/[connectWebSocket] can ask
   /// the user to confirm unknown certificates.
   TrustPrompt? onUnknownCertificate;
 
-  /// In-memory mirror of stored pins so synchronous certificate callbacks can
-  /// enforce them without awaiting storage.
-  final Map<String, String> _pinCache = {};
+  // Require the approved leaf on the request socket, even for a CA chain.
+  // Capture the pin per client. Removing it in Settings affects new clients.
+  Future<HttpClient> _client(Uri uri) async {
+    final expected =
+        await _ensureTrusted(_hostKey(uri.host, uri.port), uri.host, uri.port);
+    final client =
+        HttpClient(context: SecurityContext(withTrustedRoots: false));
+    client.badCertificateCallback = (cert, host, port) =>
+        host == uri.host &&
+        port == uri.port &&
+        _normalize(formatFingerprint(cert.der)) == _normalize(expected);
+    return client;
+  }
 
   /// HTTP client for the given relay URL, honouring stored pins.
   ///
@@ -69,14 +78,7 @@ class RelayTrust {
         'Relay URL must use https://',
       );
     }
-    final hostKey = _hostKey(uri.host, uri.port);
-    await _ensureTrusted(hostKey, uri.host, uri.port);
-    final ioClient = HttpClient();
-    // Enforce the pin during the actual handshake too, so a hostile server
-    // swapping certificates between the probe and the request cannot slip by.
-    ioClient.badCertificateCallback =
-        (cert, host, port) => _pinMatches(hostKey, cert.der);
-    return IOClient(ioClient);
+    return IOClient(await _client(uri));
   }
 
   /// WebSocket channel for the given relay URL, honouring stored pins.
@@ -93,11 +95,7 @@ class RelayTrust {
         'Relay WebSocket URL must use wss://',
       );
     }
-    final hostKey = _hostKey(wsUri.host, wsUri.port);
-    await _ensureTrusted(hostKey, wsUri.host, wsUri.port);
-    final httpClient = HttpClient();
-    httpClient.badCertificateCallback =
-        (cert, host, port) => _pinMatches(hostKey, cert.der);
+    final httpClient = await _client(wsUri);
     return IOWebSocketChannel.connect(
       wsUri,
       customClient: httpClient,
@@ -107,30 +105,21 @@ class RelayTrust {
   /// Verify (and on first contact, capture + confirm) the relay's certificate
   /// fingerprint for [hostKey]. Throws [RelayPinMismatchException] on mismatch
   /// or when the user declines to trust an unknown certificate.
-  Future<void> _ensureTrusted(String hostKey, String host, int port) async {
+  Future<String> _ensureTrusted(String hostKey, String host, int port) async {
     final fingerprint = await _tlsFingerprint(host, port);
-    final pinned = await _storage.getRelayPin(hostKey) ?? _pinCache[hostKey];
+    final pinned = await _storage.getRelayPin(hostKey);
     if (pinned != null) {
       if (_normalize(fingerprint) != _normalize(pinned)) {
         throw RelayPinMismatchException(hostKey, pinned, fingerprint);
       }
-      _pinCache[hostKey] = pinned;
-      return;
+      return pinned;
     }
     final prompt = onUnknownCertificate;
     if (prompt == null || !await prompt(hostKey, fingerprint)) {
       throw RelayPinMismatchException(hostKey, '(unconfirmed)', fingerprint);
     }
     await _storage.setRelayPin(hostKey, fingerprint);
-    _pinCache[hostKey] = fingerprint;
-  }
-
-  /// Synchronous pin check used inside certificate callbacks.
-  bool _pinMatches(String hostKey, Uint8List der) {
-    final fingerprint = formatFingerprint(der);
-    final pinned = _pinCache[hostKey];
-    if (pinned == null) return false;
-    return _normalize(fingerprint) == _normalize(pinned);
+    return fingerprint;
   }
 
   /// Connect over TLS and return the leaf certificate's SHA-256 fingerprint

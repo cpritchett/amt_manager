@@ -65,5 +65,10 @@ EOF
   install_name_tool -id \
     "@rpath/amt_manager_core.framework/Versions/A/amt_manager_core" \
     "$FRAMEWORK_VERSIONS/amt_manager_core"
+  # install_name_tool changes the binary. Sign the complete bundle after
+  # packaging so strict verification includes the framework resources.
+  if [[ "${CODE_SIGNING_ALLOWED:-YES}" != NO ]]; then
+    codesign --force --sign "${EXPANDED_CODE_SIGN_IDENTITY:--}" "$FRAMEWORK"
+  fi
   echo "Framework: $FRAMEWORK"
 fi

@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1509181085;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1916127743;
 
 // Section: executor
 
@@ -642,6 +642,61 @@ fn wire__crate__api__list_devices_impl(
                 transform_result_sse::<_, String>(
                     (move || async move {
                         let output_ok = crate::api::list_devices().await?;
+                        std::result::Result::Ok(output_ok)
+                    })()
+                    .await,
+                )
+            }
+        },
+    )
+}
+fn wire__crate__api__power_command_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "power_command",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_host = <String>::sse_decode(&mut deserializer);
+            let api_port = <u16>::sse_decode(&mut deserializer);
+            let api_username = <String>::sse_decode(&mut deserializer);
+            let api_password = <String>::sse_decode(&mut deserializer);
+            let api_use_tls = <bool>::sse_decode(&mut deserializer);
+            let api_certificate_pin = <Option<String>>::sse_decode(&mut deserializer);
+            let api_request_id = <String>::sse_decode(&mut deserializer);
+            let api_command = <String>::sse_decode(&mut deserializer);
+            let api_retry_of = <Option<String>>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, String>(
+                    (move || async move {
+                        let output_ok = crate::api::power_command(
+                            api_host,
+                            api_port,
+                            api_username,
+                            api_password,
+                            api_use_tls,
+                            api_certificate_pin,
+                            api_request_id,
+                            api_command,
+                            api_retry_of,
+                        )
+                        .await?;
                         std::result::Result::Ok(output_ok)
                     })()
                     .await,
@@ -1468,13 +1523,14 @@ fn pde_ffi_dispatcher_primary_impl(
         6 => wire__crate__api__get_credentials_impl(port, ptr, rust_vec_len, data_len),
         14 => wire__crate__api__kvm_open_session_impl(port, ptr, rust_vec_len, data_len),
         17 => wire__crate__api__list_devices_impl(port, ptr, rust_vec_len, data_len),
-        18 => wire__crate__api__save_credentials_impl(port, ptr, rust_vec_len, data_len),
-        21 => wire__crate__api__sol_open_session_impl(port, ptr, rust_vec_len, data_len),
-        24 => wire__crate__api__start_ider_session_impl(port, ptr, rust_vec_len, data_len),
-        25 => wire__crate__api__start_kvm_session_impl(port, ptr, rust_vec_len, data_len),
-        26 => wire__crate__api__start_serial_session_impl(port, ptr, rust_vec_len, data_len),
-        27 => wire__crate__api__test_connection_impl(port, ptr, rust_vec_len, data_len),
-        28 => wire__crate__api__wsman_request_impl(port, ptr, rust_vec_len, data_len),
+        18 => wire__crate__api__power_command_impl(port, ptr, rust_vec_len, data_len),
+        19 => wire__crate__api__save_credentials_impl(port, ptr, rust_vec_len, data_len),
+        22 => wire__crate__api__sol_open_session_impl(port, ptr, rust_vec_len, data_len),
+        25 => wire__crate__api__start_ider_session_impl(port, ptr, rust_vec_len, data_len),
+        26 => wire__crate__api__start_kvm_session_impl(port, ptr, rust_vec_len, data_len),
+        27 => wire__crate__api__start_serial_session_impl(port, ptr, rust_vec_len, data_len),
+        28 => wire__crate__api__test_connection_impl(port, ptr, rust_vec_len, data_len),
+        29 => wire__crate__api__wsman_request_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -1496,10 +1552,10 @@ fn pde_ffi_dispatcher_sync_impl(
         13 => wire__crate__api__kvm_is_closed_impl(ptr, rust_vec_len, data_len),
         15 => wire__crate__api__kvm_read_impl(ptr, rust_vec_len, data_len),
         16 => wire__crate__api__kvm_write_impl(ptr, rust_vec_len, data_len),
-        19 => wire__crate__api__sol_close_impl(ptr, rust_vec_len, data_len),
-        20 => wire__crate__api__sol_is_closed_impl(ptr, rust_vec_len, data_len),
-        22 => wire__crate__api__sol_read_impl(ptr, rust_vec_len, data_len),
-        23 => wire__crate__api__sol_write_impl(ptr, rust_vec_len, data_len),
+        20 => wire__crate__api__sol_close_impl(ptr, rust_vec_len, data_len),
+        21 => wire__crate__api__sol_is_closed_impl(ptr, rust_vec_len, data_len),
+        23 => wire__crate__api__sol_read_impl(ptr, rust_vec_len, data_len),
+        24 => wire__crate__api__sol_write_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }

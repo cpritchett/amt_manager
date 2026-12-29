@@ -348,6 +348,31 @@ Future<WsmanResponse> wsmanRequest(
         bodyXml: bodyXml,
         selectors: selectors);
 
+/// Execute a journaled power operation and return the same JSON as the relay.
+///
+/// # Errors
+/// Returns an error if a durable claim or result cannot be recorded.
+Future<String> powerCommand(
+        {required String host,
+        required int port,
+        required String username,
+        required String password,
+        required bool useTls,
+        String? certificatePin,
+        required String requestId,
+        required String command,
+        String? retryOf}) =>
+    RustLib.instance.api.crateApiPowerCommand(
+        host: host,
+        port: port,
+        username: username,
+        password: password,
+        useTls: useTls,
+        certificatePin: certificatePin,
+        requestId: requestId,
+        command: command,
+        retryOf: retryOf);
+
 /// A decoded KVM video picture ready for rendering.
 class DecodedVideoFrame {
   /// Pixel width of the picture.

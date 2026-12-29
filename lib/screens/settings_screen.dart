@@ -15,6 +15,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   final _tokenController = TextEditingController();
   bool _isLoading = true;
   bool _showToken = false;
+  bool _saving = false;
+  String? _urlError;
+  bool _loadFailed = false;
+  Map<String, String> _relayPins = const {};
   Map<String, String> _devicePins = const {};
 
   @override
@@ -25,29 +29,113 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
   Future<void> _loadSettings() async {
     final storage = ref.read(storageProvider);
-    final url = await storage.getRelayServerUrl();
-    if (url != null) {
-      _relayController.text = url;
+    try {
+      final url = await storage.getRelayServerUrl();
+      final token = await storage.getRelayToken();
+      final pins = await storage.getDevicePins();
+      final relays = await storage.getRelayPins();
+      if (!mounted) return;
+      setState(() {
+        _relayController.text = url ?? '';
+        _tokenController.text = token ?? '';
+        _devicePins = pins;
+        _relayPins = relays;
+        _isLoading = false;
+        _loadFailed = false;
+      });
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _isLoading = false;
+          _loadFailed = true;
+        });
+      }
     }
-    final token = await storage.getRelayToken();
-    if (token != null && token.isNotEmpty) {
-      _tokenController.text = token;
-    }
-    final pins = await storage.getDevicePins();
-    setState(() {
-      _devicePins = pins;
-      _isLoading = false;
-    });
   }
 
   Future<void> _saveSettings() async {
+    final url = _relayController.text.trim().replaceFirst(RegExp(r'/+$'), '');
+    final token = _tokenController.text.trim();
+    final uri = Uri.tryParse(url);
+    if (url.isNotEmpty &&
+        (uri == null ||
+            uri.scheme != 'https' ||
+            uri.host.isEmpty ||
+            uri.userInfo.isNotEmpty ||
+            uri.hasQuery ||
+            uri.hasFragment)) {
+      setState(() => _urlError =
+          'Enter an HTTPS address without credentials, query or fragment.');
+      return;
+    }
+    setState(() {
+      _saving = true;
+      _urlError = null;
+    });
     final storage = ref.read(storageProvider);
-    await storage.setRelayServerUrl(_relayController.text.trim());
-    await storage.setRelayToken(_tokenController.text.trim());
-    if (mounted) {
+    try {
+      if (url.isEmpty) {
+        await storage.deleteConfig('relay_server_url');
+      } else {
+        await storage.setRelayServerUrl(url);
+      }
+      await storage.setRelayToken(token);
+      if (!mounted) return;
+      _relayController.text = url;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Settings saved')),
       );
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+              content: Text(
+                  'Could not save all settings. Check the relay address and keychain access.')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _removePin(String id, {bool relay = false}) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Remove certificate pin?'),
+        content: Text(relay
+            ? 'Close active sessions and verify the new fingerprint for $id with the relay operator before approving it.'
+            : 'You will need to verify the fingerprint for $id again.'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Remove pin')),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true) return;
+    final storage = ref.read(storageProvider);
+    try {
+      if (relay) {
+        await storage.deleteRelayPin(id);
+        final pins = await storage.getRelayPins();
+        if (mounted) setState(() => _relayPins = pins);
+        return;
+      }
+      await storage.deleteDevicePin(id);
+      final pins = await storage.getDevicePins();
+      if (mounted) setState(() => _devicePins = pins);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+              content: Text(
+                  'Could not update certificate pins. Reload settings to check.')),
+        );
+      }
     }
   }
 
@@ -57,192 +145,167 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       appBar: AppBar(title: const Text('Settings')),
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())
-          : ListView(
-              padding: const EdgeInsets.all(16),
+          : _loadFailed
+              ? Center(
+                  child: TextButton.icon(
+                      icon: const Icon(Icons.refresh),
+                      onPressed: _loadSettings,
+                      label: const Text('Retry loading settings')))
+              : SafeArea(
+                  child: Align(
+                      alignment: Alignment.topCenter,
+                      child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 760),
+                          child: _settingsList()))),
+    );
+  }
+
+  Widget _settingsList() {
+    final theme = Theme.of(context);
+    final heading =
+        theme.textTheme.titleMedium!.copyWith(fontWeight: FontWeight.bold);
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        // Relay Server Configuration
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // Relay Server Configuration
-                Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Relay Server',
-                          style: Theme.of(context).textTheme.titleMedium,
-                        ),
-                        const SizedBox(height: 12),
-                        TextField(
-                          controller: _relayController,
-                          decoration: const InputDecoration(
-                            labelText: 'Server URL',
-                            hintText: 'https://localhost:3001',
-                            prefixIcon: Icon(Icons.cloud),
-                            helperText:
-                                'The relay always serves TLS. Use https:// — '
-                                'the first connection asks you to confirm the '
-                                'server certificate fingerprint.',
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                        TextField(
-                          controller: _tokenController,
-                          obscureText: !_showToken,
-                          decoration: InputDecoration(
-                            labelText: 'Auth token',
-                            hintText:
-                                'Must match RELAY_AUTH_TOKEN on the relay',
-                            prefixIcon: const Icon(Icons.vpn_key),
-                            suffixIcon: IconButton(
-                              icon: Icon(_showToken
-                                  ? Icons.visibility_off
-                                  : Icons.visibility),
-                              tooltip: _showToken
-                                  ? 'Hide token'
-                                  : 'Show token',
-                              onPressed: () => setState(
-                                  () => _showToken = !_showToken),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                        Align(
-                          alignment: Alignment.centerRight,
-                          child: FilledButton(
-                            onPressed: _saveSettings,
-                            child: const Text('Save'),
-                          ),
-                        ),
-                      ],
+                Text(
+                  'Relay server',
+                  style: heading,
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _relayController,
+                  enabled: !_saving,
+                  keyboardType: TextInputType.url,
+                  autocorrect: false,
+                  decoration: InputDecoration(
+                    errorText: _urlError,
+                    errorMaxLines: 3,
+                    helperMaxLines: 4,
+                    labelText: 'Server URL',
+                    hintText: 'https://localhost:3001',
+                    prefixIcon: const Icon(Icons.cloud_outlined),
+                    helperText: 'The relay always serves TLS. Use https:// — '
+                        'the first connection asks you to confirm the '
+                        'server certificate fingerprint.',
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _tokenController,
+                  enabled: !_saving,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  obscureText: !_showToken,
+                  decoration: InputDecoration(
+                    labelText: 'Auth token',
+                    hintText: 'Must match RELAY_AUTH_TOKEN on the relay',
+                    prefixIcon: const Icon(Icons.vpn_key),
+                    suffixIcon: IconButton(
+                      icon: Icon(
+                          _showToken ? Icons.visibility_off : Icons.visibility),
+                      tooltip: _showToken ? 'Hide token' : 'Show token',
+                      onPressed: () => setState(() => _showToken = !_showToken),
                     ),
                   ),
                 ),
-
-                const SizedBox(height: 16),
-
-                // Security section
-                Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Security',
-                          style: Theme.of(context).textTheme.titleMedium,
-                        ),
-                        const SizedBox(height: 8),
-                        ListTile(
-                          leading: const Icon(Icons.key),
-                          title: const Text('Master Key'),
-                          subtitle: const Text(
-                              'Stored in OS keychain (flutter_secure_storage)'),
-                          trailing: const Icon(Icons.check_circle,
-                              color: Colors.green),
-                        ),
-                        ListTile(
-                          leading: const Icon(Icons.lock_outline),
-                          title: const Text('Encryption'),
-                          subtitle: const Text(
-                              'AES-256-GCM per field; database itself is plain SQLite'),
-                          trailing: const Icon(Icons.check_circle,
-                              color: Colors.green),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-
-                const SizedBox(height: 16),
-
-                // Pinned certificates section
-                Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Pinned Certificates',
-                          style: Theme.of(context).textTheme.titleMedium,
-                        ),
-                        const SizedBox(height: 8),
-                        if (_devicePins.isEmpty)
-                          const ListTile(
-                            leading: Icon(Icons.verified_user_outlined),
-                            title: Text('No device pins stored'),
-                            subtitle: Text(
-                              'Pin a device certificate from its detail screen',
-                            ),
-                          )
-                        else
-                          for (final entry in _devicePins.entries)
-                            ListTile(
-                              leading: const Icon(Icons.verified_user),
-                              title: Text(entry.key),
-                              subtitle: Text(
-                                entry.value,
-                                style: const TextStyle(
-                                  fontFamily: 'monospace',
-                                  fontSize: 12,
-                                ),
-                              ),
-                              trailing: IconButton(
-                                icon: const Icon(Icons.link_off),
-                                tooltip: 'Remove pin',
-                                onPressed: () async {
-                                  final storage = ref.read(storageProvider);
-                                  final messenger =
-                                      ScaffoldMessenger.of(context);
-                                  await storage.deleteDevicePin(entry.key);
-                                  final pins = await storage.getDevicePins();
-                                  if (!mounted) return;
-                                  setState(() => _devicePins = pins);
-                                  messenger.showSnackBar(
-                                    SnackBar(
-                                      content: Text(
-                                        'Pin removed for ${entry.key}',
-                                      ),
-                                    ),
-                                  );
-                                },
-                              ),
-                            ),
-                      ],
-                    ),
-                  ),
-                ),
-
-                const SizedBox(height: 16),
-
-                // About section
-                Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'About',
-                          style: Theme.of(context).textTheme.titleMedium,
-                        ),
-                        const SizedBox(height: 8),
-                        const ListTile(
-                          leading: Icon(Icons.info_outline),
-                          title: Text('Version'),
-                          subtitle: Text('0.0.1'),
-                        ),
-                        const ListTile(
-                          leading: Icon(Icons.code),
-                          title: Text('License'),
-                          subtitle: Text('Apache 2.0'),
-                        ),
-                      ],
-                    ),
+                const SizedBox(height: 12),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: FilledButton(
+                    onPressed: _saving ? null : _saveSettings,
+                    child: Text(_saving ? 'Saving…' : 'Save changes'),
                   ),
                 ),
               ],
             ),
+          ),
+        ),
+
+        const SizedBox(height: 16),
+
+        // Pinned certificates section
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Pinned certificates',
+                  style: heading,
+                ),
+                const SizedBox(height: 8),
+                for (final entry in _relayPins.entries)
+                  ListTile(
+                    leading: const Icon(Icons.dns_outlined),
+                    title: Text('Relay · ${entry.key}'),
+                    subtitle: Text(entry.value,
+                        style: const TextStyle(
+                            fontFamily: 'monospace', fontSize: 12)),
+                    trailing: IconButton(
+                      tooltip: 'Remove relay pin',
+                      onPressed: () => _removePin(entry.key, relay: true),
+                      icon: const Icon(Icons.link_off),
+                    ),
+                  ),
+                if (_devicePins.isEmpty)
+                  const ListTile(
+                    leading: Icon(Icons.verified_user_outlined),
+                    title: Text('No device pins stored'),
+                    subtitle: Text(
+                      'Pin a device certificate from its detail screen',
+                    ),
+                  )
+                else
+                  for (final entry in _devicePins.entries)
+                    ListTile(
+                      leading: const Icon(Icons.verified_user),
+                      title: Text(entry.key),
+                      subtitle: Text(
+                        entry.value,
+                        style: const TextStyle(
+                          fontFamily: 'monospace',
+                          fontSize: 12,
+                        ),
+                      ),
+                      trailing: IconButton(
+                        icon: const Icon(Icons.link_off),
+                        tooltip: 'Remove pin',
+                        onPressed: () => _removePin(entry.key),
+                      ),
+                    ),
+              ],
+            ),
+          ),
+        ),
+
+        const SizedBox(height: 16),
+
+        Card(
+            child: Padding(
+                padding: const EdgeInsets.all(20),
+                child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('Local storage', style: heading),
+                      const SizedBox(height: 8),
+                      const Text(
+                          'Passwords and certificates are encrypted individually. Device metadata remains readable. If the keychain is unavailable, the app can store its encryption key in the same database.'),
+                    ]))),
+        const SizedBox(height: 24),
+        Text('AMT Manager 0.0.1  ·  Apache 2.0',
+            textAlign: TextAlign.center,
+            style: theme.textTheme.bodySmall!
+                .copyWith(color: theme.colorScheme.onSurfaceVariant)),
+        const SizedBox(height: 12),
+      ],
     );
   }
 

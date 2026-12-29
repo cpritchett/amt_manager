@@ -1,18 +1,26 @@
 import 'dart:convert';
 
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../models/capabilities.dart';
+import '../models/credential.dart';
+import '../models/device.dart';
+import '../models/inventory_view.dart';
+import '../providers/capability_provider.dart';
 import '../providers/device_provider.dart';
+import '../services/amt_service.dart';
 import '../services/discovery_service.dart';
 import '../services/manual_device_service.dart';
 import '../services/relay_trust.dart';
 import '../services/storage_service.dart';
-import '../services/amt_service.dart';
-import '../models/credential.dart';
-import '../models/device.dart';
-import '../widgets/device_card.dart';
+import '../widgets/capability_filter.dart';
 import '../widgets/certificate_dialog.dart';
+import '../widgets/device_card.dart';
 import '../widgets/empty_state.dart';
+import '../widgets/flow_text.dart';
+import '../widgets/hardware.dart';
+import '../widgets/saved_views.dart';
 
 /// Main device list screen — shows discovered AMT devices
 class DeviceListScreen extends ConsumerStatefulWidget {
@@ -85,151 +93,397 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
     return pin != null && pin.isNotEmpty;
   }
 
+  DeviceScope _view = DeviceScope.all;
+  ManagementProfile? _profile;
+  Availability? _kvm;
+
+  String? _selectedView;
+
+  void _reset() => _applyView(null, allDevices);
+
+  void _applyView(String? name, InventoryFilters filters) {
+    if (_searchController.text != filters.query) {
+      _searchController.value = TextEditingValue(
+          text: filters.query,
+          selection: TextSelection.collapsed(offset: filters.query.length));
+      ref.read(searchQueryProvider.notifier).setQuery(filters.query);
+    }
+    setState(() {
+      _selectedView = name;
+      _view = filters.scope;
+      _profile = filters.profile;
+      _kvm = filters.kvm;
+    });
+  }
+
+  bool get _byCapability => _profile != null || _kvm != null;
+
+  (List<AmtDevice>, int) _matchingDevices() {
+    final candidates = ref.watch(filteredDevicesProvider).where(_view.matches);
+    if (!_byCapability) return (candidates.toList(), 0);
+
+    // Reuse the rows' checks. Start only a few unseen devices at a time,
+    // so typing a narrower search doesn't leave a whole subnet queued.
+    final matches = <AmtDevice>[];
+    var pending = 0;
+    for (final device in candidates) {
+      final provider = capabilitiesProvider(device);
+      if (pending >= maxCapabilityChecks && !ref.read(provider.exists)) {
+        pending++;
+        continue;
+      }
+      final check = ref.watch(provider);
+      if (check.isLoading) {
+        pending++;
+        continue;
+      }
+      final caps = check.value ?? const DeviceCapabilities();
+      if ((_profile == null || caps.profile == _profile) &&
+          (_kvm == null || caps.kvm == _kvm)) {
+        matches.add(device);
+      }
+    }
+    return (matches, pending);
+  }
+
   @override
   Widget build(BuildContext context) {
-    final devices = ref.watch(filteredDevicesProvider);
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
     final state = ref.watch(devicesProvider);
+    final demo = ref.watch(demoModeProvider);
     final query = ref.watch(searchQueryProvider);
+    final filtered =
+        _byCapability || query.isNotEmpty || _view != DeviceScope.all;
+    final (devices, pending) = _matchingDevices();
+    final reorder =
+        !filtered && !demo && !state.isLoading && devices.length > 1;
+    final width = MediaQuery.sizeOf(context).width;
+    final scale =
+        (MediaQuery.textScalerOf(context).scale(14) / 14).clamp(1.0, 4.0);
+    final wide = width >= 900 * scale;
+    final gutter = width < 600 ? 16.0 : 36.0;
+
+    final views = Wrap(spacing: 6, runSpacing: 4, children: [
+      for (final view in DeviceScope.values)
+        TextButton(
+          style: TextButton.styleFrom(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            minimumSize: const Size(44, 40),
+            foregroundColor:
+                view == _view ? colors.primary : colors.onSurfaceVariant,
+            backgroundColor:
+                view == _view ? colors.primary.withValues(alpha: 0.10) : null,
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          ),
+          onPressed: () => setState(() => _view = view),
+          child: Semantics(
+              selected: _view == view,
+              child: Text(
+                  '${view.label}  ${state.devices.where(view.matches).length}')),
+        ),
+    ]);
+    final filters = Wrap(
+      spacing: 20,
+      runSpacing: 6,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        views,
+        Wrap(spacing: 8, runSpacing: 6, children: [
+          CapabilityFilter<ManagementProfile>(
+            title: 'Profile',
+            tooltip: 'Filter by management profile',
+            anyLabel: 'All profiles',
+            options: ManagementProfile.values,
+            label: (profile) => profile.label,
+            value: _profile,
+            onChanged: (value) => setState(() => _profile = value),
+          ),
+          CapabilityFilter<Availability>(
+            title: 'KVM',
+            tooltip: 'Filter by KVM availability',
+            anyLabel: 'Any KVM status',
+            options: Availability.values,
+            label: (status) => status.kvmLabel,
+            value: _kvm,
+            onChanged: (value) => setState(() => _kvm = value),
+          ),
+        ]),
+      ],
+    );
+    final search = TextField(
+      controller: _searchController,
+      decoration: InputDecoration(
+        hintText: FlowText.search.of(context),
+        prefixIcon: const Icon(Icons.search_rounded, size: 21),
+        suffixIcon: query.isNotEmpty
+            ? IconButton(
+                tooltip: 'Clear search',
+                icon: const Icon(Icons.close),
+                onPressed: () {
+                  _searchController.clear();
+                  ref.read(searchQueryProvider.notifier).setQuery('');
+                })
+            : null,
+        isDense: true,
+      ),
+      onChanged: ref.read(searchQueryProvider.notifier).setQuery,
+    );
+    final actions = Wrap(
+        alignment: WrapAlignment.center,
+        spacing: 10,
+        runSpacing: 6,
+        children: [
+          OutlinedButton.icon(
+              onPressed: state.isLoading
+                  ? null
+                  : () => _showAdvancedScanDialog(context),
+              icon: const Icon(Icons.radar_rounded, size: 19),
+              label: const Text('Scan network')),
+          FilledButton.icon(
+              onPressed: () => _showAddDeviceDialog(context),
+              icon: const Icon(Icons.add_rounded, size: 20),
+              label: const Text('Add device')),
+        ]);
+
+    final toolbar = SliverPadding(
+        padding: EdgeInsets.fromLTRB(gutter, wide ? 36 : 20, gutter, 16),
+        sliver: SliverToBoxAdapter(
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 16,
+                runSpacing: 14,
+                children: [
+                  Wrap(
+                    spacing: 12,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text('Devices',
+                          style: theme.textTheme.headlineMedium!.copyWith(
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: -1.1)),
+                      SavedViewsButton(
+                        filters: (
+                          scope: _view,
+                          query: query,
+                          profile: _profile,
+                          kvm: _kvm
+                        ),
+                        selected: _selectedView,
+                        onApply: _applyView,
+                      ),
+                    ],
+                  ),
+                  if (!demo && state.devices.isNotEmpty) actions,
+                ]),
+            if (state.devices.isNotEmpty || filtered) ...[
+              SizedBox(height: wide ? 24 : 14),
+              if (wide)
+                Row(children: [
+                  Expanded(child: filters),
+                  const SizedBox(width: 16),
+                  SizedBox(width: width < 1050 ? 250 : 310, child: search)
+                ])
+              else ...[search, const SizedBox(height: 10), filters],
+            ],
+            if (_byCapability && (pending > 0 || devices.isNotEmpty))
+              Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    [
+                      if (devices.isNotEmpty)
+                        '${devices.length} ${devices.length == 1 ? 'match' : 'matches'}',
+                      if (pending > 0)
+                        'Checking $pending ${pending == 1 ? 'device' : 'devices'}…',
+                    ].join(' · '),
+                    style: theme.textTheme.bodySmall!
+                        .copyWith(color: colors.onSurfaceVariant),
+                  ),
+                  TextButton(
+                    onPressed: _reset,
+                    child: Text(FlowText.clear.of(context)),
+                  ),
+                ],
+              ),
+            if (state.isLoading) ...[
+              const SizedBox(height: 12),
+              const LinearProgressIndicator(
+                  semanticsLabel: 'Discovering AMT devices')
+            ],
+            if (state.error != null) ...[
+              const SizedBox(height: 12),
+              Material(
+                  color: colors.errorContainer,
+                  borderRadius: BorderRadius.circular(12),
+                  child: Padding(
+                      padding: const EdgeInsets.all(14),
+                      child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Semantics(
+                                liveRegion: true,
+                                child: Text(
+                                    [
+                                      if (state.failedScan?.isNotEmpty == true)
+                                        state.failedScan!,
+                                      localized(context, state.error!),
+                                      if (state.devices.isNotEmpty &&
+                                          state.failedScan != null)
+                                        'Showing saved results.',
+                                    ].join(' '),
+                                    style: TextStyle(
+                                        color: colors.onErrorContainer))),
+                            if (state.failedScan != null)
+                              TextButton.icon(
+                                  style: TextButton.styleFrom(
+                                      foregroundColor: colors.onErrorContainer),
+                                  onPressed: () => ref
+                                      .read(devicesProvider.notifier)
+                                      .refresh(
+                                          range: state.failedScan!.isEmpty
+                                              ? null
+                                              : state.failedScan),
+                                  icon: const Icon(Icons.refresh),
+                                  label: Text(FlowText.retry.of(context))),
+                          ]))),
+            ],
+          ]),
+        ));
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('AMT Manager'),
+        toolbarHeight: 68,
+        titleSpacing: gutter,
+        title: const Row(children: [
+          RackMark(),
+          SizedBox(width: 11),
+          Flexible(
+              child: Text('AMT Manager',
+                  maxLines: 1, overflow: TextOverflow.ellipsis)),
+        ]),
         actions: [
-          IconButton(
-            icon: const Icon(Icons.refresh),
-            onPressed: () => ref.read(devicesProvider.notifier).refresh(),
-            tooltip: 'Refresh',
-          ),
-          PopupMenuButton<String>(
-            onSelected: (value) {
-              if (value == 'settings') {
-                Navigator.pushNamed(context, '/settings');
-              } else if (value == 'advanced-scan') {
-                _showAdvancedScanDialog(context);
-              } else if (value == 'local-scan') {
-                ref.read(devicesProvider.notifier).refresh();
-              }
-            },
-            itemBuilder: (_) => [
-              const PopupMenuItem(
-                value: 'local-scan',
-                child: Row(children: [
-                  Icon(Icons.radar),
-                  SizedBox(width: 12),
-                  Text('Scan local network')
-                ]),
-              ),
-              const PopupMenuItem(
-                value: 'advanced-scan',
-                child: Row(children: [
-                  Icon(Icons.settings_input_antenna),
-                  SizedBox(width: 12),
-                  Text('Advanced scan')
-                ]),
-              ),
-              const PopupMenuItem(
-                value: 'settings',
-                child: Row(children: [
-                  Icon(Icons.settings),
-                  SizedBox(width: 12),
-                  Text('Settings')
-                ]),
-              ),
-            ],
-          ),
+          if (demo)
+            const Padding(
+                padding: EdgeInsets.only(right: 16),
+                child: Text('Offline demo'))
+          else ...[
+            IconButton(
+                tooltip: 'Refresh',
+                icon: const Icon(Icons.refresh_rounded),
+                onPressed: state.isLoading
+                    ? null
+                    : () => ref.read(devicesProvider.notifier).refresh()),
+            IconButton(
+                tooltip: 'Settings',
+                icon: const Icon(Icons.settings_outlined),
+                onPressed: () => Navigator.pushNamed(context, '/settings')),
+            SizedBox(width: gutter - 8),
+          ],
         ],
       ),
-      body: Column(
-        children: [
-          // Search bar
-          Padding(
-            padding: const EdgeInsets.all(16),
-            child: TextField(
-              controller: _searchController,
-              decoration: InputDecoration(
-                hintText: 'Search devices...',
-                prefixIcon: const Icon(Icons.search),
-                suffixIcon: query.isNotEmpty
-                    ? IconButton(
-                        icon: const Icon(Icons.clear),
-                        onPressed: () {
-                          ref.read(searchQueryProvider.notifier).setQuery('');
-                          _searchController.clear();
-                        },
-                      )
-                    : null,
-              ),
-              onChanged: (value) =>
-                  ref.read(searchQueryProvider.notifier).setQuery(value),
-            ),
-          ),
-
-          // Status bar
-          if (state.isLoading)
-            const LinearProgressIndicator()
-          else if (state.error != null)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: Text(
-                state.error!,
-                style: TextStyle(color: Colors.red.shade400),
-              ),
-            ),
-
-          // Device list
-          Expanded(
-            child: devices.isEmpty
-                ? EmptyState(
-                    icon: Icons.devices,
-                    title: 'No devices found',
-                    subtitle: state.isLoading
-                        ? 'Discovering AMT devices...'
-                        : 'Tap Scan to find Intel AMT devices on your '
-                            'network, or Add to enter an IP address.',
-                  )
-                : ReorderableListView.builder(
-                    padding: const EdgeInsets.symmetric(vertical: 8),
-                    buildDefaultDragHandles: false,
-                    itemCount: devices.length,
-                    onReorderItem: query.isEmpty
-                        ? (oldIndex, newIndex) => ref
-                            .read(devicesProvider.notifier)
-                            .reorderDevice(oldIndex, newIndex)
-                        : (_, __) {},
-                    itemBuilder: (context, index) {
-                      final device = devices[index];
-                      return ReorderableDelayedDragStartListener(
-                        key: ValueKey(device.id),
-                        index: index,
-                        child: DeviceCard(
-                          device: device,
-                          showDragHandle: query.isEmpty,
-                        ),
-                      );
-                    },
-                  ),
-          ),
-        ],
-      ),
-      floatingActionButton: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          FloatingActionButton.extended(
-            heroTag: 'add-device',
-            onPressed: () => _showAddDeviceDialog(context),
-            icon: const Icon(Icons.add),
-            label: const Text('Add'),
-          ),
-          const SizedBox(width: 12),
-          FloatingActionButton.extended(
-            heroTag: 'scan-devices',
-            onPressed: () => _showAdvancedScanDialog(context),
-            icon: const Icon(Icons.radar),
-            label: const Text('Advanced Scan'),
-          ),
-        ],
-      ),
+      body: SafeArea(
+          top: false,
+          child: Align(
+              alignment: Alignment.topCenter,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 1220),
+                child: CustomScrollView(
+                  keyboardDismissBehavior:
+                      ScrollViewKeyboardDismissBehavior.onDrag,
+                  slivers: [
+                    toolbar,
+                    if (devices.isNotEmpty)
+                      _inventory(devices,
+                          wide: wide, reorder: reorder, gutter: gutter)
+                    else if (!filtered)
+                      SliverFillRemaining(
+                          hasScrollBody: false,
+                          child: EmptyState(
+                              illustration: const LabIllustration(),
+                              action: demo
+                                  ? null
+                                  : Wrap(
+                                      alignment: WrapAlignment.center,
+                                      children: [actions]),
+                              title: state.isLoading
+                                  ? 'Looking for devices'
+                                  : state.failedScan != null
+                                      ? 'Scan incomplete'
+                                      : FlowText.empty.of(context),
+                              subtitle: state.isLoading
+                                  ? 'Checking the local network for Intel AMT.'
+                                  : 'Scan your management network or add a device by hostname or IP address.'))
+                    else if (pending == 0)
+                      SliverToBoxAdapter(
+                          child: EmptyState(
+                              illustration: Icon(Icons.search_off_rounded,
+                                  size: 44, color: colors.primary),
+                              title: FlowText.noMatches.of(context),
+                              subtitle: 'Try a different search or filter.',
+                              action: TextButton(
+                                  onPressed: _reset,
+                                  child: Text(FlowText.clear.of(context))))),
+                  ],
+                ),
+              ))),
     );
+  }
+
+  Widget _inventory(List<AmtDevice> devices,
+      {required bool wide, required bool reorder, required double gutter}) {
+    final colors = Theme.of(context).colorScheme;
+    return SliverPadding(
+        padding: EdgeInsets.fromLTRB(gutter, 0, gutter, 32),
+        sliver: DecoratedSliver(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(16),
+              color: colors.surface,
+              boxShadow: [
+                BoxShadow(
+                    color: colors.shadow.withValues(alpha: 0.05),
+                    blurRadius: 18,
+                    offset: const Offset(0, 5))
+              ],
+            ),
+            sliver: SliverMainAxisGroup(slivers: [
+              if (wide)
+                const SliverToBoxAdapter(
+                    child: ClipRRect(
+                        borderRadius:
+                            BorderRadius.vertical(top: Radius.circular(16)),
+                        child: DeviceTableHeader())),
+              SliverReorderableList(
+                itemCount: devices.length,
+                onReorderItem: (from, to) {
+                  if (reorder) {
+                    ref.read(devicesProvider.notifier).reorderDevice(from, to);
+                  }
+                },
+                itemBuilder: (context, index) {
+                  final device = devices[index];
+                  return ClipRRect(
+                    key: ValueKey(device.id),
+                    borderRadius: BorderRadius.vertical(
+                        top: !wide && index == 0
+                            ? const Radius.circular(16)
+                            : Radius.zero,
+                        bottom: index == devices.length - 1
+                            ? const Radius.circular(16)
+                            : Radius.zero),
+                    child: DeviceCard(
+                        device: device,
+                        wide: wide,
+                        dragIndex: reorder ? index : null),
+                  );
+                },
+              ),
+            ])));
   }
 
   void _showAdvancedScanDialog(BuildContext context) {
@@ -256,7 +510,8 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
           }
 
           return AlertDialog(
-            title: const Text('Advanced Scan'),
+            title: const Text('Scan network'),
+            scrollable: true,
             content: SizedBox(
               width: 420,
               child: Column(
@@ -294,7 +549,7 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
             actions: [
               TextButton(
                 onPressed: () => scan(local: true),
-                child: const Text('Scan Local Network'),
+                child: const Text('Scan local network'),
               ),
               TextButton(
                 onPressed: () => Navigator.pop(ctx),
@@ -350,6 +605,7 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
     bool showPassword = false;
     String? errorText;
     bool connecting = false;
+    bool saving = false;
     // Incremented whenever the user cancels an in-flight connection so any
     // still-running submit() can detect that its result is stale.
     int cancelToken = 0;
@@ -377,11 +633,10 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
         if (ctx == null || !ctx.mounted) return;
         updateDialog?.call(fn);
       }
-      final defaultPort = useTls ? 16993 : 16992;
-      final port = int.tryParse(portController.text.trim()) ?? defaultPort;
-      if (port < 1 || port > 65535) {
-        dialogState(
-            () => errorText = 'Port must be between 1 and 65535');
+
+      final port = int.tryParse(portController.text.trim());
+      if (port == null || port < 1 || port > 65535) {
+        dialogState(() => errorText = 'Port must be between 1 and 65535');
         return;
       }
       final validationError =
@@ -400,7 +655,6 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
         dialogState(() => errorText = 'Enter a password');
         return;
       }
-      connecting = true;
       dialogState(() => errorText = null);
       try {
         final host = hostController.text.trim();
@@ -427,61 +681,11 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
             .where((d) => d.id == deviceId)
             .firstOrNull;
         if (existingDevice != null) {
-          // Dismiss the add dialog while the confirmation popup is shown so
-          // it can never be left behind showing "Connecting…".
-          Navigator.pop(addDialogCtx!);
-          clearDialogRefs();
-          final updateExisting = await _confirmUpdateExistingDevice(context);
-          if (!context.mounted) return;
-          // Reopen the add dialog with the previously entered values, both
-          // after confirming the update and after cancelling the prompt.
-          var confirmedUpdate = !updateExisting;
-          await showDialog<void>(
-            context: context,
-            builder: (ctx2) => StatefulBuilder(
-              builder: (ctx3, setDialogState2) {
-                updateDialog = setDialogState2;
-                addDialogCtx = ctx3;
-                return _buildAddDeviceDialog(
-                  ctx3,
-                  hostController: hostController,
-                  nameController: nameController,
-                  portController: portController,
-                  usernameController: usernameController,
-                  passwordController: passwordController,
-                  useTls: useTls,
-                  showPassword: showPassword,
-                  errorText: errorText,
-                  connecting: connecting,
-                  onSubmit: () {
-                    if (confirmedUpdate) {
-                      submit();
-                    } else {
-                      // Re-ask for confirmation before proceeding.
-                      Navigator.pop(ctx3);
-                      clearDialogRefs();
-                      _confirmUpdateExistingDevice(context).then((ok) {
-                        confirmedUpdate = ok;
-                        if (ok && context.mounted) submit();
-                      });
-                    }
-                  },
-                  onCancel: () => Navigator.pop(ctx3),
-                  onToggleShowPassword: () => setDialogState2(
-                      () => showPassword = !showPassword),
-                  onTlsChanged: (value) {
-                    setDialogState2(() {
-                      useTls = value;
-                      portController.text = value ? '16993' : '16992';
-                    });
-                  },
-                );
-              },
-            ),
-          ).whenComplete(clearDialogRefs);
-          // The reopened dialog was dismissed without confirming the update.
-          if (!confirmedUpdate || !context.mounted) return;
+          final update = await _confirmUpdateExistingDevice(context);
+          if (!context.mounted || isCancelled()) return;
+          if (!update) return;
         }
+        dialogState(() => connecting = true);
         // Validate credentials first; the stored device is only updated or
         // added after a successful connection below.
         await AmtService().validateCredentials(
@@ -492,7 +696,7 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
 
         final storage = StorageService();
 
-        if (!context.mounted) return;
+        if (isCancelled() || !context.mounted) return;
 
         // Keep the dialog open while connecting so the user sees progress,
         // cannot resubmit, and can cancel the pending connection.
@@ -502,9 +706,7 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
           // Pass the typed credentials through so the connection test does
           // not depend on stored credentials, which do not exist yet for a
           // first-time add.
-          connected = await ref
-              .read(devicesProvider.notifier)
-              .connectToDevice(
+          connected = await ref.read(devicesProvider.notifier).connectToDevice(
                 temporaryDevice,
                 overrideUsername: username,
                 overridePassword: password,
@@ -517,28 +719,27 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
           final confirmed = await _promptCertificatePin(context, pinError);
           if (isCancelled() || !context.mounted) return;
           if (confirmed) {
-            connected = await ref
-                .read(devicesProvider.notifier)
-                .connectToDevice(
-                  temporaryDevice,
-                  overrideUsername: username,
-                  overridePassword: password,
-                );
+            connected =
+                await ref.read(devicesProvider.notifier).connectToDevice(
+                      temporaryDevice,
+                      overrideUsername: username,
+                      overridePassword: password,
+                    );
           }
         }
-        connecting = false;
         // If the user cancelled while the connection was in flight, leave
         // the dialog up so they can adjust and retry; just drop this result.
         if (isCancelled()) return;
         if (!context.mounted) return;
         if (!connected) {
-          final error =
-              ref.read(devicesProvider).error ?? 'Connection failed';
+          dialogState(() => connecting = false);
+          final error = ref.read(devicesProvider).error ?? 'Connection failed';
           _showFullError(context, 'Device connection failed', error);
           return;
         }
 
-        // Connection succeeded — now persist the device and credentials.
+        // After verification the write cannot be cancelled partway through.
+        dialogState(() => saving = true);
         final AmtDevice device;
         if (existingDevice != null) {
           // Update the existing entry in place so its position and any
@@ -564,6 +765,10 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
             updatedAt: now,
           ));
         } catch (e) {
+          dialogState(() {
+            connecting = false;
+            saving = false;
+          });
           if (!isCancelled() && context.mounted) {
             _showFullError(context, 'Credential storage failed', e);
           }
@@ -574,24 +779,29 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
           final relayUrl = await storage.getRelayServerUrl();
           if (relayUrl != null) {
             final client = await RelayTrust.instance.clientFor(relayUrl);
-            await client.post(
-              Uri.parse('$relayUrl/api/credentials'),
-              headers: await storage.relayHeaders(),
-              body: jsonEncode({
-                'host': device.ipAddress,
-                'port': device.managementPort,
-                'username': username,
-                'password': password,
-                'useTls': device.useTls,
-              }),
-            );
+            await client
+                .post(
+                  Uri.parse('$relayUrl/api/credentials'),
+                  headers: await storage.relayHeaders(),
+                  body: jsonEncode({
+                    'host': device.ipAddress,
+                    'port': device.managementPort,
+                    'username': username,
+                    'password': password,
+                    'useTls': device.useTls,
+                  }),
+                )
+                .timeout(const Duration(seconds: 10));
           }
         } catch (_) {
           // Local credentials are still usable for direct desktop connections.
         }
 
-        if (!context.mounted) return;
+        if (isCancelled() || !context.mounted) return;
+        // Publish the online record once the profile check can use saved access.
+        ref.read(devicesProvider.notifier).markOnline(device.id);
         Navigator.pop(context);
+        _reset();
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(existingDevice != null
@@ -600,8 +810,11 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
           ),
         );
       } catch (e) {
-        connecting = false;
-        dialogState(() => errorText = 'Could not add device');
+        dialogState(() {
+          connecting = false;
+          saving = false;
+          errorText = 'Could not add device';
+        });
         if (!isCancelled() && context.mounted) {
           _showFullError(context, 'Could not add device', e);
         }
@@ -628,18 +841,21 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
               errorText: errorText,
               connecting: connecting,
               onSubmit: submit,
-              onCancel: () {
-                if (connecting) {
-                  // Cancel the in-flight connection but keep the dialog up
-                  // so the user can adjust and retry.
-                  cancelToken++;
-                  connecting = false;
-                  setDialogState(() => errorText = 'Connection cancelled');
-                } else {
-                  clearDialogRefs();
-                  Navigator.pop(ctx);
-                }
-              },
+              onCancel: saving
+                  ? null
+                  : () {
+                      if (connecting) {
+                        // Cancel the in-flight connection but keep the dialog up
+                        // so the user can adjust and retry.
+                        cancelToken++;
+                        connecting = false;
+                        setDialogState(
+                            () => errorText = 'Connection cancelled');
+                      } else {
+                        clearDialogRefs();
+                        Navigator.pop(ctx);
+                      }
+                    },
               onToggleShowPassword: () =>
                   setDialogState(() => showPassword = !showPassword),
               onTlsChanged: (value) {
@@ -655,8 +871,7 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
     ).whenComplete(clearDialogRefs);
   }
 
-  /// Builds the Add Device dialog contents. Shared by the initial dialog and
-  /// the reopened dialog shown after confirming a device update.
+  /// Builds the manual connection form.
   Widget _buildAddDeviceDialog(
     BuildContext ctx, {
     required TextEditingController hostController,
@@ -669,127 +884,120 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
     required String? errorText,
     required bool connecting,
     required VoidCallback onSubmit,
-    required VoidCallback onCancel,
+    required VoidCallback? onCancel,
     required VoidCallback onToggleShowPassword,
     required ValueChanged<bool> onTlsChanged,
   }) {
     return AlertDialog(
-      title: const Text('Add Device'),
+      title: const Text('Add device'),
       content: SizedBox(
         width: 420,
         height: 440,
         child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: hostController,
-                decoration: const InputDecoration(
-                  labelText: 'IP address or hostname',
-                  hintText: '192.168.1.100',
-                ),
-                autofocus: true,
-                onSubmitted: (_) => onSubmit(),
-              ),
-              if (errorText != null) ...[
-                const SizedBox(height: 12),
-                Container(
-                  width: double.infinity,
-                  constraints: const BoxConstraints(maxHeight: 160),
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: Theme.of(ctx).colorScheme.errorContainer,
-                    borderRadius: BorderRadius.circular(8),
+          child: AbsorbPointer(
+              absorbing: connecting,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextField(
+                    controller: hostController,
+                    decoration: const InputDecoration(
+                      labelText: 'IP address or hostname',
+                      hintText: '192.168.1.100',
+                    ),
+                    autofocus: true,
+                    onSubmitted: (_) => onSubmit(),
                   ),
-                  child: SingleChildScrollView(
-                    child: SelectableText(
-                      errorText,
-                      style: TextStyle(
-                        color: Theme.of(ctx).colorScheme.onErrorContainer,
+                  if (errorText != null) ...[
+                    const SizedBox(height: 12),
+                    Container(
+                      width: double.infinity,
+                      constraints: const BoxConstraints(maxHeight: 160),
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: Theme.of(ctx).colorScheme.errorContainer,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: SingleChildScrollView(
+                        child: SelectableText(
+                          errorText,
+                          style: TextStyle(
+                            color: Theme.of(ctx).colorScheme.onErrorContainer,
+                          ),
+                        ),
                       ),
                     ),
+                  ],
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: nameController,
+                    decoration: const InputDecoration(
+                      labelText: 'Name (optional)',
+                      hintText: 'Defaults to the IP address',
+                    ),
                   ),
-                ),
-              ],
-              const SizedBox(height: 8),
-              TextField(
-                controller: nameController,
-                decoration: const InputDecoration(
-                  labelText: 'Name (optional)',
-                  hintText: 'Defaults to the IP address',
-                ),
-              ),
-              const SizedBox(height: 8),
-              TextField(
-                controller: portController,
-                decoration: const InputDecoration(
-                  labelText: 'AMT port',
-                  helperText: 'TLS: 16993, HTTP: 16992',
-                ),
-                keyboardType: TextInputType.number,
-              ),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('TLS'),
-                subtitle: Text(
-                    useTls ? 'Use HTTPS on 16993' : 'Use HTTP on 16992'),
-                value: useTls,
-                onChanged: onTlsChanged,
-              ),
-              const Divider(),
-              TextField(
-                controller: usernameController,
-                decoration: const InputDecoration(
-                  labelText: 'Username',
-                  hintText: 'admin',
-                ),
-                onSubmitted: (_) => onSubmit(),
-              ),
-              const SizedBox(height: 8),
-              TextField(
-                controller: passwordController,
-                obscureText: !showPassword,
-                decoration: InputDecoration(
-                  labelText: 'Password',
-                  suffixIcon: IconButton(
-                    icon: Icon(showPassword
-                        ? Icons.visibility_off
-                        : Icons.visibility),
-                    tooltip:
-                        showPassword ? 'Hide password' : 'Show password',
-                    onPressed: onToggleShowPassword,
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: portController,
+                    decoration: const InputDecoration(
+                      labelText: 'AMT port',
+                      helperText: 'TLS: 16993, HTTP: 16992',
+                    ),
+                    keyboardType: TextInputType.number,
                   ),
-                ),
-                onSubmitted: (_) => onSubmit(),
-              ),
-            ],
-          ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('TLS'),
+                    subtitle:
+                        Text(useTls ? 'Use HTTPS' : 'HTTP is unencrypted'),
+                    value: useTls,
+                    onChanged: onTlsChanged,
+                  ),
+                  const Divider(),
+                  TextField(
+                    controller: usernameController,
+                    decoration: const InputDecoration(
+                      labelText: 'Username',
+                      hintText: 'admin',
+                    ),
+                    onSubmitted: (_) => onSubmit(),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: passwordController,
+                    obscureText: !showPassword,
+                    decoration: InputDecoration(
+                      labelText: 'Password',
+                      suffixIcon: IconButton(
+                        icon: Icon(showPassword
+                            ? Icons.visibility_off
+                            : Icons.visibility),
+                        tooltip:
+                            showPassword ? 'Hide password' : 'Show password',
+                        onPressed: onToggleShowPassword,
+                      ),
+                    ),
+                    onSubmitted: (_) => onSubmit(),
+                  ),
+                ],
+              )),
         ),
       ),
       actions: [
         if (connecting)
-          const Padding(
-            padding: EdgeInsets.symmetric(horizontal: 16),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                SizedBox(
-                  width: 16,
-                  height: 16,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                ),
-                SizedBox(width: 12),
-                Text('Connecting…'),
-              ],
-            ),
-          ),
+          const SizedBox.square(
+              dimension: 18, child: CircularProgressIndicator(strokeWidth: 2)),
         TextButton(
           onPressed: onCancel,
-          child: Text(connecting ? 'Cancel connection' : 'Cancel'),
+          child: const Text('Cancel'),
         ),
         FilledButton(
           onPressed: connecting ? null : onSubmit,
-          child: Text(connecting ? 'Connecting…' : 'Add & Connect'),
+          child: Text(onCancel == null
+              ? 'Saving…'
+              : connecting
+                  ? 'Connecting…'
+                  : 'Connect'),
         ),
       ],
     );

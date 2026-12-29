@@ -2,7 +2,9 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'bridge/frb_generated.dart';
+import 'models/capabilities.dart';
 import 'models/device.dart';
+import 'providers/capability_provider.dart';
 import 'providers/device_provider.dart';
 import 'screens/device_detail_screen.dart';
 import 'screens/device_list_screen.dart';
@@ -91,7 +93,9 @@ class AmtManagerApp extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final demo = ref.watch(demoModeProvider);
     return MaterialApp(
+      supportedLocales: const [Locale('en'), Locale('en', 'XA')],
       navigatorKey: navigatorKey,
       title: 'AMT Manager',
       debugShowCheckedModeBanner: false,
@@ -103,7 +107,7 @@ class AmtManagerApp extends ConsumerWidget {
         final name = settings.name ?? '/';
         final segments = name.split('/').where((s) => s.isNotEmpty).toList();
 
-        if (name == '/settings') {
+        if (!demo && name == '/settings') {
           return MaterialPageRoute(builder: (_) => const SettingsScreen());
         }
 
@@ -120,17 +124,29 @@ class AmtManagerApp extends ConsumerWidget {
                   builder: (_) => DeviceDetailScreen(device: device),
                 );
               case 3:
-                switch (segments[2]) {
-                  case 'kvm':
-                    return MaterialPageRoute(
-                      builder: (_) => KvmScreen(deviceId: deviceId),
-                    );
-                  case 'terminal':
-                    return MaterialPageRoute(
-                      builder: (_) => TerminalScreen(deviceId: deviceId),
-                    );
-                  default:
-                    break;
+                final kvm = segments[2] == 'kvm';
+                if (kvm || (segments[2] == 'terminal' && !demo)) {
+                  // Named routes can also be opened without tapping a tile.
+                  return MaterialPageRoute(
+                      builder: (_) => Consumer(
+                            builder: (context, ref, _) {
+                              final check =
+                                  ref.watch(capabilitiesProvider(device));
+                              if (check.isLoading) {
+                                return const Scaffold(
+                                    body: Center(
+                                        child: CircularProgressIndicator()));
+                              }
+                              final caps =
+                                  check.value ?? const DeviceCapabilities();
+                              if ((kvm ? caps.kvm : caps.serial).blocked) {
+                                return DeviceDetailScreen(device: device);
+                              }
+                              return kvm
+                                  ? KvmScreen(device: device)
+                                  : TerminalScreen(deviceId: deviceId);
+                            },
+                          ));
                 }
             }
           }

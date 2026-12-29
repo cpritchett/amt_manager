@@ -1,20 +1,29 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:ui' show Size;
+
+import 'package:http/http.dart' as http;
 import 'package:web_socket_channel/web_socket_channel.dart';
+
 import '../bridge/api.dart' as bridge;
 import '../models/kvm_session.dart';
+
 import 'h264_decoder_service.dart';
+import 'recovery.dart';
 import 'relay_trust.dart';
 import 'rud_parser.dart';
 import 'storage_service.dart';
 
-/// Service for managing KVM (WebRTC) streaming sessions
+/// Service for managing one direct or relayed KVM session
 class KvmService {
   WebSocketChannel? _wsChannel;
   String? _sessionId;
   final _frameController = StreamController<RudFrame>.broadcast();
-  final StorageService _storage = StorageService();
+  final RelayTrust _relay;
+  final StorageService _storage;
+
+  KvmService({RelayTrust? relay, StorageService? storage})
+      : _relay = relay ?? RelayTrust.instance,
+        _storage = storage ?? StorageService();
   final RudParser _parser = RudParser();
   StreamSubscription<dynamic>? _subscription;
 
@@ -22,13 +31,10 @@ class KvmService {
   /// mode.
   BigInt? _directSessionId;
 
-  /// Desktop dimensions of the most recent direct-mode frame, used to map
-  /// widget-space pointer coordinates onto absolute screen pixels.
-  Size? _desktopSize;
-
-  /// The desktop size reported by the device, or null before the first
-  /// frame arrives (or in relay mode).
-  Size? get desktopSize => _desktopSize;
+  void Function()? onDisconnected;
+  http.Client? _relayClient;
+  Uri? _stopUri;
+  late final Map<String, String> _headers;
 
   /// Polls the Rust-side KVM pump while a direct session is open.
   Timer? _pollTimer;
@@ -60,9 +66,11 @@ class KvmService {
 
   /// Whether H.264 decoding is active for the current session.
   bool get decodingActive => _decoder.isOpen;
+  bool get statsOnly => _wsChannel != null && !_decoder.isOpen;
 
   /// Raw statistics about the incoming stream, for UI display.
-  int get frameCount => _directSessionId != null ? _rfbFrameCount : _parser.frameCount;
+  int get frameCount =>
+      _directSessionId != null ? _rfbFrameCount : _parser.frameCount;
   int get keyframeCount => _parser.keyframeCount;
   int get resyncCount => _parser.resyncCount;
 
@@ -99,13 +107,12 @@ class KvmService {
       if (id == null) return;
       try {
         if (bridge.kvmIsClosed(sessionId: id)) {
-          _stopPolling();
+          _disconnected();
           return;
         }
         final frames = bridge.kvmRead(sessionId: id);
         for (final frame in frames) {
           _rfbFrameCount++;
-          _desktopSize = Size(frame.width.toDouble(), frame.height.toDouble());
           if (_pictureController.isClosed) continue;
           _pictureController.add(DecodedPicture(
             width: frame.width,
@@ -116,8 +123,7 @@ class KvmService {
           ));
         }
       } catch (_) {
-        // Session vanished underneath us; stop polling quietly.
-        _stopPolling();
+        _disconnected();
       }
     });
 
@@ -131,16 +137,17 @@ class KvmService {
   /// Start a KVM session with an AMT device via relay server
   Future<KvmSession> startSession(String deviceId, String relayUrl) async {
     // Request session from relay server (TLS pins enforced for https URLs)
-    final client = await RelayTrust.instance.clientFor(relayUrl);
+    final client = await _relay.clientFor(relayUrl);
+    _relayClient = client;
+    _stopUri = Uri.parse('$relayUrl/api/kvm/stop');
+    _headers = await _storage.relayHeaders();
     final response = await client.post(
       Uri.parse('$relayUrl/api/kvm/start'),
-      headers: await _storage.relayHeaders(),
+      headers: _headers,
       body: jsonEncode({'deviceId': deviceId}),
     );
 
-    if (response.statusCode != 200) {
-      throw Exception('Failed to start KVM session');
-    }
+    Failure.checkRelay(response.statusCode);
 
     final data = jsonDecode(response.body) as Map<String, dynamic>;
     _sessionId = data['sessionId'] as String;
@@ -154,7 +161,7 @@ class KvmService {
       path: wsTarget.path,
       queryParameters: wsTarget.queryParameters,
     );
-    _wsChannel = await RelayTrust.instance.connectWebSocket(wsUri);
+    _wsChannel = await _relay.connectWebSocket(wsUri);
     _parser.reset();
 
     // Open the Rust-side H.264 decode session when the native library is
@@ -180,13 +187,10 @@ class KvmService {
           }
         }
       },
-      onError: (error) {
-        // Log error but don't crash
-      },
-      onDone: () {
-        // WebSocket closed
-      },
+      onError: (Object _) => _disconnected(),
+      onDone: _disconnected,
     );
+    await _wsChannel!.ready;
 
     return KvmSession(
       sessionId: _sessionId!,
@@ -211,32 +215,46 @@ class KvmService {
     _pollTimer = null;
   }
 
-  /// Stop the KVM session
+  void _disconnected() {
+    _stopPolling();
+    final callback = onDisconnected;
+    onDisconnected = null;
+    callback?.call();
+  }
+
+  /// Also remove the relay registration if the WebSocket upgrade failed.
   Future<void> stopSession() async {
-    await _subscription?.cancel();
-    _subscription = null;
-    await _wsChannel?.sink.close();
-    _wsChannel = null;
-    _sessionId = null;
+    onDisconnected = null;
     _stopPolling();
     final direct = _directSessionId;
+    _directSessionId = null;
     if (direct != null) {
       try {
         bridge.kvmClose(sessionId: direct);
       } catch (_) {
-        // Session already gone on the Rust side; nothing to clean up.
+        // The Rust pump can already have removed a closed session.
       }
-      _directSessionId = null;
-      _desktopSize = null;
     }
-    await _decoderSubscription?.cancel();
-    _decoderSubscription = null;
-    _parser.reset();
-    await _decoder.close();
-    if (!_frameController.isClosed) {
+    final client = _relayClient;
+    final id = _sessionId;
+    try {
+      try {
+        await _subscription?.cancel().timeout(const Duration(seconds: 5));
+        await _wsChannel?.sink.close().timeout(const Duration(seconds: 5));
+      } finally {
+        if (client != null && id != null) {
+          final response = await client
+              .post(_stopUri!,
+                  headers: _headers, body: jsonEncode({'sessionId': id}))
+              .timeout(const Duration(seconds: 5));
+          if (response.statusCode != 200) throw StateError('Relay stop failed');
+        }
+      }
+    } finally {
+      client?.close();
+      await _decoderSubscription?.cancel();
+      await _decoder.close();
       await _frameController.close();
-    }
-    if (!_pictureController.isClosed) {
       await _pictureController.close();
     }
   }

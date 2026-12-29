@@ -38,17 +38,24 @@ class ManualDeviceService {
     if (!RegExp(r'^[A-Za-z0-9.\-]+$').hasMatch(host)) {
       return 'Invalid IP address or hostname';
     }
-    // Dotted-quad check: each octet must be 0-255.
+    // Four DNS labels are valid too, e.g. nuc01.mgmt.home.arpa.
     final parts = host.split('.');
-    if (parts.length == 4 &&
-        parts.every((p) =>
-            p.isNotEmpty &&
-            int.tryParse(p) != null &&
-            int.parse(p) >= 0 &&
-            int.parse(p) <= 255)) {
-      return null;
+    if (RegExp(r'^[0-9.]+$').hasMatch(host)) {
+      if (parts.length != 4 ||
+          parts.any((p) => p.isEmpty || p.length > 3 || int.parse(p) > 255)) {
+        return 'Invalid IP address';
+      }
+    } else {
+      if (host.endsWith('.')) parts.removeLast();
+      if (host.length > 254 ||
+          parts.any((p) =>
+              p.isEmpty ||
+              p.length > 63 ||
+              p.startsWith('-') ||
+              p.endsWith('-'))) {
+        return 'Invalid hostname';
+      }
     }
-    if (parts.length == 4) return 'Invalid IP address';
     return null;
   }
 
@@ -90,7 +97,7 @@ class ManualDeviceService {
   Future<void> updateDevice(AmtDevice device) async {
     await _storage.setConfig(
       '$_configKeyPrefix${device.id}',
-      jsonEncode(device.copyWith(isManual: true).toJson()),
+      jsonEncode(device.copyWith(isManual: true, isOnline: false).toJson()),
     );
   }
 
@@ -101,7 +108,7 @@ class ManualDeviceService {
     for (final value in entries.values) {
       try {
         final json = jsonDecode(value) as Map<String, dynamic>;
-        devices.add(AmtDevice.fromJson(json));
+        devices.add(AmtDevice.fromJson(json).copyWith(isOnline: false));
       } catch (_) {
         // Skip corrupt entries rather than failing the whole list.
       }

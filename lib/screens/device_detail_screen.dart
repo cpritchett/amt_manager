@@ -1,15 +1,20 @@
-import 'dart:convert';
-
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
-import '../models/credential.dart';
+
+import '../models/capabilities.dart';
 import '../models/device.dart';
+import '../providers/capability_provider.dart';
 import '../providers/device_provider.dart';
+import '../providers/kvm_provider.dart';
 import '../services/amt_service.dart';
 import '../services/manual_device_service.dart';
-import '../services/relay_trust.dart';
+import '../services/recovery.dart';
 import '../services/storage_service.dart';
 import '../widgets/certificate_dialog.dart';
+import '../widgets/credential_dialog.dart';
+import '../widgets/flow_text.dart';
+import '../widgets/hardware.dart';
+import '../widgets/power_dialog.dart';
 
 /// Device detail screen — shows device info and action buttons
 class DeviceDetailScreen extends ConsumerStatefulWidget {
@@ -38,8 +43,7 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
     super.didUpdateWidget(oldWidget);
     // Refresh when the route rebuilds with an updated device record (e.g.
     // after a certificate fingerprint was captured during connection).
-    if (oldWidget.device.id != widget.device.id ||
-        oldWidget.device.certFingerprint != widget.device.certFingerprint) {
+    if (oldWidget.device != widget.device) {
       setState(() => _device = widget.device);
     }
   }
@@ -50,462 +54,392 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
         .showSnackBar(SnackBar(content: Text(message)));
   }
 
-  void _showFullError(BuildContext context, String title, Object error) {
-    showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(title),
-        content: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 520, maxHeight: 360),
-          child: SingleChildScrollView(
-            child: SelectableText(
-              error.toString(),
-              style: TextStyle(
-                color: Theme.of(ctx).colorScheme.error,
-              ),
-            ),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Close'),
-          ),
-        ],
-      ),
-    );
-  }
+  bool _sending = false;
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final demo = ref.watch(demoModeProvider);
+    final check = ref.watch(capabilitiesProvider(device));
+    final caps = check.value ?? const DeviceCapabilities();
+    final checking = check.isLoading;
+    final profile = caps.profile.label;
+    final wide = MediaQuery.sizeOf(context).width >= 850 &&
+        MediaQuery.textScalerOf(context).scale(14) < 19;
+    final details = Card(
+        child: Padding(
+      padding: const EdgeInsets.all(22),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text('Device information',
+            style: theme.textTheme.titleMedium!
+                .copyWith(fontWeight: FontWeight.bold)),
+        const SizedBox(height: 14),
+        _infoRow(
+            'Connection', device.useTls ? 'HTTPS (TLS)' : 'HTTP (unencrypted)'),
+        _infoRow('Firmware', device.amtVersion),
+        _infoRow('Manufacturer', device.manufacturer),
+        _infoRow('Model', device.model),
+        _infoRow('Serial number', device.serialNumber),
+        _infoRow('UUID', device.uuid),
+        _infoRow('Mode', device.managementMode),
+      ]),
+    ));
+
+    final actions = Card(
+        child: Column(children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(20, 8, 8, 4),
+        child: Row(children: [
+          Expanded(
+              child: Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    localized(
+                        context, checking ? 'Checking capabilities…' : profile),
+                    style: theme.textTheme.titleMedium!
+                        .copyWith(fontWeight: FontWeight.bold),
+                  ))),
+          if (!demo)
+            IconButton(
+              tooltip: localized(context, 'Refresh capabilities'),
+              onPressed: checking
+                  ? null
+                  : () => ref.invalidate(capabilitiesProvider(device)),
+              icon: const Icon(Icons.refresh_rounded, size: 21),
+            ),
+        ]),
+      ),
+      _action(
+          Icons.monitor_outlined,
+          'KVM',
+          switch (caps.kvm) {
+            Availability.unsupported =>
+              localized(context, 'Unavailable on Standard Manageability'),
+            Availability.disabled =>
+              localized(context, 'KVM disabled on this device'),
+            _ => demo ? 'Try the offline console' : 'Remote desktop',
+          },
+          checking || caps.kvm.blocked
+              ? null
+              : () => Navigator.pushNamed(
+                  context, '/device/${Uri.encodeComponent(device.id)}/kvm')),
+      _action(
+          Icons.terminal_rounded,
+          'Terminal',
+          caps.serial.blocked
+              ? localized(context, 'Serial over LAN disabled on this device')
+              : 'Serial over LAN',
+          demo || checking || caps.serial.blocked
+              ? null
+              : () => Navigator.pushNamed(context,
+                  '/device/${Uri.encodeComponent(device.id)}/terminal')),
+      _action(
+          Icons.power_settings_new_rounded,
+          'Power',
+          _sending
+              ? 'Sending request…'
+              : demo
+                  ? 'Preview power controls'
+                  : 'Start, shut down or restart',
+          _sending ? null : _showPowerDialog),
+      const Divider(),
+      _action(
+          Icons.verified_user_outlined,
+          'Certificate',
+          'Review the TLS fingerprint',
+          demo
+              ? null
+              : () async {
+                  final changed =
+                      await showCertificateDialog(context, device: device);
+                  if (changed && mounted) {
+                    ref.invalidate(capabilitiesProvider(device));
+                    _showMessage('Certificate pin updated for ${device.name}');
+                  }
+                }),
+      _action(
+          Icons.album_outlined,
+          'IDER',
+          caps.media.blocked
+              ? localized(context, 'Virtual media disabled on this device')
+              : 'Attach or detach an ISO',
+          demo || checking || caps.media.blocked
+              ? null
+              : () => _showIderDialog(context)),
+    ]));
+
     return Scaffold(
       appBar: AppBar(
-        title: Text(device.name),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.edit_outlined),
-            tooltip: 'Edit device',
-            onPressed: () => _showEditDialog(context),
-          ),
-          IconButton(
-            icon: const Icon(Icons.key),
-            tooltip: 'Set credentials',
-            onPressed: () => _showCredentialDialog(context),
-          ),
-          IconButton(
-            icon: const Icon(Icons.delete_outline),
-            onPressed: () => _showDeleteDialog(context),
-          ),
-        ],
-      ),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          // Device info card
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
+          toolbarHeight: 68,
+          title: Text(demo ? 'Offline demo' : 'Devices'),
+          actions: [
+            if (!demo) ...[
+              IconButton(
+                  icon: const Icon(Icons.edit_outlined),
+                  tooltip: 'Edit device',
+                  onPressed: () => _showEditDialog(context)),
+              IconButton(
+                  icon: const Icon(Icons.key),
+                  tooltip: 'Set credentials',
+                  onPressed: () => _showCredentialDialog(context)),
+              IconButton(
+                  icon: const Icon(Icons.delete_outline),
+                  tooltip: 'Remove device',
+                  onPressed: () => _showDeleteDialog(context)),
+              const SizedBox(width: 10),
+            ],
+          ]),
+      body: SafeArea(
+          child: Align(
+              alignment: Alignment.topCenter,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 1120),
+                child: ListView(
+                    padding: EdgeInsets.all(wide ? 32 : 16),
                     children: [
-                      CircleAvatar(
-                        backgroundColor:
-                            device.isOnline ? Colors.green : Colors.grey,
-                        child:
-                            Icon(Icons.circle, size: 12, color: Colors.white),
-                      ),
-                      const SizedBox(width: 12),
-                      Text(
-                        device.isOnline ? 'Online' : 'Offline',
-                        style: Theme.of(context).textTheme.titleMedium,
-                      ),
-                    ],
-                  ),
-                  const Divider(),
-                  _infoRow('IP Address',
-                      '${device.ipAddress}:${device.managementPort}'),
-                  _infoRow('AMT Version',
-                      device.amtVersion.isEmpty ? 'N/A' : device.amtVersion),
-                  _infoRow('Manufacturer', device.manufacturer),
-                  _infoRow('Model', device.model),
-                  _infoRow(
-                      'Serial Number',
-                      device.serialNumber.isEmpty
-                          ? 'N/A'
-                          : device.serialNumber),
-                  _infoRow('UUID', device.uuid.isEmpty ? 'N/A' : device.uuid),
-                  _infoRow('Management Mode', device.managementMode),
-                ],
-              ),
-            ),
-          ),
+                      _identityBanner(wide),
+                      const SizedBox(height: 20),
+                      if (wide)
+                        Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(flex: 6, child: details),
+                              const SizedBox(width: 20),
+                              Expanded(flex: 5, child: actions),
+                            ])
+                      else ...[actions, const SizedBox(height: 16), details],
+                      if (demo)
+                        Padding(
+                            padding: const EdgeInsets.only(top: 16),
+                            child: Text(
+                                'Sample devices only. No network connection or credentials are used.',
+                                style: theme.textTheme.bodySmall!
+                                    .copyWith(color: colors.onSurfaceVariant))),
+                    ]),
+              ))),
+    );
+  }
 
-          const SizedBox(height: 16),
-
-          // Action buttons
-          Text(
-            'Actions',
-            style: Theme.of(context).textTheme.titleMedium,
-          ),
-          const SizedBox(height: 8),
-          _actionGrid(context),
-        ],
-      ),
+  Widget _identityBanner(bool wide) {
+    final theme = Theme.of(context);
+    return DecoratedBox(
+      decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(20),
+          gradient: const LinearGradient(
+              colors: [Color(0xFF142849), Color(0xFF20448D), Color(0xFF3264CB)],
+              begin: Alignment.centerLeft,
+              end: Alignment.topRight)),
+      child: Padding(
+          padding:
+              EdgeInsets.symmetric(horizontal: wide ? 32 : 20, vertical: 22),
+          child: Row(children: [
+            Expanded(
+                child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                  Row(mainAxisSize: MainAxisSize.min, children: [
+                    Icon(device.isOnline ? Icons.circle : Icons.circle_outlined,
+                        size: 10,
+                        color: device.isOnline
+                            ? const Color(0xFF6FEAD1)
+                            : Colors.white70),
+                    const SizedBox(width: 8),
+                    Flexible(
+                        child: Text(device.isOnline ? 'Online' : 'Unverified',
+                            style: theme.textTheme.labelLarge!
+                                .copyWith(color: Colors.white))),
+                  ]),
+                  const SizedBox(height: 12),
+                  Text(device.name,
+                      style: (wide
+                              ? theme.textTheme.headlineLarge
+                              : theme.textTheme.headlineSmall)!
+                          .copyWith(
+                              color: Colors.white,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: -0.7)),
+                  const SizedBox(height: 4),
+                  SelectableText('${device.ipAddress}:${device.managementPort}',
+                      style: theme.textTheme.bodyMedium!
+                          .copyWith(color: const Color(0xFFDCE9FF))),
+                ])),
+            const SizedBox(width: 12),
+            HardwareArt(
+                model: device.model,
+                online: device.isOnline,
+                size: wide ? 136 : 78),
+          ])),
     );
   }
 
   Widget _infoRow(String label, String value) {
+    final theme = Theme.of(context);
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(
-            width: 120,
-            child: Text(
-              label,
-              style: TextStyle(color: Colors.grey[600]),
-            ),
-          ),
+        padding: const EdgeInsets.symmetric(vertical: 9),
+        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Expanded(
-            child: Text(
-              value,
-              style: const TextStyle(fontWeight: FontWeight.w500),
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-        ],
-      ),
+              flex: 4,
+              child: Text(label,
+                  style: theme.textTheme.bodyMedium!
+                      .copyWith(color: theme.colorScheme.onSurfaceVariant))),
+          const SizedBox(width: 12),
+          Expanded(
+              flex: 6,
+              child: SelectableText(value.isEmpty ? 'Unknown' : value,
+                  style: theme.textTheme.bodyMedium!
+                      .copyWith(fontWeight: FontWeight.w600))),
+        ]));
+  }
+
+  Widget _action(
+      IconData icon, String label, String help, VoidCallback? onTap) {
+    final theme = Theme.of(context);
+    return ListTile(
+      enabled: onTap != null,
+      onTap: onTap,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 3),
+      leading:
+          Icon(icon, color: onTap == null ? null : theme.colorScheme.primary),
+      title: Text(label, style: const TextStyle(fontWeight: FontWeight.w600)),
+      subtitle: Text(help),
+      trailing:
+          onTap == null ? null : const Icon(Icons.chevron_right, size: 20),
     );
   }
 
-  Widget _actionGrid(BuildContext context) {
-    final actions = [
-      _DeviceAction(
-        icon: Icons.monitor,
-        label: 'KVM',
-        color: Colors.purple,
-        route: '/device/${device.id}/kvm',
-      ),
-      _DeviceAction(
-        icon: Icons.terminal,
-        label: 'Terminal',
-        color: Colors.teal,
-        route: '/device/${device.id}/terminal',
-      ),
-      _DeviceAction(
-        icon: Icons.power_settings_new,
-        label: 'Power',
-        color: Colors.orange,
-        onTap: () => _showPowerDialog(context),
-      ),
-      _DeviceAction(
-        icon: Icons.verified_user,
-        label: 'Certificate',
-        color: Colors.green,
-        onTap: () async {
-          final changed = await showCertificateDialog(context, device: device);
-          if (changed && mounted) {
-            _showMessage('Certificate pin updated for ${device.name}');
-          }
-        },
-      ),
-      _DeviceAction(
-        icon: Icons.album,
-        label: 'IDER',
-        color: Colors.indigo,
-        onTap: () => _showIderDialog(context),
-      ),
-    ];
-
-    return GridView.builder(
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 2,
-        mainAxisSpacing: 8,
-        crossAxisSpacing: 8,
-        childAspectRatio: 1,
-      ),
-      itemCount: actions.length,
-      itemBuilder: (context, index) {
-        final action = actions[index];
-        return _ActionButton(
-          icon: action.icon,
-          label: action.label,
-          color: action.color,
-          onTap:
-              action.onTap ?? () => Navigator.pushNamed(context, action.route!),
-        );
-      },
-    );
+  Future<void> _showPowerDialog() async {
+    final target = device;
+    final demo = ref.read(demoModeProvider);
+    final choice = await confirmPower(context, target, demo: demo);
+    if (!mounted || choice == null) return;
+    if (demo) {
+      _showMessage('Preview complete. No command sent.');
+      return;
+    }
+    setState(() => _sending = true);
+    try {
+      _showMessage(await sendPower(context, target, choice,
+          ref.read(kvmPowerProvider), () => mounted && target.id == device.id));
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
   }
 
-  /// Power management dialog — sends WS-MAN RequestState to AMT_PowerService.
-  void _showPowerDialog(BuildContext context) {
-    const powerStates = [
-      ('On', Icons.arrow_upward),
-      ('ForceOff', Icons.arrow_downward),
-      ('GracefulShutdown', Icons.power_settings_new),
-      ('ForceRestart', Icons.refresh),
-    ];
-
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Power — ${device.name}'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            for (final (label, icon) in powerStates)
-              ListTile(
-                leading: Icon(icon),
-                title: Text(label),
-                onTap: () async {
-                  Navigator.pop(ctx);
-                  _showMessage('Sending $label…');
-                  try {
-                    final ok = await _amtService.powerAction(device, label);
-                    _showMessage(ok
-                        ? 'Power action "$label" sent'
-                        : 'Power action "$label" failed');
-                  } catch (e) {
-                    _showMessage('Power action failed: $e');
-                  }
-                },
-              ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  /// IDER dialog — attach or detach an ISO image via IDE Redirection.
-  void _showIderDialog(BuildContext context) {
-    final storage = StorageService();
-    final isoController = TextEditingController();
-
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('IDER — ${device.name}'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'Present an ISO image to the managed machine as a virtual '
-              'IDE drive. Use a URL the device can reach, e.g. '
-              'http://server/deploy.iso.',
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: isoController,
-              decoration: const InputDecoration(
-                labelText: 'ISO path or URL',
-                border: OutlineInputBorder(),
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () async {
-              Navigator.pop(ctx);
-              _showMessage('Detaching IDER media…');
-              try {
-                // Detach any session recorded for this device.
-                final sessionId =
-                    await storage.getConfig('ider_session_${device.id}');
-                if (sessionId == null || sessionId.isEmpty) {
-                  _showMessage('No active IDER session for this device');
+  Future<void> _showIderDialog(BuildContext context) async {
+    final target = device;
+    final store = StorageService();
+    final key = 'ider_session_${target.id}';
+    var path = '';
+    String? error;
+    var busy = false;
+    final result = await showDialog<String>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(builder: (ctx, update) {
+              Future<void> submit(bool attach) async {
+                if (busy) return;
+                if (attach && path.trim().isEmpty) {
+                  update(() => error = 'Enter an ISO path or URL.');
                   return;
                 }
-                await _iderService.detachIso(device, sessionId);
-                await storage.setConfig('ider_session_${device.id}', '');
-                _showMessage('IDER media detached');
-              } catch (e) {
-                _showMessage('Detach failed: $e');
+                update(() {
+                  busy = true;
+                  error = null;
+                });
+                try {
+                  if (attach) {
+                    final session = await _iderService
+                        .attachIso(target, path.trim())
+                        .timeout(const Duration(seconds: 30));
+                    await store.setConfig(key, session.sessionId);
+                  } else {
+                    final session = await store.getConfig(key);
+                    if (session == null || session.isEmpty) {
+                      if (ctx.mounted) {
+                        update(() {
+                          busy = false;
+                          error = 'No active media session for this device.';
+                        });
+                      }
+                      return;
+                    }
+                    await _iderService
+                        .detachIso(target, session)
+                        .timeout(const Duration(seconds: 30));
+                    await store.setConfig(key, '');
+                  }
+                  if (ctx.mounted) {
+                    Navigator.pop(ctx,
+                        'Media ${attach ? 'attached to' : 'detached from'} ${target.name}');
+                  }
+                } catch (e) {
+                  if (!ctx.mounted) return;
+                  final reason = Failure.from(e);
+                  update(() {
+                    busy = false;
+                    error = [Failure.denied, Failure.trust, Failure.cancelled]
+                            .contains(reason)
+                        ? reason.message
+                        : 'Media state unknown. Check the device before trying again.';
+                  });
+                }
               }
-            },
-            child: const Text('Detach'),
-          ),
-          FilledButton(
-            onPressed: () async {
-              final isoPath = isoController.text.trim();
-              if (isoPath.isEmpty) {
-                _showMessage('Enter an ISO path or URL first');
-                return;
-              }
-              Navigator.pop(ctx);
-              _showMessage('Attaching $isoPath…');
-              try {
-                final session = await _iderService.attachIso(device, isoPath);
-                await storage.setConfig(
-                  'ider_session_${device.id}',
-                  session.sessionId,
-                );
-                _showMessage('ISO attached (session ${session.sessionId})');
-              } catch (e) {
-                _showMessage('Attach failed: $e');
-              }
-            },
-            child: const Text('Attach'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
-          ),
-        ],
-      ),
-    );
+
+              return PopScope(
+                  canPop: !busy,
+                  child: AlertDialog(
+                    scrollable: true,
+                    title: Text('Virtual media for ${target.name}'),
+                    content: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('${target.ipAddress}:${target.managementPort}'),
+                          const SizedBox(height: 12),
+                          const Text(
+                              'Attach an ISO the device can reach, or detach the current image. Detaching may interrupt an installation.'),
+                          const SizedBox(height: 16),
+                          TextField(
+                              readOnly: busy,
+                              onChanged: (value) => path = value,
+                              decoration: const InputDecoration(
+                                  labelText: 'ISO path or URL')),
+                          if (busy)
+                            const LinearProgressIndicator(
+                                semanticsLabel: 'Updating virtual media'),
+                          if (error != null)
+                            Semantics(
+                                liveRegion: true,
+                                child: Text(error!,
+                                    style: TextStyle(
+                                        color:
+                                            Theme.of(ctx).colorScheme.error))),
+                        ]),
+                    actions: [
+                      TextButton(
+                          autofocus: true,
+                          onPressed: busy ? null : () => Navigator.pop(ctx),
+                          child: Text(FlowText.cancel.of(ctx))),
+                      OutlinedButton(
+                          onPressed: busy ? null : () => submit(false),
+                          child: const Text('Detach')),
+                      FilledButton(
+                          onPressed: busy ? null : () => submit(true),
+                          child: const Text('Attach')),
+                    ],
+                  ));
+            }));
+    if (result != null) _showMessage(result);
   }
 
-  void _showCredentialDialog(BuildContext context) {
-    final storage = StorageService();
-    final usernameController = TextEditingController(text: 'admin');
-    final passwordController = TextEditingController();
-    bool showPassword = false;
-
-    showDialog(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) {
-          return AlertDialog(
-            title: const Text('AMT Credentials'),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextField(
-                  controller: usernameController,
-                  decoration: const InputDecoration(labelText: 'Username'),
-                ),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: passwordController,
-                  obscureText: !showPassword,
-                  decoration: InputDecoration(
-                    labelText: 'Password',
-                    suffixIcon: IconButton(
-                      icon: Icon(showPassword
-                          ? Icons.visibility_off
-                          : Icons.visibility),
-                      tooltip:
-                          showPassword ? 'Hide password' : 'Show password',
-                      onPressed: () => setDialogState(
-                          () => showPassword = !showPassword),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(ctx),
-                child: const Text('Cancel'),
-              ),
-              FilledButton(
-                onPressed: () async {
-                  final username = usernameController.text.trim();
-                  final password = passwordController.text;
-                  if (username.isEmpty) {
-                    _showMessage('Username is required');
-                    return;
-                  }
-                  if (password.isEmpty) {
-                    _showMessage('Password is required');
-                    return;
-                  }
-
-                  try {
-                    await AmtService().validateCredentials(
-                      device,
-                      username,
-                      password,
-                    );
-                  } catch (e) {
-                    if (ctx.mounted) {
-                      _showFullError(
-                        ctx,
-                        'Credentials rejected; nothing was saved',
-                        e,
-                      );
-                    }
-                    return;
-                  }
-
-                  try {
-                    final now = DateTime.now();
-                    await storage.saveCredential(AmtCredential(
-                      deviceId: device.id,
-                      username: username,
-                      passwordEncrypted: password,
-                      createdAt: now,
-                      updatedAt: now,
-                    ));
-                  } catch (e) {
-                    if (ctx.mounted) {
-                      Navigator.pop(ctx);
-                    }
-                    _showMessage('Could not save credentials: $e');
-                    return;
-                  }
-
-                  // Best-effort: also push credentials to the relay so relayed
-                  // sessions (KVM/SOL/WS-MAN proxy) can authenticate. The relay
-                  // keys them by host:port and encrypts at rest with AES-256-GCM.
-                  var relaySynced = false;
-                  try {
-                    final relayUrl = await storage.getRelayServerUrl();
-                    if (relayUrl != null) {
-                      final client =
-                          await RelayTrust.instance.clientFor(relayUrl);
-                      final response = await client.post(
-                        Uri.parse('$relayUrl/api/credentials'),
-                        headers: await storage.relayHeaders(),
-                        body: jsonEncode({
-                          'host': device.ipAddress,
-                          'port': device.managementPort,
-                          'username': usernameController.text.trim(),
-                          'password': passwordController.text,
-                          'useTls': device.useTls,
-                        }),
-                      );
-                      relaySynced = response.statusCode == 200;
-                    }
-                  } catch (_) {
-                    // Relay sync is best-effort; local save already succeeded.
-                  }
-
-                  if (ctx.mounted) Navigator.pop(ctx);
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text(
-                          relaySynced
-                              ? 'Credentials saved for ${device.name} and synced to relay'
-                              : 'Credentials saved for ${device.name}'
-                                  '${await storage.getRelayServerUrl() != null ? ' (relay sync failed)' : ''}',
-                        ),
-                      ),
-                    );
-                  }
-                },
-                child: const Text('Save'),
-              ),
-            ],
-          );
-        },
-      ),
-    );
+  Future<void> _showCredentialDialog(BuildContext context) async {
+    final target = device;
+    final result = await showDialog<String>(
+        context: context, builder: (_) => CredentialDialog(target: target));
+    if (result != null && mounted) {
+      ref.invalidate(capabilitiesProvider(target));
+      _showMessage(result);
+    }
   }
 
   void _showEditDialog(BuildContext context) {
@@ -554,6 +488,7 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
           }
 
           return AlertDialog(
+            scrollable: true,
             title: const Text('Edit Device'),
             content: Column(
               mainAxisSize: MainAxisSize.min,
@@ -609,14 +544,18 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
   }
 
   void _showDeleteDialog(BuildContext context) {
+    final target = device;
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Remove Device'),
-        content: Text('Are you sure you want to remove ${device.name}? '
+        scrollable: true,
+        title: Text(FlowText.remove.of(ctx)),
+        content: Text(
+            'Are you sure you want to remove ${target.name} (${target.ipAddress}:${target.managementPort})? '
             'Stored credentials will be deleted.'),
         actions: [
           TextButton(
+            autofocus: true,
             onPressed: () => Navigator.pop(ctx),
             child: const Text('Cancel'),
           ),
@@ -624,67 +563,26 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
             onPressed: () async {
               Navigator.pop(ctx);
               try {
-                await _amtService.deleteDevice(device);
+                final relayRemoved = await _amtService.deleteDevice(target);
+                if (!mounted) return;
                 await ref
                     .read(devicesProvider.notifier)
-                    .removeDevice(device.id);
+                    .removeDevice(target.id);
                 if (context.mounted) Navigator.pop(context);
-                _showMessage('${device.name} removed');
-              } catch (e) {
-                _showMessage('Failed to remove device: $e');
+                _showMessage(relayRemoved
+                    ? '${target.name} removed'
+                    : '${target.name} removed locally. Relay removal unconfirmed.');
+              } catch (_) {
+                _showMessage(
+                    'Removal unconfirmed for ${target.name}. Refresh the device list.');
               }
             },
-            style: FilledButton.styleFrom(backgroundColor: Colors.red.shade400),
+            style: FilledButton.styleFrom(
+                backgroundColor: Theme.of(ctx).colorScheme.error,
+                foregroundColor: Theme.of(ctx).colorScheme.onError),
             child: const Text('Remove'),
           ),
         ],
-      ),
-    );
-  }
-}
-
-class _DeviceAction {
-  final IconData icon;
-  final String label;
-  final Color color;
-  final String? route;
-  final VoidCallback? onTap;
-  _DeviceAction({
-    required this.icon,
-    required this.label,
-    required this.color,
-    this.route,
-    this.onTap,
-  });
-}
-
-class _ActionButton extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  final Color color;
-  final VoidCallback onTap;
-
-  const _ActionButton({
-    required this.icon,
-    required this.label,
-    required this.color,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Card(
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(12),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(icon, size: 36, color: color),
-            const SizedBox(height: 8),
-            Text(label, style: const TextStyle(fontSize: 12)),
-          ],
-        ),
       ),
     );
   }

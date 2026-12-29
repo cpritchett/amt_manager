@@ -50,6 +50,13 @@ class KvmInputEncoder {
     'enter': 0xff0d,
     'delete': 0xffff,
     'home': 0xff50,
+    'arrow left': 0xff51,
+    'arrow up': 0xff52,
+    'arrow right': 0xff53,
+    'arrow down': 0xff54,
+    'space': 0x20,
+    'meta left': 0xffe7,
+    'meta right': 0xffe8,
     'left': 0xff51,
     'up': 0xff52,
     'right': 0xff53,
@@ -132,7 +139,7 @@ class KvmInputEncoder {
     double y, {
     required int buttonMask,
   }) {
-    final data = Uint8List(7);
+    final data = Uint8List(6);
     data[0] = pointerEvent;
     data[1] = buttonMask & 0xff;
     // Big-endian uint16 coordinates.

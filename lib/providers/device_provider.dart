@@ -1,9 +1,14 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+
 import '../models/device.dart';
+import '../services/amt_service.dart';
 import '../services/discovery_service.dart';
 import '../services/manual_device_service.dart';
-import '../services/amt_service.dart';
+import '../services/recovery.dart';
 import '../services/storage_service.dart';
+
+/// Only the standalone demo entry point overrides this flag.
+final demoModeProvider = Provider<bool>((ref) => false);
 
 /// Provider for the list of discovered AMT devices
 final devicesProvider = NotifierProvider<DevicesNotifier, DevicesState>(
@@ -14,22 +19,31 @@ class DevicesState {
   final List<AmtDevice> devices;
   final bool isLoading;
   final String? error;
+  final String? failedScan;
 
   const DevicesState({
     this.devices = const [],
     this.isLoading = false,
     this.error,
+    this.failedScan,
   });
 
   DevicesState copyWith({
     List<AmtDevice>? devices,
     bool? isLoading,
     String? error,
+    bool clearError = false,
+    String? failedScan,
   }) {
     return DevicesState(
       devices: devices ?? this.devices,
       isLoading: isLoading ?? this.isLoading,
-      error: error ?? this.error,
+      failedScan: clearError
+          ? null
+          : error == null
+              ? this.failedScan
+              : failedScan,
+      error: clearError ? null : error ?? this.error,
     );
   }
 }
@@ -63,7 +77,8 @@ class DevicesNotifier extends Notifier<DevicesState> {
 
   /// Trigger device discovery
   Future<void> _discover({String? range}) async {
-    state = state.copyWith(isLoading: true, error: null);
+    if (state.isLoading) return;
+    state = state.copyWith(isLoading: true, clearError: true);
     try {
       final devices = await _discovery.discover(range: range);
       if (!ref.mounted) return; // provider disposed while discovering
@@ -82,22 +97,10 @@ class DevicesNotifier extends Notifier<DevicesState> {
       );
     } catch (e) {
       if (!ref.mounted) return;
-      // Keep the current list visible on failure (like refresh does via the
-      // cache fallback) and surface the error alongside it.
-      if (state.devices.isEmpty) {
-        // Return cached devices if available
-        final cached = _discovery.cachedDevices;
-        if (cached.isNotEmpty) {
-          state = state.copyWith(devices: cached, isLoading: false);
-        } else {
-          state = state.copyWith(
-            isLoading: false,
-            error: e.toString(),
-          );
-        }
-      } else {
-        state = state.copyWith(isLoading: false, error: e.toString());
-      }
+      state = state.copyWith(
+          isLoading: false,
+          error: Failure.from(e).message,
+          failedScan: range ?? '');
     }
   }
 
@@ -108,9 +111,14 @@ class DevicesNotifier extends Notifier<DevicesState> {
     required List<AmtDevice> manual,
   }) {
     final manualIds = manual.map((d) => d.id).toSet();
+    final byId = {for (final d in discovered) d.id: d};
     final merged = <AmtDevice>[
       ...discovered.where((d) => !manualIds.contains(d.id)),
-      ...manual,
+      for (final d in manual)
+        d.copyWith(
+            isOnline: byId[d.id]?.isOnline == true &&
+                byId[d.id]?.ipAddress == d.ipAddress &&
+                byId[d.id]?.managementPort == d.managementPort),
     ];
     merged.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
     return merged;
@@ -203,6 +211,17 @@ class DevicesNotifier extends Notifier<DevicesState> {
     return device;
   }
 
+  /// Connection status is local to this session, never saved as a live check.
+  void markOnline(String id) {
+    state = state.copyWith(
+      devices: [
+        for (final d in state.devices)
+          d.id == id ? d.copyWith(isOnline: true) : d
+      ],
+      clearError: true,
+    );
+  }
+
   /// Connect to a device and verify credentials.
   ///
   /// [overrideUsername]/[overridePassword] pass credentials directly, for
@@ -224,14 +243,7 @@ class DevicesNotifier extends Notifier<DevicesState> {
         overridePassword: overridePassword,
       );
       if (result) {
-        // Update device online status
-        final updated = state.devices.map((d) {
-          if (d.id == device.id) {
-            return d.copyWith(isOnline: true);
-          }
-          return d;
-        }).toList();
-        state = state.copyWith(devices: updated);
+        markOnline(device.id);
       }
       return result;
     } on CertificatePinRequiredException {
@@ -239,7 +251,7 @@ class DevicesNotifier extends Notifier<DevicesState> {
       // swallowing this into a generic connection error.
       rethrow;
     } catch (e) {
-      state = state.copyWith(error: 'Connection failed: $e');
+      state = state.copyWith(error: Failure.from(e).message);
       return false;
     }
   }
@@ -275,12 +287,14 @@ final searchQueryProvider = NotifierProvider<SearchQueryNotifier, String>(
 /// Filtered device list based on search query
 final filteredDevicesProvider = Provider<List<AmtDevice>>((ref) {
   final devices = ref.watch(devicesProvider).devices;
-  final query = ref.watch(searchQueryProvider).toLowerCase();
+  final query = ref.watch(searchQueryProvider).trim().toLowerCase();
 
   if (query.isEmpty) return devices;
   return devices.where((d) {
     return d.name.toLowerCase().contains(query) ||
         d.ipAddress.toLowerCase().contains(query) ||
+        d.model.toLowerCase().contains(query) ||
+        d.amtVersion.toLowerCase().contains(query) ||
         d.tags.any((t) => t.toLowerCase().contains(query));
   }).toList();
 });

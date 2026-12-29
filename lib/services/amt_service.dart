@@ -1,9 +1,14 @@
 import 'dart:convert';
 import 'dart:io';
+
 import 'package:crypto/crypto.dart';
+import 'package:uuid/uuid.dart';
+
 import '../bridge/api.dart';
 import '../bridge/frb_generated.dart';
 import '../models/device.dart';
+
+import 'recovery.dart';
 import 'relay_trust.dart';
 import 'storage_service.dart';
 
@@ -23,67 +28,52 @@ class CertificatePinRequiredException implements Exception {
   CertificatePinRequiredException(this.device, this.observedFingerprint);
 
   @override
-  String toString() =>
-      'Certificate pin required for ${device.name}. '
+  String toString() => 'Certificate pin required for ${device.name}. '
       'Open Certificate details and confirm fingerprint $observedFingerprint';
 }
 
-Future<void> _verifyDirectDevicePin(
-  StorageService storage,
-  AmtDevice device,
-) async {
-  if (!device.useTls) {
-    return;
-  }
+/// A fresh observation may trigger a trust prompt, but cannot replace a pin.
+Future<String?> verifiedDevicePin(StorageService storage, AmtDevice device,
+    {Future<String> Function(AmtDevice)? observe}) async {
+  if (!device.useTls) return null;
   final pinned = await storage.getDevicePin(device.id);
-  if (pinned == null || pinned.isEmpty) {
-    final socket = await SecureSocket.connect(
-      device.ipAddress,
-      device.managementPort,
-      onBadCertificate: (_) => true,
-    );
-    try {
-      final cert = socket.peerCertificate;
-      if (cert == null) {
-        throw Exception('No peer certificate presented by ${device.name}');
-      }
-      final observed = sha256
-          .convert(cert.der)
-          .bytes
-          .map((b) => b.toRadixString(16).padLeft(2, '0'))
-          .join()
-          .toUpperCase();
-      await storage.setDeviceCertFingerprint(device.id, observed);
-      throw CertificatePinRequiredException(device, observed);
-    } finally {
-      await socket.close();
-    }
+  final observed = _normalizeFingerprint(await (observe ?? _readLeaf)(device));
+  if (!RegExp(r'^[A-F0-9]{64}$').hasMatch(observed)) throw Failure.trust;
+  if (pinned == null || _normalizeFingerprint(pinned) != observed) {
+    await storage.setDeviceCertFingerprint(device.id, observed);
+    throw CertificatePinRequiredException(device, observed);
   }
+  return _normalizeFingerprint(pinned).toLowerCase();
+}
 
+Future<String> _readLeaf(AmtDevice device) async {
   final socket = await SecureSocket.connect(
-    device.ipAddress,
-    device.managementPort,
-    onBadCertificate: (_) => true,
-  );
+      device.ipAddress, device.managementPort,
+      timeout: const Duration(seconds: 10), onBadCertificate: (_) => true);
   try {
     final cert = socket.peerCertificate;
-    if (cert == null) {
-      throw Exception('No peer certificate presented by ${device.name}');
-    }
-    final observed = sha256
-        .convert(cert.der)
-        .bytes
-        .map((b) => b.toRadixString(16).padLeft(2, '0'))
-        .join()
-        .toUpperCase();
-    if (_normalizeFingerprint(pinned) != observed) {
-      throw Exception(
-        'Certificate pin mismatch for ${device.name}: expected '
-        '${_normalizeFingerprint(pinned)}, observed $observed',
-      );
-    }
+    if (cert == null) throw Failure.trust;
+    return sha256.convert(cert.der).toString();
   } finally {
-    await socket.close();
+    socket.destroy();
+  }
+}
+
+class PowerResult {
+  const PowerResult(this.outcome,
+      {this.state, this.retryOf, this.replayed = false});
+  final String outcome;
+  final int? state;
+  final String? retryOf;
+  final bool replayed;
+
+  factory PowerResult.decode(String body, String requestId) {
+    final data = jsonDecode(body) as Map<String, dynamic>;
+    if (data['requestId'] != requestId) throw Failure.unknown;
+    return PowerResult(data['outcome'] as String,
+        state: data['powerState'] as int?,
+        retryOf: data['retryOf'] as String?,
+        replayed: data['replayed'] == true);
   }
 }
 
@@ -116,7 +106,8 @@ class AmtService {
       // Capture the observed certificate fingerprint so the device record
       // carries it for pinning (trust on first use).
       if (info.certFingerprint.isNotEmpty) {
-        await _storage.setDeviceCertFingerprint(device.id, info.certFingerprint);
+        await _storage.setDeviceCertFingerprint(
+            device.id, info.certFingerprint);
       }
       return;
     }
@@ -129,19 +120,26 @@ class AmtService {
     }
 
     final client = await RelayTrust.instance.clientFor(relayUrl);
-    final response = await client.post(
-      Uri.parse('$relayUrl/api/credentials/validate'),
-      headers: await _storage.relayHeaders(),
-      body: jsonEncode({
-        'host': device.ipAddress,
-        'port': device.managementPort,
-        'username': username.trim(),
-        'password': password,
-        'useTls': device.useTls,
-      }),
-    );
-    if (response.statusCode != 200) {
-      throw Exception(_relayError(response.body));
+    try {
+      final response = await client
+          .post(
+            Uri.parse('$relayUrl/api/credentials/validate'),
+            headers: await _storage.relayHeaders(),
+            body: jsonEncode({
+              'host': device.ipAddress,
+              'port': device.managementPort,
+              'username': username.trim(),
+              'password': password,
+              'useTls': device.useTls,
+            }),
+          )
+          .timeout(const Duration(seconds: 25));
+      Failure.checkRelay(response.statusCode);
+      if (response.statusCode != 200) {
+        throw Exception(_relayError(response.body));
+      }
+    } finally {
+      client.close();
     }
   }
 
@@ -164,8 +162,7 @@ class AmtService {
     String? overrideUsername,
     String? overridePassword,
   }) async {
-    final password =
-        overridePassword ?? await _storage.getPassword(device.id);
+    final password = overridePassword ?? await _storage.getPassword(device.id);
     if (password == null) {
       throw Exception('No credentials found for device ${device.name}');
     }
@@ -194,11 +191,9 @@ class AmtService {
     String? overrideUsername,
   }) async {
     try {
-      await _verifyDirectDevicePin(_storage, device);
+      final pinned = await verifiedDevicePin(_storage, device);
       final credential = await _storage.getCredential(device.id);
-      final username =
-          overrideUsername ?? credential?.username ?? 'admin';
-      final pinned = await _storage.getDevicePin(device.id);
+      final username = overrideUsername ?? credential?.username ?? 'admin';
 
       final info = await testConnection(
         host: device.ipAddress,
@@ -273,10 +268,9 @@ class AmtService {
     }
 
     if (RustLib.instance.initialized) {
-      await _verifyDirectDevicePin(_storage, device);
+      final pinned = await verifiedDevicePin(_storage, device);
       final credential = await _storage.getCredential(device.id);
       final username = credential?.username ?? 'admin';
-      final pinned = await _storage.getDevicePin(device.id);
 
       final response = await wsmanRequest(
         host: device.ipAddress,
@@ -328,10 +322,9 @@ class AmtService {
     }
 
     if (RustLib.instance.initialized) {
-      await _verifyDirectDevicePin(_storage, device);
+      final pinned = await verifiedDevicePin(_storage, device);
       final credential = await _storage.getCredential(device.id);
       final username = credential?.username ?? 'admin';
-      final pinned = await _storage.getDevicePin(device.id);
 
       final response = await wsmanRequest(
         host: device.ipAddress,
@@ -387,10 +380,9 @@ class AmtService {
     }
 
     if (RustLib.instance.initialized) {
-      await _verifyDirectDevicePin(_storage, device);
+      final pinned = await verifiedDevicePin(_storage, device);
       final credential = await _storage.getCredential(device.id);
       final username = credential?.username ?? 'admin';
-      final pinned = await _storage.getDevicePin(device.id);
 
       final response = await wsmanRequest(
         host: device.ipAddress,
@@ -425,81 +417,74 @@ class AmtService {
     return response.statusCode == 200;
   }
 
-  /// Power-manage a device via WS-MAN RequestState on AMT_PowerService.
-  ///
-  /// [powerState] is one of `On`, `Off`, `ForceOff`, `GracefulShutdown`,
-  /// `ForceRestart`, `Nmi`, `Sleep`, `Hibernate`, `MasterBusReset`.
-  Future<bool> powerAction(AmtDevice device, String powerState) async {
-    const powerUri =
-        'http://intel.com/wbem/wscim/1/amt-schema/1/AMT_PowerService';
-    final body = '<e:RequestState>'
-        '<w:SelectorSet>'
-        '<w:Selector Name="PowerState">$powerState</w:Selector>'
-        '</w:SelectorSet>'
-        '</e:RequestState>';
-
-    final password = await _storage.getPassword(device.id);
-    if (password == null) {
-      throw Exception('No credentials found for device ${device.name}');
-    }
-
+  /// A fresh ID represents one deliberate action. Never resend raw SOAP.
+  Future<PowerResult> powerAction(
+      AmtDevice device, String command, String? retryOf) async {
+    final requestId = const Uuid().v4();
     if (RustLib.instance.initialized) {
-      await _verifyDirectDevicePin(_storage, device);
+      final password = await _storage.getPassword(device.id);
+      if (password == null) throw Failure.denied;
       final credential = await _storage.getCredential(device.id);
-      final username = credential?.username ?? 'admin';
-      final pinned = await _storage.getDevicePin(device.id);
-
-      final response = await wsmanRequest(
+      final response = await powerCommand(
         host: device.ipAddress,
         port: device.managementPort,
-        username: username,
+        username: credential?.username ?? 'admin',
         password: password,
         useTls: device.useTls,
-        certificatePin: pinned,
-        action: 'RequestState',
-        resourceUri: powerUri,
-        bodyXml: body,
+        certificatePin: await verifiedDevicePin(_storage, device),
+        requestId: requestId,
+        command: command,
+        retryOf: retryOf,
       );
-      return response.fault == null;
+      return PowerResult.decode(response, requestId);
     }
 
     final relayUrl = await _storage.getRelayServerUrl();
-    if (relayUrl == null) {
-      throw Exception('No relay server configured');
-    }
-
+    if (relayUrl == null) throw Failure.relay;
     final client = await RelayTrust.instance.clientFor(relayUrl);
-    final response = await client.post(
-      Uri.parse('$relayUrl/api/wsman/proxy'),
-      headers: await _storage.relayHeaders(),
-      body: jsonEncode({
-        'deviceId': device.id,
-        'action': 'RequestState@$powerUri',
-        'body': body,
-      }),
-    );
-
-    if (response.statusCode != 200) return false;
-    final decoded = jsonDecode(response.body) as Map<String, dynamic>;
-    return decoded['status'] == 'ok';
+    try {
+      final response = await client
+          .post(
+            Uri.parse('$relayUrl/api/power'),
+            headers: await _storage.relayHeaders(),
+            body: jsonEncode({
+              'deviceId': device.id,
+              'requestId': requestId,
+              'command': command,
+              'retryOf': retryOf
+            }),
+          )
+          .timeout(const Duration(seconds: 25));
+      Failure.checkRelay(response.statusCode);
+      return PowerResult.decode(response.body, requestId);
+    } finally {
+      client.close();
+    }
   }
 
   /// Delete a device's stored credentials and remove it from the relay.
-  Future<void> deleteDevice(AmtDevice device) async {
+  /// Returns false if the relay could not confirm removal.
+  Future<bool> deleteDevice(AmtDevice device) async {
     await _storage.deleteCredential(device.id);
-
     final relayUrl = await _storage.getRelayServerUrl();
-    if (relayUrl == null) return;
-
+    if (relayUrl == null) return true;
     try {
       final client = await RelayTrust.instance.clientFor(relayUrl);
-      await client.delete(
-        Uri.parse(
-            '$relayUrl/api/devices?deviceId=${Uri.encodeComponent(device.id)}'),
-        headers: await _storage.relayHeaders(),
-      );
+      try {
+        final response = await client
+            .delete(
+                Uri.parse('$relayUrl/api/devices')
+                    .replace(queryParameters: {'deviceId': device.id}),
+                headers: await _storage.relayHeaders())
+            .timeout(const Duration(seconds: 15));
+        return response.statusCode == 404 ||
+            (response.statusCode == 200 &&
+                jsonDecode(response.body)['status'] == 'ok');
+      } finally {
+        client.close();
+      }
     } catch (_) {
-      // Relay cleanup is best effort; local credentials are already gone.
+      return false;
     }
   }
 
@@ -509,7 +494,7 @@ class AmtService {
   /// server on mobile platforms.
   Future<Map<String, dynamic>> startKvm(AmtDevice device) async {
     if (RustLib.instance.initialized) {
-      await _verifyDirectDevicePin(_storage, device);
+      await verifiedDevicePin(_storage, device);
       final password = await _storage.getPassword(device.id);
       if (password == null) {
         throw Exception('No credentials found for device ${device.name}');
@@ -555,7 +540,7 @@ class AmtService {
   /// Stop a KVM session
   Future<void> stopKvm(String sessionId, {AmtDevice? device}) async {
     if (RustLib.instance.initialized && device != null) {
-      await _verifyDirectDevicePin(_storage, device);
+      await verifiedDevicePin(_storage, device);
       final password = await _storage.getPassword(device.id);
       if (password != null) {
         try {
@@ -645,7 +630,7 @@ class IderService {
         'Rust core; neither is available',
       );
     }
-    await _verifyDirectDevicePin(_storage, device);
+    await verifiedDevicePin(_storage, device);
     final password = await _storage.getPassword(device.id);
     if (password == null) {
       throw Exception('No credentials found for device ${device.name}');
@@ -674,7 +659,7 @@ class IderService {
         'Rust core; neither is available',
       );
     }
-    await _verifyDirectDevicePin(_storage, device);
+    await verifiedDevicePin(_storage, device);
     final password = await _storage.getPassword(device.id);
     if (password == null) {
       throw Exception('No credentials found for device ${device.name}');
@@ -695,24 +680,31 @@ class IderService {
     String relayUrl,
   ) async {
     final client = await RelayTrust.instance.clientFor(relayUrl);
-    final response = await client.post(
-      Uri.parse('$relayUrl/api/ider/start'),
-      headers: await _storage.relayHeaders(),
-      body: jsonEncode({'deviceId': device.id, 'isoPath': isoPath}),
-    );
-    if (response.statusCode != 200) {
-      throw Exception('Relay rejected IDER attach (${response.statusCode})');
+    try {
+      final response = await client
+          .post(
+            Uri.parse('$relayUrl/api/ider/start'),
+            headers: await _storage.relayHeaders(),
+            body: jsonEncode({'deviceId': device.id, 'isoPath': isoPath}),
+          )
+          .timeout(const Duration(seconds: 25));
+      Failure.checkRelay(response.statusCode);
+      if (response.statusCode != 200) {
+        throw Exception('Relay rejected IDER attach (${response.statusCode})');
+      }
+      final data = jsonDecode(response.body) as Map<String, dynamic>;
+      if (data['status'] == 'error') {
+        throw Exception(data['message'] ?? 'Relay IDER attach failed');
+      }
+      return IderSession(
+        sessionId: data['sessionId'] as String,
+        deviceId: data['deviceId'] as String? ?? device.id,
+        isoPath: data['isoPath'] as String? ?? isoPath,
+        status: data['status'] as String? ?? 'Attached',
+      );
+    } finally {
+      client.close();
     }
-    final data = jsonDecode(response.body) as Map<String, dynamic>;
-    if (data['status'] == 'error') {
-      throw Exception(data['message'] ?? 'Relay IDER attach failed');
-    }
-    return IderSession(
-      sessionId: data['sessionId'] as String,
-      deviceId: data['deviceId'] as String? ?? device.id,
-      isoPath: data['isoPath'] as String? ?? isoPath,
-      status: data['status'] as String? ?? 'Attached',
-    );
   }
 
   Future<void> _detachViaRelay(
@@ -721,19 +713,26 @@ class IderService {
     String relayUrl,
   ) async {
     final client = await RelayTrust.instance.clientFor(relayUrl);
-    final uri = Uri.parse('$relayUrl/api/ider/stop')
-        .replace(queryParameters: {'deviceId': device.id});
-    final response = await client.post(
-      uri,
-      headers: await _storage.relayHeaders(),
-      body: jsonEncode({'sessionId': sessionId}),
-    );
-    if (response.statusCode != 200) {
-      throw Exception('Relay rejected IDER detach (${response.statusCode})');
-    }
-    final data = jsonDecode(response.body) as Map<String, dynamic>;
-    if (data['status'] == 'error') {
-      throw Exception(data['message'] ?? 'Relay IDER detach failed');
+    try {
+      final uri = Uri.parse('$relayUrl/api/ider/stop')
+          .replace(queryParameters: {'deviceId': device.id});
+      final response = await client
+          .post(
+            uri,
+            headers: await _storage.relayHeaders(),
+            body: jsonEncode({'sessionId': sessionId}),
+          )
+          .timeout(const Duration(seconds: 25));
+      Failure.checkRelay(response.statusCode);
+      if (response.statusCode != 200) {
+        throw Exception('Relay rejected IDER detach (${response.statusCode})');
+      }
+      final data = jsonDecode(response.body) as Map<String, dynamic>;
+      if (data['status'] == 'error') {
+        throw Exception(data['message'] ?? 'Relay IDER detach failed');
+      }
+    } finally {
+      client.close();
     }
   }
 }

@@ -135,10 +135,11 @@ pub async fn open_session(
             &mut write_half,
             &mut rx,
             &pump_frames,
-            &pump_closed,
             redir.buffered,
         ))
         .await;
+        // Every pump exit, including a failed input write, must wake the UI.
+        pump_closed.store(true, Ordering::Relaxed);
     });
 
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
@@ -165,7 +166,6 @@ async fn pump<R, W>(
     write_half: &mut W,
     rx: &mut mpsc::UnboundedReceiver<Vec<u8>>,
     frames: &Mutex<VecDeque<RfbFrame>>,
-    closed: &AtomicBool,
     mut initial: Vec<u8>,
 ) where
     R: tokio::io::AsyncRead + Unpin,
@@ -186,14 +186,13 @@ async fn pump<R, W>(
         for message in messages {
             if write_half.write_all(&message).await.is_err() {
                 log::warn!("KVM: failed to send RFB negotiation message");
-                break;
+                return;
             }
         }
         collect_frames(&mut rfb, frames);
     }
     if rfb.is_dead() {
         log::info!("KVM: RFB session ended");
-        return_closed(closed);
         return;
     }
 
@@ -212,12 +211,10 @@ async fn pump<R, W>(
                 match read {
                     Ok(0) => {
                         log::info!("KVM: device closed the redirection connection");
-                        return_closed(closed);
                         return;
                     }
                     Err(err) => {
                         log::warn!("KVM: read failed: {err}");
-                        return_closed(closed);
                         return;
                     }
                     Ok(n) => {
@@ -237,14 +234,13 @@ async fn pump<R, W>(
                             for message in messages {
                                 if write_half.write_all(&message).await.is_err() {
                                     log::warn!("KVM: failed to send RFB negotiation message");
-                                    break;
+                                    return;
                                 }
                             }
                             collect_frames(&mut rfb, frames);
                         }
                         if rfb.is_dead() {
                             log::info!("KVM: RFB session ended");
-                            return_closed(closed);
                             return;
                         }
                     }
@@ -252,14 +248,8 @@ async fn pump<R, W>(
             }
             cmd = rx.recv() => {
                 let Some(data) = cmd else {
-                    return_closed(closed);
                     return;
                 };
-                log::debug!(
-                    "KVM: forwarding {} input byte(s) to device: {:?}",
-                    data.len(),
-                    data
-                );
                 if write_half.write_all(&data).await.is_err() {
                     log::warn!("KVM: failed to send input event");
                     return;
@@ -269,18 +259,12 @@ async fn pump<R, W>(
                 if let Some(msg) = rfb.poll_refresh() {
                     if write_half.write_all(&msg).await.is_err() {
                         log::warn!("KVM: failed to send refresh request");
-                        return_closed(closed);
                         return;
                     }
                 }
             }
         }
     }
-}
-
-/// Mark the session closed and leave the pump on every exit path.
-fn return_closed(closed: &AtomicBool) {
-    closed.store(true, Ordering::Relaxed);
 }
 
 /// Move any completed frame snapshot from the RFB client into the queue.
@@ -375,4 +359,49 @@ pub fn is_closed(session_id: u64) -> Result<bool, String> {
         .get(&session_id)
         .ok_or_else(|| format!("unknown KVM session {session_id}"))?;
     Ok(session.is_closed())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn direct_pump_delivers_consecutive_input_messages_before_close() {
+        // Simulate a 640x360 server after the CIRA opener. Keep the peer open
+        // while draining the channel, as happens on Stop or Reconnect.
+        let mut initial = b"RFB 003.008\n".to_vec();
+        initial.extend_from_slice(&[1, 1, 0, 0, 0, 0]);
+        initial.extend_from_slice(&[2, 128, 1, 104, 8, 8, 0, 1, 0, 7, 0, 7, 0, 3, 5, 2]);
+        initial.extend_from_slice(&[0; 8]);
+        let mut protocol = RfbClient::new();
+        let negotiation = protocol.feed(&initial).concat();
+        let (client, _peer) = tokio::io::duplex(1024);
+        let (mut reader, _) = tokio::io::split(client);
+        let mut wire = Vec::new();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let click = vec![5, 1, 1, 64, 0, 180];
+        let release = vec![5, 0, 1, 64, 0, 180];
+        let enter = vec![4, 1, 0, 0, 0, 0, 255, 13];
+        for message in [&click, &release, &enter] {
+            tx.send(message.clone()).unwrap();
+        }
+        drop(tx);
+        let frames = Mutex::new(VecDeque::new());
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            Box::pin(pump(&mut reader, &mut wire, &mut rx, &frames, initial)),
+        )
+        .await
+        .expect("pump did not exit after the session was closed");
+        let mut remaining = wire.strip_prefix(negotiation.as_slice()).unwrap();
+        // A refresh may win the select between two queued inputs.
+        let mut refresh = protocol.poll_refresh().unwrap();
+        for packet in [click, release, enter] {
+            while let Some(rest) = remaining.strip_prefix(refresh.as_slice()) {
+                remaining = rest;
+                refresh = protocol.poll_refresh().unwrap();
+            }
+            remaining = remaining.strip_prefix(packet.as_slice()).unwrap();
+        }
+    }
 }

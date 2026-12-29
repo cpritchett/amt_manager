@@ -28,13 +28,24 @@ Future<bool> showCertificateDialog(
   BuildContext context, {
   required AmtDevice device,
   String? observedFingerprint,
+  StorageService? service,
 }) async {
-  final storage = StorageService();
+  final storage = service ?? StorageService();
+  final reading = _loadCertState(storage, device, observedFingerprint);
   final result = await showDialog<bool>(
     context: context,
     builder: (ctx) => FutureBuilder<CertState>(
-      future: _loadCertState(storage, device, observedFingerprint),
+      future: reading,
       builder: (ctx, snap) {
+        if (snap.hasError) {
+          return AlertDialog(
+              title: const Text('Unable to read the saved pin'),
+              actions: [
+                TextButton(
+                    onPressed: () => Navigator.pop(ctx, false),
+                    child: const Text('Close'))
+              ]);
+        }
         if (!snap.hasData) {
           return const AlertDialog(
             content: Row(
@@ -48,11 +59,21 @@ Future<bool> showCertificateDialog(
         }
         final state = snap.data!;
         return AlertDialog(
+          scrollable: true,
           title: Text('TLS Certificate — ${device.name}'),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              Text('${device.ipAddress}:${device.managementPort}'),
+              const SizedBox(height: 12),
+              if (state.status == CertStatus.mismatch) ...[
+                const Text('Previously trusted fingerprint'),
+                SelectableText(state.pin!,
+                    style:
+                        const TextStyle(fontFamily: 'monospace', fontSize: 12)),
+                const SizedBox(height: 12),
+              ],
               Text('Current fingerprint',
                   style: Theme.of(ctx).textTheme.labelLarge),
               const SizedBox(height: 4),
@@ -69,7 +90,7 @@ Future<bool> showCertificateDialog(
                     style: TextStyle(color: Colors.green),
                   ),
                 CertStatus.mismatch => Text(
-                    'MISMATCH — presented certificate differs from the pin!',
+                    'Certificate changed. Verify the new fingerprint independently before replacing your pin.',
                     style: Theme.of(ctx).textTheme.bodyMedium?.copyWith(
                           color: Colors.red,
                         ),
@@ -84,19 +105,22 @@ Future<bool> showCertificateDialog(
             if (state.pin != null && state.status != CertStatus.mismatch)
               TextButton(
                 onPressed: () async {
-                  Navigator.pop(ctx, true);
                   await storage.deleteDevicePin(device.id);
+                  if (ctx.mounted) Navigator.pop(ctx, true);
                 },
                 child: const Text('Unpin'),
               ),
-            if (state.current.isNotEmpty &&
+            if (RegExp(r'^[0-9A-F]{64}$')
+                    .hasMatch(normalizeFingerprint(state.current)) &&
                 state.status != CertStatus.pinned)
               FilledButton(
                 onPressed: () async {
-                  Navigator.pop(ctx, true);
                   await storage.setDevicePin(device.id, state.current);
+                  if (ctx.mounted) Navigator.pop(ctx, true);
                 },
-                child: const Text('Pin current'),
+                child: Text(state.status == CertStatus.mismatch
+                    ? 'Replace verified pin'
+                    : 'Pin current'),
               ),
             TextButton(
               onPressed: () => Navigator.pop(ctx, false),
@@ -115,16 +139,12 @@ Future<CertState> _loadCertState(
   AmtDevice device,
   String? observedFingerprint,
 ) async {
-  // Prefer the fingerprint captured during discovery/connect; fall back to
-  // whatever was recorded by a previous direct connection.
-  var current = device.certFingerprint;
+  // A live observation takes precedence over discovery or cached data.
+  var current = observedFingerprint?.isNotEmpty == true
+      ? observedFingerprint!
+      : device.certFingerprint;
   if (current.isEmpty) {
     current = await storage.getDeviceCertFingerprint(device.id) ?? '';
-  }
-  // During first-connection pinning, the freshly observed fingerprint is the
-  // one the operator must confirm.
-  if (observedFingerprint != null && observedFingerprint.isNotEmpty) {
-    current = observedFingerprint;
   }
   final pin = await storage.getDevicePin(device.id);
   CertStatus status = CertStatus.unpinned;

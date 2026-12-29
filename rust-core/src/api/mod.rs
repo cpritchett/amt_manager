@@ -610,3 +610,54 @@ pub struct WsmanResponse {
     /// HTTP status code of the response.
     pub status: i32,
 }
+
+/// Execute a journaled power operation and return the same JSON as the relay.
+///
+/// # Errors
+/// Returns an error if a durable claim or result cannot be recorded.
+#[frb]
+#[allow(clippy::too_many_arguments)]
+pub async fn power_command(
+    host: String,
+    port: u16,
+    username: String,
+    password: String,
+    use_tls: bool,
+    certificate_pin: Option<String>,
+    request_id: String,
+    command: String,
+    retry_of: Option<String>,
+) -> Result<String, String> {
+    use crate::power::{self, Caller, Request};
+    use crate::wsman::{AmtWsmanClient, CertPolicy};
+    let path = crate::db::secrets::default_db_path();
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let request = Request {
+        request_id,
+        command,
+        retry_of,
+    };
+    let pin = certificate_pin.unwrap_or_default();
+    let reply = if use_tls && (pin.len() != 64 || !pin.bytes().all(|c| c.is_ascii_hexdigit())) {
+        power::reject(
+            dir,
+            Caller::Local,
+            &format!("https://{host}:{port}"),
+            request,
+        )
+        .await?
+    } else {
+        let policy = if use_tls {
+            CertPolicy::PinOnly(pin)
+        } else {
+            CertPolicy::SystemTrust
+        };
+        let mut client =
+            AmtWsmanClient::with_cert_policy(&host, port, &username, &password, use_tls, policy);
+        power::execute(dir, Caller::Local, &mut client, request).await?
+    };
+    serde_json::to_string(&reply).map_err(|_| "Power result unavailable".into())
+}
