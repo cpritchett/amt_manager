@@ -896,3 +896,51 @@ fn private_by_default_and_explicit_management_ip() {
     );
     assert!(relay_address(Some("bad-address"), None).is_err());
 }
+
+#[tokio::test]
+async fn rotation_rehearsal_keeps_a_restorable_snapshot_until_verified() {
+    let original = Lab::new(LIMIT, LIMIT).await;
+    flush_state(&original.state).await.unwrap();
+    let source = original.state.data_dir.as_ref().unwrap();
+    let before = std::fs::read(state_file_path(source)).unwrap();
+    let mut staged = Lab::new(LIMIT, LIMIT).await;
+    staged.state.data_dir = Some(source.clone());
+    load_persisted_state(&staged.state).await.unwrap();
+    let next = Arc::new([9; 32]);
+    for record in staged.state.credentials.lock().await.values_mut() {
+        let password =
+            crypto::decrypt(&staged.state.crypto_key, &record.password_encrypted).unwrap();
+        record.password_encrypted = crypto::encrypt(&next, &password).unwrap();
+    }
+    staged.state.crypto_key = next;
+    // A blocked staging path simulates an interrupted write. Never modify the source.
+    staged.state.data_dir = Some(state_file_path(source));
+    assert!(flush_state(&staged.state).await.is_err());
+    assert_eq!(std::fs::read(state_file_path(source)).unwrap(), before);
+
+    let dest = tempfile::tempdir().unwrap();
+    staged.state.data_dir = Some(dest.path().into());
+    flush_state(&staged.state).await.unwrap();
+    let rotated = std::fs::read_to_string(state_file_path(dest.path())).unwrap();
+    assert_ne!(rotated.as_bytes(), before);
+    assert!(!rotated.contains("synthetic") && !rotated.contains(TOKEN));
+    let mut restarted = Lab::new(LIMIT, LIMIT).await;
+    restarted.state.data_dir = staged.state.data_dir.clone();
+    restarted.state.credentials.lock().await.clear();
+    assert!(load_persisted_state(&restarted.state).await.is_err());
+    assert!(restarted.state.credentials.lock().await.is_empty());
+    for state in [&staged.state, &original.state] {
+        restarted.state.data_dir = state.data_dir.clone();
+        restarted.state.crypto_key = state.crypto_key.clone();
+        restarted.state.credentials.lock().await.clear();
+        load_persisted_state(&restarted.state).await.unwrap();
+        let device = restarted.state.devices.lock().await[0].clone();
+        assert!(
+            lookup_credentials(&restarted.state, &device)
+                .await
+                .unwrap()
+                .1
+                == "synthetic"
+        );
+    }
+}

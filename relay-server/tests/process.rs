@@ -1,4 +1,5 @@
 #![cfg(unix)]
+use std::io::Read;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -22,11 +23,12 @@ fn sigterm_flushes_state_and_damaged_state_prevents_startup() {
         let child = Command::new(env!("CARGO_BIN_EXE_amt_manager-relay"))
             .env_clear()
             .env("RELAY_DATA_DIR", dir.path())
-            .env("RELAY_AUTH_TOKEN", "test-only")
+            .env("RELAY_AUTH_TOKEN", "synthetic-token-sentinel")
             .env("RELAY_BIND", "127.0.0.1")
             .env("RELAY_PORT", addr.port().to_string())
             .env("RELAY_BACKGROUND_DISCOVERY", "off")
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .spawn()
             .unwrap();
         (Relay(child), addr)
@@ -35,6 +37,25 @@ fn sigterm_flushes_state_and_damaged_state_prevents_startup() {
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {
             if let Some(status) = child.try_wait().unwrap() {
+                let mut logs = String::new();
+                child
+                    .stdout
+                    .take()
+                    .unwrap()
+                    .read_to_string(&mut logs)
+                    .unwrap();
+                child
+                    .stderr
+                    .take()
+                    .unwrap()
+                    .read_to_string(&mut logs)
+                    .unwrap();
+                for secret in ["synthetic-token-sentinel", "synthetic-record-sentinel"] {
+                    assert!(!logs.contains(secret));
+                }
+                if let Ok(key) = std::fs::read_to_string(dir.path().join("relay.key")) {
+                    assert!(!logs.contains(key.trim()));
+                }
                 break status;
             }
             assert!(Instant::now() < deadline, "relay failed to exit");
@@ -62,8 +83,9 @@ fn sigterm_flushes_state_and_damaged_state_prevents_startup() {
             serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         assert_eq!(state["devices"], serde_json::json!([]));
     }
-    std::fs::write(&file, "damaged").unwrap();
+    let damaged = r#"{"devices":"synthetic-record-sentinel","credentials":{}}"#;
+    std::fs::write(&file, damaged).unwrap();
     let (mut relay, _) = start();
     assert!(!wait(&mut relay.0).success());
-    assert_eq!(std::fs::read_to_string(file).unwrap(), "damaged");
+    assert_eq!(std::fs::read_to_string(file).unwrap(), damaged);
 }

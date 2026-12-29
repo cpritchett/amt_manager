@@ -347,7 +347,7 @@ fn load_crypto_key(data_dir: Option<&std::path::Path>) -> anyhow::Result<[u8; 32
         Err(e) => return Err(e.into()),
     }
     if state_file_path(dir).try_exists()? {
-        let stored: PersistedState = serde_json::from_slice(&std::fs::read(state_file_path(dir))?)?;
+        let stored: PersistedState = parse_snapshot(&std::fs::read(state_file_path(dir))?)?;
         anyhow::ensure!(
             stored.credentials.is_empty(),
             "Restore the original relay.key before starting"
@@ -533,6 +533,13 @@ struct PersistedState {
     credentials: HashMap<String, CredentialEntry>,
 }
 
+// Serde diagnostics can quote untrusted field values in startup logs.
+fn parse_snapshot(bytes: &[u8]) -> anyhow::Result<PersistedState> {
+    serde_json::from_slice(bytes).map_err(|_| {
+        anyhow::anyhow!("Unreadable relay snapshot. Restore the matching snapshot and key.")
+    })
+}
+
 fn state_file_path(data_dir: &std::path::Path) -> std::path::PathBuf {
     data_dir.join("relay-state.json")
 }
@@ -547,7 +554,7 @@ async fn load_persisted_state(state: &RelayState) -> anyhow::Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e.into()),
     };
-    let snapshot: PersistedState = serde_json::from_slice(&contents)?;
+    let snapshot: PersistedState = parse_snapshot(&contents)?;
     for entry in snapshot.credentials.values() {
         crypto::decrypt(&state.crypto_key, &entry.password_encrypted).map_err(|_| {
             anyhow::anyhow!(
