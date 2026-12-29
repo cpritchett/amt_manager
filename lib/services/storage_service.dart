@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:io';
+import 'package:pool/pool.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:path_provider/path_provider.dart';
@@ -53,128 +56,192 @@ class StorageService {
     ''');
   }
 
-  /// Get or create the master encryption key from OS keychain
-  Future<encrypt.Key> _getMasterKey() async {
-    try {
-      String? keyString = await _secureStorage?.read(key: 'master_key');
-      if (keyString != null) {
-        return encrypt.Key.fromBase64(keyString);
-      }
+  // Credential reads can migrate a certificate. Serialize them with writers
+  // and rotation so a stale row cannot be written back after a key switch.
+  final _credentials = Pool(1);
+  final _tokens = Pool(1);
+  static const _active = 'credential_key_slot';
 
-      final key = encrypt.Key.fromSecureRandom(32);
-      await _secureStorage?.write(
-        key: 'master_key',
-        value: key.base64,
-      );
-      return key;
-    } catch (_) {
-      // Some unsigned/debug macOS builds do not grant Keychain access.
-      // Keep the app usable and persist the key in app config as a fallback.
-      final existing = await getConfig('master_key_fallback');
-      if (existing != null && existing.isNotEmpty) {
-        return encrypt.Key.fromBase64(existing);
-      }
-      final key = encrypt.Key.fromSecureRandom(32);
-      await setConfig('master_key_fallback', key.base64);
-      return key;
+  Future<void> _writeVerified(String name, String value) async {
+    await _secureStorage!.write(key: name, value: value);
+    if (await _secureStorage!.read(key: name) != value) {
+      throw StateError('Secure storage did not confirm the write.');
     }
   }
 
-  /// Encrypt plaintext with AES-256-GCM
-  Future<String> _encrypt(String plaintext) async {
-    final key = await _getMasterKey();
-    final iv = encrypt.IV.fromSecureRandom(16);
-    final encrypter =
-        encrypt.Encrypter(encrypt.AES(key, mode: encrypt.AESMode.gcm));
-    final encrypted = encrypter.encrypt(plaintext, iv: iv);
-    // Store IV + ciphertext as base64
-    return '${iv.base64}:${encrypted.base64}';
-  }
-
-  /// Decrypt ciphertext with AES-256-GCM
-  Future<String> _decrypt(String ciphertextWithIv) async {
-    final key = await _getMasterKey();
-    final parts = ciphertextWithIv.split(':');
-    if (parts.length != 2) throw Exception('Invalid encrypted format');
-
-    final iv = encrypt.IV.fromBase64(parts[0]);
-    final encrypted = encrypt.Encrypted.fromBase64(parts[1]);
-    final encrypter =
-        encrypt.Encrypter(encrypt.AES(key, mode: encrypt.AESMode.gcm));
-    return encrypter.decrypt(encrypted, iv: iv);
-  }
-
-  /// Save a credential for an AMT device
-  Future<void> saveCredential(AmtCredential credential) async {
-    final encryptedPassword = await _encrypt(credential.passwordEncrypted);
-    String? encryptedCert;
-    if (credential.certPemEncrypted != null) {
-      encryptedCert = await _encrypt(credential.certPemEncrypted!);
+  Future<List<encrypt.Key>> _keys() async {
+    final slot = await getConfig(_active);
+    if (slot != null &&
+        !RegExp(r'^master_key_[0-9a-fA-F]{32}$').hasMatch(slot)) {
+      throw StateError('Invalid credential key slot. Restore the database.');
     }
-
-    await (await database).insert(
-        'credentials',
-        {
-          'id': credential.deviceId,
-          'device_id': credential.deviceId,
-          'username': credential.username,
-          'password_encrypted': encryptedPassword,
-          'cert_pem_encrypted': encryptedCert,
-          'created_at': credential.createdAt.toIso8601String(),
-          'updated_at': credential.updatedAt.toIso8601String(),
-        },
-        conflictAlgorithm: ConflictAlgorithm.replace);
-  }
-
-  /// Get a decrypted password for a device
-  Future<String?> getPassword(String deviceId) async {
-    final result = await (await database).query(
-      'credentials',
-      where: 'device_id = ?',
-      whereArgs: [deviceId],
-    );
-
-    if (result.isEmpty) return null;
-
-    final encryptedPassword = result.first['password_encrypted'] as String;
-    return _decrypt(encryptedPassword);
-  }
-
-  /// Get full credential object for a device
-  Future<AmtCredential?> getCredential(String deviceId) async {
-    final result = await (await database).query(
-      'credentials',
-      where: 'device_id = ?',
-      whereArgs: [deviceId],
-    );
-
-    if (result.isEmpty) return null;
-
-    final row = result.first;
-    final encryptedPassword = row['password_encrypted'] as String;
-    final password = await _decrypt(encryptedPassword);
-
-    // Decrypt the certificate too — it is stored encrypted like the password.
-    String? certPem;
-    final encryptedCert = row['cert_pem_encrypted'] as String?;
-    if (encryptedCert != null) {
+    final secure = await _secureStorage!.read(key: slot ?? 'master_key');
+    final fallback =
+        slot == null ? await getConfig('master_key_fallback') : null;
+    final keys = <encrypt.Key>[];
+    for (final encoded in {secure, fallback}.whereType<String>()) {
       try {
-        certPem = await _decrypt(encryptedCert);
+        final key = encrypt.Key.fromBase64(encoded);
+        if (key.bytes.length != 32) throw const FormatException();
+        keys.add(key);
       } catch (_) {
-        // Legacy rows may hold plaintext PEM; pass through unchanged.
-        certPem = encryptedCert;
+        throw StateError('Invalid credential key. Restore the matching key.');
       }
     }
-
-    return AmtCredential(
-      deviceId: row['device_id'] as String,
-      username: row['username'] as String,
-      passwordEncrypted: password,
-      certPemEncrypted: certPem,
-      createdAt: DateTime.parse(row['created_at'] as String),
-      updatedAt: DateTime.parse(row['updated_at'] as String),
-    );
+    if (keys.isNotEmpty) {
+      if (secure == null) {
+        // Do not promote a stale fallback when the original key is missing.
+        for (final row in await (await database).query('credentials')) {
+          _decrypt(row['password_encrypted'] as String, keys);
+          final cert = row['cert_pem_encrypted'] as String?;
+          if (cert != null && !_legacyCertificate(cert)) _decrypt(cert, keys);
+        }
+        await _writeVerified('master_key', fallback!);
+      }
+      return keys;
+    }
+    if (slot != null || (await listDeviceIds()).isNotEmpty) {
+      throw StateError('Credential key unavailable. Restore the original key.');
+    }
+    final key = encrypt.Key.fromSecureRandom(32);
+    await _writeVerified('master_key', key.base64);
+    return [key];
   }
+
+  String _encrypt(String plaintext, encrypt.Key key) {
+    final iv = encrypt.IV.fromSecureRandom(16);
+    final cipher =
+        encrypt.Encrypter(encrypt.AES(key, mode: encrypt.AESMode.gcm));
+    return '${iv.base64}:${cipher.encrypt(plaintext, iv: iv).base64}';
+  }
+
+  String _decrypt(String sealed, List<encrypt.Key> keys) {
+    final parts = sealed.split(':');
+    if (parts.length == 2) {
+      for (final key in keys) {
+        try {
+          final cipher =
+              encrypt.Encrypter(encrypt.AES(key, mode: encrypt.AESMode.gcm));
+          return cipher.decrypt(encrypt.Encrypted.fromBase64(parts.last),
+              iv: encrypt.IV.fromBase64(parts.first));
+        } catch (_) {
+          // Some pre-migration databases used two different keys.
+        }
+      }
+    }
+    throw StateError(
+        'Unreadable credential. Check the database and its matching key.');
+  }
+
+  /// Accept a single parseable X.509 PEM, never arbitrary failed ciphertext.
+  bool _legacyCertificate(String value) {
+    final pem = value.trim();
+    const start = '-----BEGIN CERTIFICATE-----';
+    const end = '-----END CERTIFICATE-----';
+    if (!pem.startsWith(start) || !pem.endsWith(end)) return false;
+    try {
+      final der = base64Decode(pem
+          .substring(start.length, pem.length - end.length)
+          .replaceAll(RegExp(r'\s'), ''));
+      SecurityContext()
+          .setTrustedCertificatesBytes(Platform.isIOS ? der : utf8.encode(pem));
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> saveCredential(AmtCredential credential) =>
+      _credentials.withResource(() async {
+        final key = (await _keys()).first;
+        final cert = credential.certPemEncrypted;
+        await (await database).insert(
+            'credentials',
+            {
+              'id': credential.deviceId,
+              'device_id': credential.deviceId,
+              'username': credential.username,
+              'password_encrypted': _encrypt(credential.passwordEncrypted, key),
+              'cert_pem_encrypted': cert == null ? null : _encrypt(cert, key),
+              'created_at': credential.createdAt.toIso8601String(),
+              'updated_at': credential.updatedAt.toIso8601String(),
+            },
+            conflictAlgorithm: ConflictAlgorithm.replace);
+      });
+
+  Future<String?> getPassword(String deviceId) =>
+      _credentials.withResource(() async {
+        final rows = await (await database).query('credentials',
+            columns: ['password_encrypted'],
+            where: 'device_id = ?',
+            whereArgs: [deviceId]);
+        if (rows.isEmpty) return null;
+        return _decrypt(
+            rows.first['password_encrypted'] as String, await _keys());
+      });
+
+  Future<AmtCredential?> getCredential(String deviceId) =>
+      _credentials.withResource(() async {
+        final db = await database;
+        final rows = await db.query('credentials',
+            where: 'device_id = ?', whereArgs: [deviceId]);
+        if (rows.isEmpty) return null;
+        final row = rows.first;
+        final keys = await _keys();
+        final password = _decrypt(row['password_encrypted'] as String, keys);
+        final cert = row['cert_pem_encrypted'] as String?;
+        String? pem;
+        if (cert != null) {
+          if (_legacyCertificate(cert)) {
+            pem = cert;
+            await db.update('credentials',
+                {'cert_pem_encrypted': _encrypt(cert, keys.first)},
+                where: 'device_id = ? AND cert_pem_encrypted = ?',
+                whereArgs: [deviceId, cert]);
+          } else {
+            pem = _decrypt(cert, keys);
+          }
+        }
+        return AmtCredential(
+          deviceId: row['device_id'] as String,
+          username: row['username'] as String,
+          passwordEncrypted: password,
+          certPemEncrypted: pem,
+          createdAt: DateTime.parse(row['created_at'] as String),
+          updatedAt: DateTime.parse(row['updated_at'] as String),
+        );
+      });
+
+  /// Stage and verify a new OS key before atomically switching rows and the
+  /// active slot. The previous OS key remains available for backup recovery.
+  Future<void> rotateCredentialKey() => _credentials.withResource(() async {
+        final db = await database;
+        final old = await _keys();
+        final next = encrypt.Key.fromSecureRandom(32);
+        final slot = 'master_key_${encrypt.IV.fromSecureRandom(16).base16}';
+        await _writeVerified(slot, next.base64);
+        await db.transaction((txn) async {
+          for (final row in await txn.query('credentials')) {
+            final password = _decrypt(row['password_encrypted'] as String, old);
+            final cert = row['cert_pem_encrypted'] as String?;
+            await txn.update(
+                'credentials',
+                {
+                  'password_encrypted': _encrypt(password, next),
+                  if (cert != null)
+                    'cert_pem_encrypted': _encrypt(
+                        _legacyCertificate(cert) ? cert : _decrypt(cert, old),
+                        next),
+                },
+                where: 'id = ?',
+                whereArgs: [row['id']]);
+          }
+          await txn.insert('app_config', {'key': _active, 'value': slot},
+              conflictAlgorithm: ConflictAlgorithm.replace);
+          await txn.delete('app_config',
+              where: 'key = ?', whereArgs: ['master_key_fallback']);
+        });
+      });
 
   /// List all stored device IDs
   Future<List<String>> listDeviceIds() async {
@@ -184,13 +251,14 @@ class StorageService {
   }
 
   /// Delete a credential
-  Future<void> deleteCredential(String deviceId) async {
-    await (await database).delete(
-      'credentials',
-      where: 'device_id = ?',
-      whereArgs: [deviceId],
-    );
-  }
+  Future<void> deleteCredential(String deviceId) =>
+      _credentials.withResource(() async {
+        await (await database).delete(
+          'credentials',
+          where: 'device_id = ?',
+          whereArgs: [deviceId],
+        );
+      });
 
   /// Save app configuration (non-secret)
   Future<void> setConfig(String key, String value) async {
@@ -243,39 +311,28 @@ class StorageService {
   }
 
   /// Get relay auth token from config (sent as X-Relay-Token header).
-  Future<String?> getRelayToken() async {
-    await init();
-    final secureToken = await _secureStorage?.read(key: 'relay_auth_token');
-    if (secureToken != null) {
-      return secureToken;
-    }
+  Future<String?> getRelayToken() => _tokens.withResource(() async {
+        await init();
+        final secure = await _secureStorage!.read(key: 'relay_auth_token');
+        final legacy = await getConfig('relay_token');
+        if (legacy == null) return secure;
+        if (secure == null) await _writeVerified('relay_auth_token', legacy);
+        // A secure token always wins, including after an interrupted migration.
+        await deleteConfig('relay_token');
+        return secure ?? legacy;
+      });
 
-    final legacyToken = await getConfig('relay_token');
-    if (legacyToken != null) {
-      await _secureStorage?.write(key: 'relay_auth_token', value: legacyToken);
-      await (await database).delete(
-        'app_config',
-        where: 'key = ?',
-        whereArgs: ['relay_token'],
-      );
-    }
-    return legacyToken;
-  }
-
-  /// Set relay auth token
-  Future<void> setRelayToken(String token) async {
-    await init();
-    if (token.isEmpty) {
-      await _secureStorage?.delete(key: 'relay_auth_token');
-    } else {
-      await _secureStorage?.write(key: 'relay_auth_token', value: token);
-    }
-    await (await database).delete(
-      'app_config',
-      where: 'key = ?',
-      whereArgs: ['relay_token'],
-    );
-  }
+  Future<void> setRelayToken(String token) => _tokens.withResource(() async {
+        await init();
+        if (token.isEmpty) {
+          // Remove legacy first so a failed clear cannot resurrect it.
+          await deleteConfig('relay_token');
+          await _secureStorage!.delete(key: 'relay_auth_token');
+        } else {
+          await _writeVerified('relay_auth_token', token);
+          await deleteConfig('relay_token');
+        }
+      });
 
   /// Get the pinned TLS certificate fingerprint (SHA-256, colon-separated hex)
   /// for a relay host (`host:port`), or null if not yet trusted.
