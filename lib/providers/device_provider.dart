@@ -10,6 +10,8 @@ import '../services/storage_service.dart';
 /// Only the standalone demo entry point overrides this flag.
 final demoModeProvider = Provider<bool>((ref) => false);
 
+final discoveryProvider = Provider((ref) => DiscoveryService());
+
 /// Provider for the list of discovered AMT devices
 final devicesProvider = NotifierProvider<DevicesNotifier, DevicesState>(
   DevicesNotifier.new,
@@ -49,85 +51,92 @@ class DevicesState {
 }
 
 class DevicesNotifier extends Notifier<DevicesState> {
-  final _discovery = DiscoveryService();
   final _amtService = AmtService();
   final _manualDevices = ManualDeviceService();
   final _storage = StorageService();
   static const _orderKey = 'device_order';
   static const _deletedKey = 'deleted_discovered_devices';
 
+  bool _discard = false;
+  bool _inFlight = false;
+
   @override
   DevicesState build() {
-    // Auto-discover on init. Riverpod notifiers must not touch state in the
-    // constructor, so kick off discovery from build() instead. Manually added
-    // devices are shown right away so the list stays populated during the
-    // initial scan, just like it does during a refresh.
     Future.microtask(() async {
-      final manual = await _manualDevices.loadDevices();
-      if (!ref.mounted) return;
-      if (manual.isNotEmpty) {
-        state = state.copyWith(
-          devices: await _applySavedOrder(manual),
-        );
+      try {
+        final manual = await _manualDevices.loadDevices();
+        final ordered = await _applySavedOrder(manual);
+        if (ref.mounted && state.devices.isEmpty && !state.isLoading) {
+          state = state.copyWith(devices: ordered);
+        }
+      } catch (_) {
+        if (ref.mounted) {
+          state = state.copyWith(error: 'Could not load saved devices.');
+        }
       }
-      await _discover();
     });
     return const DevicesState();
   }
 
-  /// Trigger device discovery
-  Future<void> _discover({String? range}) async {
-    if (state.isLoading) return;
+  // The native call and a submitted relay request may finish. Keep the slot
+  // occupied until they drain and never apply a cancelled result.
+  void discardScan() {
+    if (!_inFlight) return;
+    _discard = true;
+    state = state.copyWith(isLoading: false);
+  }
+
+  Future<void> refresh({String? range, String? relay}) async {
+    if (_inFlight) {
+      if (_discard) {
+        state = state.copyWith(
+            error: 'Previous scan is finishing. Try again shortly.');
+      }
+      return;
+    }
+    _inFlight = true;
+    _discard = false;
     state = state.copyWith(isLoading: true, clearError: true);
     try {
-      final devices = await _discovery.discover(range: range);
-      if (!ref.mounted) return; // provider disposed while discovering
-      // Manually added devices survive scans and take precedence over a
-      // discovered entry for the same host (same stable id).
+      final devices = await ref
+          .read(discoveryProvider)
+          .discover(range: range, relay: relay);
+      if (!ref.mounted || _discard) return;
       final manual = await _manualDevices.loadDevices();
-      if (!ref.mounted) return;
-      final deletedIds = await _loadDeletedIds();
-      final discovered =
-          devices.where((d) => !deletedIds.contains(d.id)).toList();
-      state = state.copyWith(
-        devices: await _applySavedOrder(
-          _mergeDevices(discovered: discovered, manual: manual),
-        ),
-        isLoading: false,
-      );
+      final deleted = (await _loadDeletedIds()).toSet();
+      final ordered = await _applySavedOrder(mergeDevices(
+          discovered: devices.where((d) => !deleted.contains(d.id)),
+          manual: manual));
+      if (!ref.mounted || _discard) return;
+      state = state.copyWith(devices: ordered, isLoading: false);
     } catch (e) {
-      if (!ref.mounted) return;
+      if (!ref.mounted || _discard) return;
       state = state.copyWith(
           isLoading: false,
           error: Failure.from(e).message,
           failedScan: range ?? '');
+    } finally {
+      _inFlight = false;
     }
   }
 
-  /// Merge discovered and manually added devices, de-duplicating by id with
-  /// manual entries winning so user edits (name, port) are preserved.
-  List<AmtDevice> _mergeDevices({
-    required List<AmtDevice> discovered,
+  static List<AmtDevice> mergeDevices({
+    required Iterable<AmtDevice> discovered,
     required List<AmtDevice> manual,
   }) {
-    final manualIds = manual.map((d) => d.id).toSet();
     final byId = {for (final d in discovered) d.id: d};
-    final merged = <AmtDevice>[
-      ...discovered.where((d) => !manualIds.contains(d.id)),
-      for (final d in manual)
-        d.copyWith(
-            isOnline: byId[d.id]?.isOnline == true &&
-                byId[d.id]?.ipAddress == d.ipAddress &&
-                byId[d.id]?.managementPort == d.managementPort),
-    ];
+    final merged = <AmtDevice>[];
+    for (final saved in manual) {
+      final observed = byId.remove(saved.id);
+      merged.add(saved.copyWith(
+          isOnline: observed?.isOnline == true &&
+              observed?.ipAddress == saved.ipAddress &&
+              observed?.managementPort == saved.managementPort &&
+              observed?.useTls == saved.useTls));
+    }
+    merged.addAll(byId.values);
     merged.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
     return merged;
-  }
-
-  /// Refresh device list
-  Future<void> refresh({String? range}) async {
-    _discovery.clearCache();
-    await _discover(range: range);
   }
 
   Future<List<String>> _loadDeletedIds() async {
@@ -172,6 +181,7 @@ class DevicesNotifier extends Notifier<DevicesState> {
   }
 
   Future<AmtDevice> updateDevice(AmtDevice device) async {
+    discardScan();
     // Preserve the 'manual' tag: callers may build a fresh AmtDevice without
     // it, and the card UI renders tags from this list.
     final tags = device.tags.contains('manual')
@@ -195,6 +205,7 @@ class DevicesNotifier extends Notifier<DevicesState> {
     int httpsPort = 16993,
     bool useTls = true,
   }) async {
+    discardScan();
     final error = ManualDeviceService.validateHost(host);
     if (error != null) throw Exception(error);
     final device = await _manualDevices.addDevice(
@@ -259,6 +270,7 @@ class DevicesNotifier extends Notifier<DevicesState> {
   /// Remove a device from the list. Manual devices are also removed from
   /// persistent storage; discovered devices reappear on the next scan.
   Future<void> removeDevice(String deviceId) async {
+    discardScan();
     final isManual = state.devices.any((d) => d.id == deviceId && d.isManual);
     final updated = state.devices.where((d) => d.id != deviceId).toList();
     state = state.copyWith(devices: updated);

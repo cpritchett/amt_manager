@@ -21,6 +21,13 @@ final capabilityRelayProvider = Provider((ref) => RelayTrust.instance);
 // Cards and details share a request. Keep the result across row recycling
 // without retaining removed records or reusing it for a new scan or edit.
 final _observations = Provider((ref) => Expando<DeviceCapabilities>());
+// Clear both the recycled-row observation and any live read before a
+// user-requested check. Subscribing first would start two reads on cold rows.
+void invalidateCapabilities(WidgetRef ref, AmtDevice device) {
+  ref.read(_observations)[device] = null;
+  ref.invalidate(capabilitiesProvider(device));
+}
+
 const maxCapabilityChecks = 3;
 final _checks = Provider((ref) => Pool(maxCapabilityChecks));
 

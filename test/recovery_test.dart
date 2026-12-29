@@ -22,10 +22,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 class _Pins extends Fake implements StorageService {
+  _Pins({this.relayUrl});
+  final String? relayUrl;
   @override
   Future<String?> getConfig(String key) async => null;
   @override
-  Future<String?> getRelayServerUrl() async => null;
+  Future<String?> getRelayServerUrl() async => relayUrl;
   String? pin, observed;
   @override
   Future<String?> getDevicePin(String deviceId) async => pin;
@@ -49,7 +51,7 @@ class _Inventory extends DevicesNotifier {
   void replace(List<AmtDevice> devices) =>
       state = DevicesState(devices: devices);
   @override
-  Future<void> refresh({String? range}) async {
+  Future<void> refresh({String? range, String? relay}) async {
     retry = range;
     replace(initial.devices);
   }
@@ -64,10 +66,11 @@ AmtDevice host(int i) => AmtDevice(
     amtVersion: '16.1',
     lastSeen: DateTime(2026));
 
-Future<void> _inventory(WidgetTester t, _Inventory seed) async {
+Future<void> _inventory(WidgetTester t, _Inventory seed,
+    {String? relayUrl}) async {
   await t.pumpWidget(const SizedBox());
   await t.pumpWidget(ProviderScope(overrides: [
-    storageProvider.overrideWithValue(_Pins()),
+    storageProvider.overrideWithValue(_Pins(relayUrl: relayUrl)),
     devicesProvider.overrideWith(() => seed)
   ], child: const AmtManagerApp()));
   await t.pumpAndSettle();
@@ -369,10 +372,15 @@ void main() {
         devices: [host(2)],
         error: Failure.denied.message,
         failedScan: '192.0.2.0/24'));
-    await _inventory(t, seed);
+    await _inventory(t, seed, relayUrl: 'https://relay.example:3001');
     expect(find.textContaining('192.0.2.0/24'), findsOneWidget);
     expect(find.text('Node 2'), findsOneWidget);
     await t.tap(find.text('Retry scan'));
+    await t.pumpAndSettle();
+    expect(seed.retry, isNull);
+    expect(find.text('Review network scope'), findsOneWidget);
+    expect(find.text('192.0.2.0/24'), findsOneWidget);
+    await t.tap(find.text('Start scan'));
     await t.pumpAndSettle();
     expect(seed.retry, '192.0.2.0/24');
     expect(find.text('Retry scan'), findsNothing);
