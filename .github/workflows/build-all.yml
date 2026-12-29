@@ -8,41 +8,98 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
+  RUST_VERSION: '1.101.0'
+  FLUTTER_VERSION: '3.50.4'
+  FLUTTER_REVISION: fd84ba6db81a704a5cc59ea539c3ecc244c930b3
 
 jobs:
+  inputs:
+    name: Check dependencies, workflows and secrets
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+      - name: Scan checked-in inputs
+        run: bash scripts/check-inputs.sh
+
+  bindings:
+    name: Check generated bindings
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+      - name: Reproduce the committed Dart and Rust bridge
+        run: |
+          test "$(git -C "$FLUTTER_ROOT" rev-parse HEAD)" = "$FLUTTER_REVISION"
+          sudo apt-get update
+          sudo apt-get install -y libdbus-1-dev
+          flutter pub get --enforce-lockfile
+          cargo install cargo-expand --locked --version 1.0.132
+          cargo install flutter_rust_bridge_codegen --locked --version 2.13.0
+          flutter_rust_bridge_codegen generate
+          git diff --exit-code -- lib/bridge rust-core/src/frb_generated.rs pubspec.lock rust-core/Cargo.lock
+          test -z "$(git ls-files --others --exclude-standard -- lib/bridge)"
+
   build-desktop-macos:
     name: Build macOS Desktop
-    runs-on: macos-latest
+    runs-on: macos-26
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       
       - name: Setup Flutter
-        uses: subosito/flutter-action@v2
+        uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
         with:
-          cache: true
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+      - name: Resolve locked Dart dependencies
+        shell: bash
+        run: |
+          test "$(git -C "$FLUTTER_ROOT" rev-parse HEAD)" = "$FLUTTER_REVISION"
+          flutter pub get --enforce-lockfile
       
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-      
-      - name: Install flutter_rust_bridge_codegen
-        run: cargo install flutter_rust_bridge_codegen --locked --version 2.13.0
-      
-      - name: Generate bindings
-        run: flutter_rust_bridge_codegen generate
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
       
       - name: Build Rust core
         working-directory: rust-core
-        run: cargo build --release
+        run: cargo build --locked --release
       
       - name: Build Flutter app
         run: |
-          flutter pub get
           flutter build macos --release
       
+      - name: Record build inputs
+        shell: bash
+        run: python3 scripts/build-record.py > build-record.json
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: inputs-${{ github.job }}
+          path: build-record.json
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Upload macOS artifact
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
           name: amt_manager-macos
           path: build/macos/**/*.app
@@ -50,36 +107,38 @@ jobs:
 
   build-desktop-linux:
     name: Build Linux Desktop
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libsecret-1-dev
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libsecret-1-dev libdbus-1-dev
       
       - name: Setup Flutter
-        uses: subosito/flutter-action@v2
+        uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
         with:
-          cache: true
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+      - name: Resolve locked Dart dependencies
+        shell: bash
+        run: |
+          test "$(git -C "$FLUTTER_ROOT" rev-parse HEAD)" = "$FLUTTER_REVISION"
+          flutter pub get --enforce-lockfile
       
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-      
-      - name: Install flutter_rust_bridge_codegen
-        run: cargo install flutter_rust_bridge_codegen --locked --version 2.13.0
-      
-      - name: Generate bindings
-        run: flutter_rust_bridge_codegen generate
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
       
       - name: Build Rust core
         working-directory: rust-core
-        run: cargo build --release
+        run: cargo build --locked --release
       
       - name: Build Flutter app
         run: |
-          flutter pub get
           flutter build linux --release
       
       - name: Verify and archive Linux bundle
@@ -91,8 +150,18 @@ jobs:
           python3 -c 'import ctypes, sys; ctypes.CDLL(sys.argv[1]).frb_get_rust_content_hash' "$bundle/lib/libamt_manager_core.so"
           tar -C "$bundle" -cJf "$PWD/build/amt_manager-linux.tar.xz" .
 
+      - name: Record build inputs
+        shell: bash
+        run: python3 scripts/build-record.py > build-record.json
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: inputs-${{ github.job }}
+          path: build-record.json
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Upload Linux artifact
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
           name: amt_manager-linux
           path: build/amt_manager-linux.tar.xz
@@ -101,32 +170,33 @@ jobs:
 
   build-desktop-windows:
     name: Build Windows Desktop
-    runs-on: windows-latest
+    runs-on: windows-2025
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       
       - name: Setup Flutter
-        uses: subosito/flutter-action@v2
+        uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
         with:
-          cache: true
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+      - name: Resolve locked Dart dependencies
+        shell: bash
+        run: |
+          test "$(git -C "$FLUTTER_ROOT" rev-parse HEAD)" = "$FLUTTER_REVISION"
+          flutter pub get --enforce-lockfile
       
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-      
-      - name: Install flutter_rust_bridge_codegen
-        run: cargo install flutter_rust_bridge_codegen --locked --version 2.13.0
-      
-      - name: Generate bindings
-        shell: bash
-        run: flutter_rust_bridge_codegen generate
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
       
       - name: Build Rust core
         working-directory: rust-core
-        run: cargo build --release
+        run: cargo build --locked --release
       
       - name: Build Flutter app
         run: |
-          flutter pub get
           flutter build windows --release
       
       - name: Verify and archive Windows bundle
@@ -140,8 +210,18 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Could not load the Rust bridge" }
           Compress-Archive -Path "$bundle/*" -DestinationPath build/amt_manager-windows.zip
 
+      - name: Record build inputs
+        shell: bash
+        run: python3 scripts/build-record.py > build-record.json
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: inputs-${{ github.job }}
+          path: build-record.json
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Upload Windows artifact
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
           name: amt_manager-windows
           path: build/amt_manager-windows.zip
@@ -150,41 +230,47 @@ jobs:
 
   build-android:
     name: Build Android
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       
       - name: Setup Java
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: 'zulu'
-          java-version: '17'
+          java-version: '17.0.21+1.2'
       
       - name: Setup Flutter
-        uses: subosito/flutter-action@v2
+        uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
         with:
-          cache: true
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+      - name: Resolve locked Dart dependencies
+        shell: bash
+        run: |
+          test "$(git -C "$FLUTTER_ROOT" rev-parse HEAD)" = "$FLUTTER_REVISION"
+          flutter pub get --enforce-lockfile
       
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: ${{ env.RUST_VERSION }}
           targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
       
+      - name: Install the NDK used by this Flutter release
+        run: |
+          sdkmanager "ndk;28.2.13676358"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --version 4.1.2 --locked
-      
-      - name: Install flutter_rust_bridge_codegen
-        run: cargo install flutter_rust_bridge_codegen --locked --version 2.13.0
-      
-      - name: Generate bindings
-        run: flutter_rust_bridge_codegen generate
       
       - name: Build Rust core for Android
         run: ./scripts/build-android-rust.sh
       
       - name: Build Flutter APK
         run: |
-          flutter pub get
           flutter build apk --release
       
       - name: Check native libraries in the APK
@@ -195,8 +281,18 @@ jobs:
             grep -Fx "lib/$abi/libamt_manager_core.so" "$RUNNER_TEMP/apk-files"
           done
 
+      - name: Record build inputs
+        shell: bash
+        run: python3 scripts/build-record.py > build-record.json
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: inputs-${{ github.job }}
+          path: build-record.json
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Upload Android artifact
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
           name: amt_manager-android
           path: build/app/outputs/flutter-apk/app-release.apk
@@ -205,32 +301,33 @@ jobs:
 
   build-ios:
     name: Build iOS
-    runs-on: macos-latest
+    runs-on: macos-26
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       
       - name: Setup Flutter
-        uses: subosito/flutter-action@v2
+        uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
         with:
-          cache: true
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+      - name: Resolve locked Dart dependencies
+        shell: bash
+        run: |
+          test "$(git -C "$FLUTTER_ROOT" rev-parse HEAD)" = "$FLUTTER_REVISION"
+          flutter pub get --enforce-lockfile
       
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: ${{ env.RUST_VERSION }}
           targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
-      
-      - name: Install flutter_rust_bridge_codegen
-        run: cargo install flutter_rust_bridge_codegen --locked --version 2.13.0
-      
-      - name: Generate bindings
-        run: flutter_rust_bridge_codegen generate
       
       - name: Build Rust core for iOS
         run: ./scripts/build-ios-rust.sh
       
       - name: Build Flutter iOS (no codesign)
         run: |
-          flutter pub get
           flutter build ios --release --no-codesign
       
       - name: Verify and archive unsigned iOS app
@@ -246,8 +343,18 @@ jobs:
           app=build/ios/iphonesimulator/Runner.app
           xcrun vtool -show-build "$app/Frameworks/amt_manager_core.framework/amt_manager_core" | grep -E 'platform IOSSIMULATOR$'
 
+      - name: Record build inputs
+        shell: bash
+        run: python3 scripts/build-record.py > build-record.json
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: inputs-${{ github.job }}
+          path: build-record.json
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Upload iOS artifact
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
           name: amt_manager-ios
           path: build/amt_manager-ios-unsigned.zip
@@ -256,23 +363,40 @@ jobs:
 
   build-relay-server:
     name: Build Relay Server
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
       
+      - name: Install Secret Service build headers
+        run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev
+
       - name: Test relay on loopback
         working-directory: relay-server
         run: cargo test --locked
 
       - name: Build relay server
         working-directory: relay-server
-        run: cargo build --release
+        run: cargo build --locked --release
       
+      - name: Record build inputs
+        shell: bash
+        run: python3 scripts/build-record.py > build-record.json
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: inputs-${{ github.job }}
+          path: build-record.json
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Upload relay server artifact
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
           name: amt_manager-relay-linux
           path: relay-server/target/release/amt_manager-relay
@@ -280,19 +404,21 @@ jobs:
 
   create-release:
     name: Create Release
-    needs: [build-desktop-macos, build-desktop-linux, build-desktop-windows, build-android, build-ios, build-relay-server]
+    needs: [inputs, bindings, build-desktop-macos, build-desktop-linux, build-desktop-windows, build-android, build-ios, build-relay-server]
     if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
-      - name: Download all artifacts
-        uses: actions/download-artifact@v5
+      - name: Download application artifacts
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          pattern: amt_manager-*
       
       # The macOS app is ad hoc signed. Mobile builds are unsigned.
       # Keep all three in Actions until owner signing is in place (#19, #20).
       - name: Create release
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3
         with:
           files: |
             amt_manager-linux/**/*
