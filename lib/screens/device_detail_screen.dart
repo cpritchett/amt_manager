@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'device_inventory_screen.dart';
 import '../models/capabilities.dart';
 import '../models/device.dart';
 import '../providers/capability_provider.dart';
@@ -93,6 +94,15 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
         _infoRow('Serial number', device.serialNumber),
         _infoRow('UUID', device.uuid),
         _infoRow('Mode', device.managementMode),
+        const SizedBox(height: 12),
+        OutlinedButton.icon(
+          onPressed: () => Navigator.push<void>(
+              context,
+              MaterialPageRoute(
+                  builder: (_) => DeviceInventoryScreen(device: device))),
+          icon: const Icon(Icons.history_rounded, size: 19),
+          label: const Text('Hardware & events'),
+        ),
       ]),
     ));
 
