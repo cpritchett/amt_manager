@@ -33,7 +33,7 @@ REQUIRED = {
 for kind, prefix in (("android", ""), ("android-bundle", "base/")):
     REQUIRED[kind] = {f"{prefix}lib/{abi}/{lib}.so"
                       for abi in ("arm64-v8a", "armeabi-v7a", "x86_64")
-                      for lib in ("libapp", "libflutter", "libamt_manager_core")}
+                      for lib in ("libapp", "libflutter", "libamt_manager_core", "libc++_shared")}
 
 
 def check(kind, path):

@@ -49,6 +49,20 @@ class CandidateTests(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             prepare(self.root, self.out)
 
+    def test_missing_android_runtime(self):
+        for kind in ("android", "android-bundle"):
+            path = self.root / "amt_manager-android" / verify["PRIVATE"][kind]
+            original = path.read_bytes()
+            with self.subTest(kind=kind):
+                with zipfile.ZipFile(path, "w") as z:
+                    for name in verify["REQUIRED"][kind]:
+                        if not name.endswith("arm64-v8a/libc++_shared.so"):
+                            z.writestr(name, "example")
+                with self.assertRaisesRegex(ValueError, r"libc\+\+_shared"):
+                    prepare(self.root, self.out)
+                self.assertFalse(self.out.exists())
+            path.write_bytes(original)
+
     def test_missing_artifact(self):
         (self.root / "amt_manager-android/app-release.aab").unlink()
         with self.assertRaisesRegex(ValueError, "app-release.aab"):
