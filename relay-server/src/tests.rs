@@ -835,3 +835,64 @@ async fn exercise_power(direct: bool) {
     }
     server.abort();
 }
+
+#[tokio::test]
+async fn request_limits_preserve_inventory_and_cleanup_capacity() {
+    let lab = Lab::new(LIMIT, LIMIT).await;
+    let post = |path: &str| {
+        lab.client
+            .post(lab.url(path))
+            .header("X-Relay-Token", TOKEN)
+    };
+    for (path, max) in [("/api/devices", 16384), ("/api/wsman/proxy", 524288)] {
+        let reply = post(path).body(vec![0; max + 1]).send().await.unwrap();
+        assert_eq!(reply.status(), 413);
+    }
+    for i in 0..7 {
+        let reply = post("/api/discover")
+            .json(&json!({"range":"127.0.0.2"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), if i < 6 { 200 } else { 429 });
+    }
+    let mut last = String::new();
+    for _ in 0..limits::SESSIONS {
+        (last, _) = lab.start("kvm").await;
+    }
+    let busy = post("/api/kvm/start")
+        .json(&json!({"deviceId":"test"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(busy.status(), 503);
+    lab.post("/api/kvm/stop", json!({"sessionId":last})).await;
+    lab.start("serial").await;
+    let list = lab
+        .client
+        .get(lab.url("/api/devices"))
+        .header("X-Relay-Token", TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(list.status(), 200);
+}
+
+#[test]
+fn private_by_default_and_explicit_management_ip() {
+    assert_eq!(
+        relay_address(None, None).unwrap().to_string(),
+        "127.0.0.1:3001"
+    );
+    assert_eq!(
+        relay_address(Some("192.0.2.20"), Some("8443"))
+            .unwrap()
+            .to_string(),
+        "192.0.2.20:8443"
+    );
+    assert_eq!(
+        relay_address(Some("::1"), None).unwrap().to_string(),
+        "[::1]:3001"
+    );
+    assert!(relay_address(Some("bad-address"), None).is_err());
+}

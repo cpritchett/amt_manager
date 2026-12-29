@@ -43,7 +43,7 @@ impl Sessions {
         let ticket = Uuid::new_v4().to_string();
         let deadline = Instant::now() + ttl;
         let mut registry = self.0.lock().unwrap();
-        if registry.closed {
+        if registry.closed || registry.grants.len() >= limits::SESSIONS {
             return None;
         }
         let (cancel, cancelled) = oneshot::channel();

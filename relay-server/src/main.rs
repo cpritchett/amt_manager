@@ -7,6 +7,7 @@
 //! - KVM/SOL WebSocket relay for video and serial streams
 //! - Credential storage (encrypted at rest with AES-256-GCM)
 
+mod limits;
 mod sessions;
 use amt_manager_core::cira::{self, Protocol, ServerMessage};
 use amt_manager_core::power::{self, Caller};
@@ -448,7 +449,11 @@ fn load_tls_identity(data_dir: Option<&std::path::Path>) -> anyhow::Result<TlsId
     if let Some(dir) = data_dir {
         let cert_path = dir.join("relay-cert.pem");
         let key_path = dir.join("relay-key.pem");
-        if cert_path.exists() && key_path.exists() {
+        anyhow::ensure!(
+            cert_path.try_exists()? == key_path.try_exists()?,
+            "Incomplete relay TLS identity. Restore both relay-cert.pem and relay-key.pem."
+        );
+        if cert_path.try_exists()? {
             let cert_pem = std::fs::read_to_string(&cert_path)?;
             let key_pem = std::fs::read_to_string(&key_path)?;
             let fingerprint = pem_fingerprint(&cert_pem)?;
@@ -466,15 +471,15 @@ fn load_tls_identity(data_dir: Option<&std::path::Path>) -> anyhow::Result<TlsId
         let cert = rcgen::generate_simple_self_signed(vec![
             "localhost".to_string(),
             "relay.local".to_string(),
+            "127.0.0.1".to_string(),
         ])?;
         let cert_pem = cert.cert.pem();
         let key_pem = cert.key_pair.serialize_pem();
-        std::fs::write(&cert_path, &cert_pem)?;
-        std::fs::write(&key_path, &key_pem)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600))?;
+        for (path, contents) in [(&key_path, &key_pem), (&cert_path, &cert_pem)] {
+            let mut file = tempfile::NamedTempFile::new_in(dir)?;
+            std::io::Write::write_all(&mut file, contents.as_bytes())?;
+            file.as_file().sync_all()?;
+            file.persist_noclobber(path)?;
         }
         let fingerprint = pem_fingerprint(&cert_pem)?;
         tracing::info!(
@@ -593,11 +598,27 @@ async fn save_persisted_state(state: &RelayState) -> Result<(), Response> {
 // Main Entry Point
 // ============================================================================
 
+fn relay_address(bind: Option<&str>, port: Option<&str>) -> anyhow::Result<std::net::SocketAddr> {
+    Ok(std::net::SocketAddr::new(
+        bind.unwrap_or("127.0.0.1").parse()?,
+        port.unwrap_or("3001").parse()?,
+    ))
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     // Initialize logging
     tracing_subscriber::fmt().with_target(false).init();
 
+    let addr = relay_address(
+        std::env::var("RELAY_BIND").ok().as_deref(),
+        std::env::var("RELAY_PORT").ok().as_deref(),
+    )?;
+    let background = match std::env::var("RELAY_BACKGROUND_DISCOVERY").as_deref() {
+        Ok("on") => true,
+        Ok("off") | Err(std::env::VarError::NotPresent) => false,
+        _ => anyhow::bail!("RELAY_BACKGROUND_DISCOVERY must be on or off"),
+    };
     let data_dir = resolve_data_dir();
     let tls = load_tls_identity(data_dir.as_deref())?;
     let auth_token = std::env::var("RELAY_AUTH_TOKEN")
@@ -634,7 +655,7 @@ async fn main() -> anyhow::Result<()> {
     // list stays fresh without the client having to trigger it.
     let bg_state = state.clone();
     let discovery = tokio::spawn(async move {
-        if std::env::var("RELAY_BACKGROUND_DISCOVERY").as_deref() == Ok("off") {
+        if !background {
             return;
         }
         loop {
@@ -645,19 +666,10 @@ async fn main() -> anyhow::Result<()> {
     });
 
     let app = router(state.clone());
-    // Port defaults to 3001 to match the Flutter client's default relay URL;
-    // override with the RELAY_PORT environment variable.
-    let port = std::env::var("RELAY_PORT").unwrap_or_else(|_| "3001".to_string());
-    let bind = std::env::var("RELAY_BIND")
-        .unwrap_or_else(|_| "0.0.0.0".into())
-        .parse::<std::net::IpAddr>()?;
-    let addr = std::net::SocketAddr::new(bind, port.parse()?);
-
     // TLS is always on. Build a rustls server config from the loaded identity.
     let mut reader = std::io::BufReader::new(tls.cert_pem.as_bytes());
-    let mut cert_chain: Vec<_> =
-        rustls_pemfile::certs(&mut reader).collect::<Result<Vec<_>, _>>()?;
-    let server_cert = cert_chain.remove(0);
+    let cert_chain: Vec<_> = rustls_pemfile::certs(&mut reader).collect::<Result<Vec<_>, _>>()?;
+    anyhow::ensure!(!cert_chain.is_empty(), "empty relay certificate chain");
     let private_key =
         rustls_pemfile::private_key(&mut std::io::BufReader::new(tls.key_pem.as_bytes()))?
             .ok_or_else(|| anyhow::anyhow!("no PEM private key in TLS identity"))?;
@@ -667,7 +679,7 @@ async fn main() -> anyhow::Result<()> {
     .with_safe_default_protocol_versions()
     .expect("ring provider supports TLS 1.2 and 1.3")
     .with_no_client_auth()
-    .with_single_cert(vec![server_cert], private_key)?;
+    .with_single_cert(cert_chain, private_key)?;
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls_config));
 
     tracing::info!("AMT Manager Relay Server starting on https://{addr} (TLS)");
@@ -690,12 +702,16 @@ async fn main() -> anyhow::Result<()> {
                 continue;
             }
         };
+        if connections.len() >= limits::CONNECTIONS {
+            continue;
+        }
         let acceptor = acceptor.clone();
         let app = app.clone();
         let mut draining = drain.subscribe();
         connections.spawn(async move {
             let handshake = tokio::select! {
                 _ = draining.changed()=>return,
+                _=tokio::time::sleep(Duration::from_secs(10))=>return,
                 result=acceptor.accept(stream)=>result,
             };
             let stream = match handshake {
@@ -705,8 +721,13 @@ async fn main() -> anyhow::Result<()> {
                     return;
                 }
             };
-            let builder =
+            let mut builder =
                 hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new());
+            builder
+                .http1()
+                .timer(hyper_util::rt::TokioTimer::new())
+                .header_read_timeout(Duration::from_secs(15));
+            builder.http2().max_concurrent_streams(32);
             let conn = builder.serve_connection_with_upgrades(
                 hyper_util::rt::TokioIo::new(stream),
                 hyper_util::service::TowerToHyperService::new(app),
@@ -792,6 +813,15 @@ async fn run_discovery_scan(state: &RelayState, range: Option<&str>) {
 
 /// Require the shared token on API routes and a one-use grant on upgrades.
 fn router(state: RelayState) -> Router {
+    let limits = Arc::new(limits::Limits::default());
+    let public = Router::new()
+        .route("/ws/kvm", get(handler_ws_kvm))
+        .route("/ws/serial", get(handler_ws_serial))
+        .route("/health", get(handler_health))
+        .route_layer(middleware::from_fn_with_state(
+            limits.clone(),
+            limits::enforce,
+        ));
     Router::new()
         // API endpoints (paths and methods match the Flutter client services)
         .route("/api/discover", post(handler_discover))
@@ -812,25 +842,24 @@ fn router(state: RelayState) -> Router {
         .route("/api/serial/start", post(handler_start_serial))
         .route("/api/serial/stop", post(handler_stop_serial))
         .route_layer(middleware::from_fn_with_state(
-            state.clone(),
+            limits.clone(),
+            limits::enforce,
+        ))
+        .route_layer(middleware::from_fn_with_state(
+            (state.clone(), limits),
             relay_auth_middleware,
         ))
-        // WebSocket endpoints use only the per-session ticket.
-        .route("/ws/kvm", get(handler_ws_kvm))
-        .route("/ws/serial", get(handler_ws_serial))
-        // Health check
-        .route("/health", get(handler_health))
-        // State
+        .merge(public)
         .with_state(state)
 }
 
 async fn relay_auth_middleware(
-    State(state): State<RelayState>,
+    State((state, limits)): State<(RelayState, Arc<limits::Limits>)>,
     request: Request<axum::body::Body>,
     next: Next,
 ) -> Response {
     if !state.is_authenticated(request.headers()) {
-        return StatusCode::UNAUTHORIZED.into_response();
+        return limits.denied().into_response();
     }
     next.run(request).await
 }
@@ -1488,25 +1517,27 @@ fn attach(state: RelayState, params: Attach, ws: Upgrade, protocol: Protocol) ->
         Err(e) => return e.into_response(),
     };
     // The upgrade callback owns the lease. Even a failed upgrade drops it.
-    ws.on_upgrade(move |socket| async move {
-        let bridge = async {
-            match protocol {
-                Protocol::Ider => unreachable!(),
-                Protocol::Kvm => {
-                    handle_kvm_ws(socket, target, &lease.id, state.redirect_port).await
+    ws.max_frame_size(limits::FRAME)
+        .max_message_size(limits::FRAME)
+        .on_upgrade(move |socket| async move {
+            let bridge = async {
+                match protocol {
+                    Protocol::Ider => unreachable!(),
+                    Protocol::Kvm => {
+                        handle_kvm_ws(socket, target, &lease.id, state.redirect_port).await
+                    }
+                    Protocol::Sol => {
+                        handle_serial_ws(socket, target, &lease.id, state.redirect_port).await
+                    }
                 }
-                Protocol::Sol => {
-                    handle_serial_ws(socket, target, &lease.id, state.redirect_port).await
-                }
+            };
+            tokio::select! {
+                biased;
+                _ = &mut lease.stopped => {},
+                _ = tokio::time::timeout(state.active_ttl, bridge) => {},
             }
-        };
-        tokio::select! {
-            biased;
-            _ = &mut lease.stopped => {},
-            _ = tokio::time::timeout(state.active_ttl, bridge) => {},
-        }
-    })
-    .into_response()
+        })
+        .into_response()
 }
 
 async fn handle_kvm_ws(socket: WebSocket, session: KvmSessionState, session_id: &str, port: u16) {
