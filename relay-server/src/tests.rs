@@ -544,3 +544,104 @@ async fn restart_preserves_pins_credentials_and_identity_but_never_live_grants()
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn direct_and_proxied_tls_require_the_approved_leaf_and_allow_explicit_recovery() {
+    timeout(Duration::from_secs(15), exercise_trust())
+        .await
+        .unwrap();
+}
+
+async fn exercise_trust() {
+    let lab = Lab::new(LIMIT, LIMIT).await;
+    let port = lab.state.redirect_port;
+    let approved = lab.state.devices.lock().await[0].cert_fingerprint.clone();
+    let changed = "ab".repeat(32);
+    let direct = |pin: Option<String>| {
+        amt_manager_core::api::wsman_request(
+            "127.0.0.1".into(),
+            port,
+            "admin".into(),
+            "fixture".into(),
+            true,
+            pin,
+            "Get".into(),
+            "urn:fixture".into(),
+            None,
+            None,
+        )
+    };
+    let proxy = || {
+        lab.post(
+            "/api/wsman/proxy",
+            json!({"deviceId":"test","action":"Get@urn:fixture","body":""}),
+        )
+    };
+
+    {
+        let mut devices = lab.state.devices.lock().await;
+        let host = &mut devices[0];
+        host.use_tls = true;
+        host.https_port = port;
+        host.cert_fingerprint.clear();
+    }
+    assert!(direct(None).await.is_err());
+    assert_eq!(proxy().await["status"], "error");
+    assert!(amt_manager_core::sol::build_tls_config(None).is_err());
+    assert!(amt_manager_core::sol::build_tls_config(Some("malformed")).is_err());
+    let (_, url) = lab.start("serial").await;
+    let (mut ws, _) = connect_async(url).await.unwrap();
+    assert!(!matches!(ws.next().await, Some(Ok(Frame::Binary(_)))));
+    lab.empty().await;
+
+    // A new certificate must not update the saved pin automatically.
+    lab.state.devices.lock().await[0]
+        .cert_fingerprint
+        .clone_from(&changed);
+    let handshake = || async {
+        let (stream, _) = lab.device.accept().await.unwrap();
+        lab.tls.accept(stream).await
+    };
+    let (result, peer) = tokio::join!(direct(Some(changed.clone())), handshake());
+    assert!(result.is_err() && peer.is_err());
+    let (result, peer) = tokio::join!(proxy(), handshake());
+    assert_eq!(result["status"], "error");
+    assert!(peer.is_err());
+    for kind in ["kvm", "serial"] {
+        let (_, url) = lab.start(kind).await;
+        let (mut ws, _) = connect_async(url).await.unwrap();
+        assert!(handshake().await.is_err());
+        assert!(!matches!(ws.next().await, Some(Ok(Frame::Binary(_)))));
+        lab.empty().await;
+    }
+    assert_eq!(lab.state.devices.lock().await[0].cert_fingerprint, changed);
+    // Model deliberate operator approval following out-of-band verification.
+    lab.state.devices.lock().await[0]
+        .cert_fingerprint
+        .clone_from(&approved);
+    let serve = || async {
+        let tls = handshake().await.unwrap();
+        let app = Router::new().route(
+            "/wsman",
+            post(|| async { "<Envelope><Body>ready</Body></Envelope>" }),
+        );
+        let builder =
+            hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new());
+        builder
+            .serve_connection(
+                hyper_util::rt::TokioIo::new(tls),
+                hyper_util::service::TowerToHyperService::new(app),
+            )
+            .await
+            .unwrap();
+    };
+    let (result, ()) = tokio::join!(direct(Some(approved)), serve());
+    assert!(result.unwrap().xml.contains("ready"));
+    let (result, ()) = tokio::join!(proxy(), serve());
+    assert_eq!(result["status"], "ok", "{result}");
+    let (_, url) = lab.start("serial").await;
+    let (ws, _) = connect_async(url).await.unwrap();
+    let _peer = lab.negotiate("serial").await;
+    drop(ws);
+    lab.empty().await;
+}

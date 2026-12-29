@@ -79,7 +79,7 @@ impl Session {
 ///
 /// Connects to port 16994 (plain) or 16995 (TLS), runs the full CIRA
 /// handshake for the SOL protocol, and spawns the background pump task.
-/// When `cert_fingerprint` is provided (lowercase hex SHA-256), the TLS
+/// TLS requires an approved SHA-256 `cert_fingerprint`. The TLS
 /// handshake additionally enforces an exact leaf-certificate match.
 ///
 /// # Errors
@@ -233,7 +233,7 @@ async fn pump<R, W>(
                     sequence = sequence.wrapping_add(1);
                     if write_half.write_all(&frame).await.is_err() {
                         log::warn!("SOL: failed to send keystroke data");
-                        return;
+                        closed.store(true, Ordering::Relaxed); return;
                     }
                 }
             }
@@ -247,7 +247,7 @@ async fn pump<R, W>(
                 sequence = sequence.wrapping_add(1);
                 if write_half.write_all(&frame).await.is_err() {
                     log::warn!("SOL: failed to send keepalive");
-                    return;
+                    break;
                 }
             }
         }
@@ -361,26 +361,21 @@ pub fn is_closed(session_id: u64) -> Result<bool, String> {
 // TLS (port 16995)
 // ============================================================================
 
-/// Build a rustls client config for the AMT redirection port.
+/// Construct a TLS client for a previously approved AMT leaf certificate.
+/// Both direct streams and the relay use this verifier.
 ///
-/// AMT devices ship factory self-signed certificates, so chain validation is
-/// skipped. When a fingerprint pin is supplied it carries all trust; without
-/// one the connection accepts any certificate (matching the plain-TCP
-/// out-of-the-box behavior of [`crate::wsman::AmtWsmanClient::new`]).
-pub(crate) fn build_tls_config(pin: Option<&str>) -> Result<Arc<rustls::ClientConfig>, AmtError> {
-    let verifier: Arc<dyn rustls::client::danger::ServerCertVerifier> = match pin {
-        Some(pin) => {
-            let normalized: String = pin
-                .chars()
-                .filter(|c| *c != ':' && !c.is_whitespace())
-                .collect::<String>()
-                .to_ascii_lowercase();
-            let pin_bytes = hex::decode(&normalized)
-                .map_err(|e| AmtError::Auth(format!("invalid certificate pin: {e}")))?;
-            Arc::new(PinVerifier { pin: pin_bytes })
-        }
-        None => Arc::new(AcceptAnyVerifier),
-    };
+/// # Errors
+/// Rejects missing or malformed SHA-256 pins and unsupported TLS settings.
+pub fn build_tls_config(pin: Option<&str>) -> Result<Arc<rustls::ClientConfig>, AmtError> {
+    let normalized: String = pin
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| *c != ':' && !c.is_whitespace())
+        .collect();
+    let mut digest = [0u8; 32];
+    hex::decode_to_slice(normalized, &mut digest)
+        .map_err(|_| AmtError::Auth("A verified SHA-256 certificate pin is required".into()))?;
+    let verifier = Arc::new(PinVerifier { pin: digest });
     let config = rustls::ClientConfig::builder_with_provider(Arc::new(
         // The ring provider is deprecated upstream (no post-quantum support),
         // but it is the provider already linked into this crate via reqwest;
@@ -400,30 +395,20 @@ pub(crate) fn build_tls_config(pin: Option<&str>) -> Result<Arc<rustls::ClientCo
 /// SHA-256 match against a presented certificate.
 #[derive(Debug)]
 struct PinVerifier {
-    pin: Vec<u8>,
+    pin: [u8; 32],
 }
 
 impl rustls::client::danger::ServerCertVerifier for PinVerifier {
     fn verify_server_cert(
         &self,
         end_entity: &rustls::pki_types::CertificateDer<'_>,
-        intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        _intermediates: &[rustls::pki_types::CertificateDer<'_>],
         _server_name: &rustls::pki_types::ServerName<'_>,
         _ocsp_response: &[u8],
         _now: rustls::pki_types::UnixTime,
     ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
-        // Hash the leaf and every presented certificate; the pin must match
-        // at least one (normally the leaf). This tolerates odd chains some
-        // AMT firmware presents while keeping enforcement strict.
         use sha2::Digest;
-        let matches = std::iter::once(end_entity.as_ref())
-            .chain(
-                intermediates
-                    .iter()
-                    .map(rustls::pki_types::CertificateDer::as_ref),
-            )
-            .any(|der| sha2::Sha256::digest(der).as_slice() == self.pin.as_slice());
-        if matches {
+        if sha2::Sha256::digest(end_entity.as_ref()).as_slice() == self.pin {
             return Ok(rustls::client::danger::ServerCertVerified::assertion());
         }
         Err(rustls::Error::General(
@@ -433,86 +418,95 @@ impl rustls::client::danger::ServerCertVerifier for PinVerifier {
 
     fn verify_tls12_signature(
         &self,
-        _message: &[u8],
-        _cert: &rustls::pki_types::CertificateDer<'_>,
-        _dss: &rustls::DigitallySignedStruct,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
     ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+        rustls::crypto::verify_tls12_signature(message, cert, dss, &signature_algorithms())
     }
 
     fn verify_tls13_signature(
         &self,
-        _message: &[u8],
-        _cert: &rustls::pki_types::CertificateDer<'_>,
-        _dss: &rustls::DigitallySignedStruct,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
     ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+        rustls::crypto::verify_tls13_signature(message, cert, dss, &signature_algorithms())
     }
 
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        vec![
-            rustls::SignatureScheme::RSA_PKCS1_SHA256,
-            rustls::SignatureScheme::RSA_PKCS1_SHA384,
-            rustls::SignatureScheme::RSA_PKCS1_SHA512,
-            rustls::SignatureScheme::ECDSA_NISTP256_SHA256,
-            rustls::SignatureScheme::ECDSA_NISTP384_SHA384,
-            rustls::SignatureScheme::ECDSA_NISTP521_SHA512,
-            rustls::SignatureScheme::RSA_PSS_SHA256,
-            rustls::SignatureScheme::RSA_PSS_SHA384,
-            rustls::SignatureScheme::RSA_PSS_SHA512,
-            rustls::SignatureScheme::ED25519,
-            rustls::SignatureScheme::ED448,
-        ]
+        signature_algorithms().supported_schemes()
     }
 }
 
-/// Certificate verifier that accepts any chain (no pin configured).
-#[derive(Debug)]
-struct AcceptAnyVerifier;
+fn signature_algorithms() -> rustls::crypto::WebPkiSupportedAlgorithms {
+    #[allow(deprecated)]
+    rustls::crypto::ring::default_provider().signature_verification_algorithms
+}
 
-impl rustls::client::danger::ServerCertVerifier for AcceptAnyVerifier {
-    fn verify_server_cert(
-        &self,
-        _end_entity: &rustls::pki_types::CertificateDer<'_>,
-        _intermediates: &[rustls::pki_types::CertificateDer<'_>],
-        _server_name: &rustls::pki_types::ServerName<'_>,
-        _ocsp_response: &[u8],
-        _now: rustls::pki_types::UnixTime,
-    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
-        Ok(rustls::client::danger::ServerCertVerified::assertion())
-    }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::time::timeout;
 
-    fn verify_tls12_signature(
-        &self,
-        _message: &[u8],
-        _cert: &rustls::pki_types::CertificateDer<'_>,
-        _dss: &rustls::DigitallySignedStruct,
-    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        _message: &[u8],
-        _cert: &rustls::pki_types::CertificateDer<'_>,
-        _dss: &rustls::DigitallySignedStruct,
-    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        vec![
-            rustls::SignatureScheme::RSA_PKCS1_SHA256,
-            rustls::SignatureScheme::RSA_PKCS1_SHA384,
-            rustls::SignatureScheme::RSA_PKCS1_SHA512,
-            rustls::SignatureScheme::ECDSA_NISTP256_SHA256,
-            rustls::SignatureScheme::ECDSA_NISTP384_SHA384,
-            rustls::SignatureScheme::ECDSA_NISTP521_SHA512,
-            rustls::SignatureScheme::RSA_PSS_SHA256,
-            rustls::SignatureScheme::RSA_PSS_SHA384,
-            rustls::SignatureScheme::RSA_PSS_SHA512,
-            rustls::SignatureScheme::ED25519,
-            rustls::SignatureScheme::ED448,
-        ]
+    #[tokio::test]
+    async fn serial_pump_reassembles_input_and_releases_on_close_or_cancel() {
+        timeout(Duration::from_secs(8), async {
+            for cancel in [false, true] {
+                let (client, mut peer) = tokio::io::duplex(128);
+                let (mut read, mut write) = tokio::io::split(client);
+                let (tx, mut rx) = mpsc::unbounded_channel();
+                let incoming = Mutex::new(VecDeque::new());
+                let closed = AtomicBool::new(false);
+                let run = pump(
+                    &mut read,
+                    &mut write,
+                    &mut rx,
+                    &incoming,
+                    &closed,
+                    2,
+                    vec![0x21, 0],
+                );
+                let device = async {
+                    peer.write_all(&[0; 21]).await.unwrap();
+                    let state = cira::build_serial_state(2);
+                    let mut response = vec![0; state.len()];
+                    peer.read_exact(&mut response).await.unwrap();
+                    assert_eq!(response, state);
+                    peer.write_all(&[0x2a, 0, 0, 0]).await.unwrap();
+                    tokio::task::yield_now().await;
+                    peer.write_all(&[
+                        0, 0, 0, 0, 2, 0, 65, 66, 0x2b, 0, 0, 0, 0, 0, 0, 0, 0x2a, 0, 0, 0, 0, 0,
+                        0, 0, 1, 0, 67,
+                    ])
+                    .await
+                    .unwrap();
+                    tx.send(b"hello".to_vec()).unwrap();
+                    let expected = cira::build_sol_data(3, b"hello");
+                    let mut bytes = vec![0; expected.len()];
+                    peer.read_exact(&mut bytes).await.unwrap();
+                    assert_eq!(bytes, expected);
+                    if cancel {
+                        drop(tx);
+                        while !closed.load(Ordering::Relaxed) {
+                            tokio::task::yield_now().await;
+                        }
+                    } else {
+                        let mut heartbeat = [0; 8];
+                        peer.read_exact(&mut heartbeat).await.unwrap();
+                        assert_eq!(heartbeat.to_vec(), cira::build_keepalive(4));
+                        peer.shutdown().await.unwrap();
+                        while !closed.load(Ordering::Relaxed) {
+                            tokio::task::yield_now().await;
+                        }
+                    }
+                };
+                tokio::join!(run, device);
+                assert!(closed.load(Ordering::Relaxed));
+                assert_eq!(incoming.into_inner().unwrap(), VecDeque::from(*b"ABC"));
+            }
+        })
+        .await
+        .unwrap();
     }
 }

@@ -171,88 +171,6 @@ fn normalize_fingerprint(fp: &str) -> String {
         .to_ascii_lowercase()
 }
 
-/// Build a rustls [`ClientConfig`] that accepts any chain but refuses to
-/// complete the handshake unless the server's leaf certificate matches the
-/// pinned SHA-256 fingerprint. AMT devices ship factory self-signed certs, so
-/// chain validation is intentionally skipped — the pin carries all trust.
-fn build_pinned_client_config(pin: Vec<u8>) -> Arc<rustls::ClientConfig> {
-    let config = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::aws_lc_rs::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .expect("aws-lc-rs provider supports TLS 1.2 and 1.3")
-    .dangerous()
-    .with_custom_certificate_verifier(Arc::new(PinVerifier { pin }))
-    .with_no_client_auth();
-    Arc::new(config)
-}
-
-/// Certificate verifier that skips chain validation but enforces an exact
-/// SHA-256 match against the server's leaf certificate.
-#[derive(Debug)]
-struct PinVerifier {
-    pin: Vec<u8>,
-}
-
-impl rustls::client::danger::ServerCertVerifier for PinVerifier {
-    fn verify_server_cert(
-        &self,
-        end_entity: &rustls::pki_types::CertificateDer<'_>,
-        intermediates: &[rustls::pki_types::CertificateDer<'_>],
-        _server_name: &rustls::pki_types::ServerName<'_>,
-        _ocsp_response: &[u8],
-        _now: rustls::pki_types::UnixTime,
-    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
-        // Hash the leaf and every presented certificate; the pin must match
-        // at least one (normally the leaf). This keeps enforcement strict
-        // while tolerating odd chains some AMT firmware presents.
-        use sha2::Digest;
-        let matches = std::iter::once(end_entity.as_ref())
-            .chain(intermediates.iter().map(|cert| cert.as_ref()))
-            .any(|der| sha2::Sha256::digest(der).as_slice() == self.pin.as_slice());
-        if matches {
-            return Ok(rustls::client::danger::ServerCertVerified::assertion());
-        }
-        Err(rustls::Error::General(
-            "certificate pin mismatch".to_string(),
-        ))
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        _message: &[u8],
-        _cert: &rustls::pki_types::CertificateDer<'_>,
-        _dss: &rustls::DigitallySignedStruct,
-    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        _message: &[u8],
-        _cert: &rustls::pki_types::CertificateDer<'_>,
-        _dss: &rustls::DigitallySignedStruct,
-    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        vec![
-            rustls::SignatureScheme::RSA_PKCS1_SHA256,
-            rustls::SignatureScheme::RSA_PKCS1_SHA384,
-            rustls::SignatureScheme::RSA_PKCS1_SHA512,
-            rustls::SignatureScheme::ECDSA_NISTP256_SHA256,
-            rustls::SignatureScheme::ECDSA_NISTP384_SHA384,
-            rustls::SignatureScheme::ECDSA_NISTP521_SHA512,
-            rustls::SignatureScheme::RSA_PSS_SHA256,
-            rustls::SignatureScheme::RSA_PSS_SHA384,
-            rustls::SignatureScheme::RSA_PSS_SHA512,
-            rustls::SignatureScheme::ED25519,
-            rustls::SignatureScheme::ED448,
-        ]
-    }
-}
-
 /// Relay server state (shared across handlers via axum State)
 #[derive(Clone)]
 struct RelayState {
@@ -1462,7 +1380,7 @@ async fn open_redirection(
                     session.device_host.clone(),
                 )
                 .map_err(|_| anyhow::anyhow!("invalid server name {}", session.device_host))?;
-                let config = build_pinned_client_config(hex::decode(pin)?);
+                let config = amt_manager_core::sol::build_tls_config(Some(pin))?;
                 let connector = tokio_rustls::TlsConnector::from(config);
                 let mut tls = connector.connect(server_name, tcp).await.map_err(|err| {
                     anyhow::anyhow!("TLS handshake failed (certificate pin mismatch?): {err}")

@@ -56,3 +56,19 @@ KVM and serial grants are memory-only. Devices, pins and encrypted credentials
 survive. If startup reports a damaged snapshot or key, preserve the directory
 and restore a matching relay-state.json and relay.key (or RELAY_CRYPTO_KEY)
 from backup. Never generate a replacement key to unlock existing data.
+
+## Certificate and stream regression checks
+
+The TLS fixture generates a short-lived local identity per run. The direct
+WS-MAN API and the relay proxy reject missing or changed pins. KVM and SOL
+share the same pinned TLS client configuration on both paths. The fixture
+rejects an unrelated leaf, checks the saved pin is unchanged, then simulates
+an operator verifying and approving the new fingerprint before reconnecting.
+The client-side confirmation and resource disposal checks are in the Flutter
+suite. Never approve a replacement based only on what a remote peer presents.
+
+Run `cargo test --locked --manifest-path rust-core/Cargo.toml` for the direct
+SOL pump, including partial and coalesced messages, keepalive, cancellation
+and device loss. The relay suite covers repeated full KVM and SOL negotiations
+and fresh WebSocket grants. Firmware-specific timing, keyboard layouts, video
+encoding, consent prompts and device certificate renewal still need a lab host.

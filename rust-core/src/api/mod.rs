@@ -567,6 +567,7 @@ pub async fn wsman_request(
 ) -> Result<WsmanResponse, String> {
     let cert_policy = match certificate_pin {
         Some(pin) => crate::wsman::CertPolicy::PinOnly(pin),
+        None if use_tls => return Err("Verify the device certificate before connecting".into()),
         None => crate::wsman::CertPolicy::SystemTrust,
     };
     let mut client = crate::wsman::AmtWsmanClient::with_cert_policy(

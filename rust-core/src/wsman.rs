@@ -957,15 +957,25 @@ impl AmtWsmanClient {
             // enforced from `TlsInfo` (reqwest does not expose rustls hooks).
             .tls_info(true);
 
-        // AcceptInvalid and PinOnly disable chain validation; SystemTrust and
-        // Pin go through normal verification. PinOnly compensates by enforcing
-        // the leaf fingerprint on every response.
-        if matches!(
-            cert_policy,
-            CertPolicy::AcceptInvalid | CertPolicy::PinOnly(_)
-        ) {
-            builder = builder.danger_accept_invalid_certs(true);
-        }
+        // On pinned self-signed devices enforce trust in the handshake,
+        // before sending any SOAP body. Keep the response check as well.
+        let cert_policy = match cert_policy {
+            CertPolicy::PinOnly(pin) if use_tls => {
+                let normalized: String = pin
+                    .chars()
+                    .filter(|c| *c != ':' && !c.is_whitespace())
+                    .collect();
+                if let Ok(config) = crate::sol::build_tls_config(Some(&normalized)) {
+                    builder = builder.use_preconfigured_tls((*config).clone());
+                }
+                CertPolicy::PinOnly(normalized)
+            }
+            CertPolicy::AcceptInvalid => {
+                builder = builder.danger_accept_invalid_certs(true);
+                CertPolicy::AcceptInvalid
+            }
+            policy => policy,
+        };
 
         let client = builder.build().unwrap_or_default();
 
@@ -1051,6 +1061,13 @@ impl AmtWsmanClient {
     /// when certificate pinning is enabled and the fingerprint does not match,
     /// and [`AmtError::NotAmt`] when the endpoint does not present a Digest challenge.
     pub async fn request(&mut self, soap: &SoapRequest) -> Result<SoapResponse, AmtError> {
+        if let CertPolicy::PinOnly(pin) = &self.cert_policy {
+            if self.use_tls && (pin.len() != 64 || !pin.bytes().all(|c| c.is_ascii_hexdigit())) {
+                return Err(AmtError::Auth(
+                    "A verified SHA-256 certificate pin is required".into(),
+                ));
+            }
+        }
         let mut last_fault = String::new();
 
         // AMT firmware intermittently answers well-formed requests with
