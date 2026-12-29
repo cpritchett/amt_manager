@@ -82,10 +82,12 @@ void main() {
       ),
       'Every host': allDevices,
     };
-    await store.setConfig(key, encodeViews(views));
-    expect(decodeViews(await store.getConfig(key)), views);
+    await store.setConfig(key, encodeViews(views, defaultName: 'Lab • NAS'));
+    final saved = decodeViews(await store.getConfig(key));
+    expect(saved.views, views);
+    expect(saved.defaultName, 'Lab • NAS');
     await store.deleteConfig(key);
-    expect(decodeViews(await store.getConfig(key)), isEmpty);
+    expect(decodeViews(await store.getConfig(key)).views, isEmpty);
   });
 
   testWidgets('App boots and shows the device list screen', (tester) async {

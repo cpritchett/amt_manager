@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:amt_manager/demo.dart';
 import 'package:amt_manager/main.dart';
 import 'package:amt_manager/models/capabilities.dart';
@@ -15,12 +17,14 @@ import 'package:material_ui/material_ui.dart';
 
 class _Store extends Fake implements StorageService {
   String? raw;
+  Completer<String?>? delayed;
   bool fail = false;
   int reads = 0;
 
   @override
   Future<String?> getConfig(String key) async {
     reads++;
+    if (delayed != null) return delayed!.future;
     return raw;
   }
 
@@ -96,7 +100,7 @@ void main() {
     await tap(t, find.text('Save view'));
     await submit(t, '  Console lab  ');
     expect(store.reads, 1);
-    expect(decodeViews(store.raw), {
+    expect(decodeViews(store.raw).views, {
       'Console lab': (
         scope: DeviceScope.online,
         profile: ManagementProfile.amt,
@@ -115,6 +119,118 @@ void main() {
     await menu(t, 'All devices');
     expect(find.byType(DeviceCard), findsNWidgets(3));
     expect(find.text('Saved views'), findsOneWidget);
+    await menu(t, 'Console lab');
+    await menu(t, 'Make default');
+    await tap(t, find.text('Clear filters'));
+    expect(find.text('Saved views'), findsOneWidget);
+    await _boot(t, store, generation: 3);
+    expect(find.text('Console lab'), findsOneWidget);
+    expect(find.text('Lab 3'), findsOneWidget);
+    expect(find.byType(DeviceCard), findsOneWidget);
+    expect(
+        t.widget<TextField>(find.byType(TextField)).controller!.text, ' Lab ');
+  });
+
+  const lab =
+      (scope: DeviceScope.online, query: 'Lab', profile: null, kvm: null);
+  const other =
+      (scope: DeviceScope.all, query: 'Other', profile: null, kvm: null);
+  const presets = {'Servers': lab, 'Elsewhere': other};
+
+  testWidgets(
+      'default follows renames and updates, clearing and deleting restore All devices',
+      (t) async {
+    final store = _Store()..raw = encodeViews(presets, defaultName: 'Servers');
+    await _boot(t, store);
+    expect(find.text('Servers'), findsOneWidget);
+    expect(find.text('Lab 1'), findsOneWidget);
+    await menu(t, 'Rename view…');
+    await submit(t, 'Rack');
+    expect(decodeViews(store.raw).defaultName, 'Rack');
+    await t.enterText(find.byType(TextField), 'Other');
+    await t.pumpAndSettle();
+    await menu(t, 'Update view…');
+    await tap(t, find.text('Save'));
+    await _boot(t, store);
+    expect(find.text('Rack'), findsOneWidget);
+    expect(find.byType(DeviceCard), findsOneWidget);
+    expect(
+        t.widget<TextField>(find.byType(TextField)).controller!.text, 'Other');
+    await menu(t, 'Elsewhere');
+    await menu(t, 'Make default');
+    expect(decodeViews(store.raw).defaultName, 'Elsewhere');
+    await _boot(t, store);
+    expect(find.text('Elsewhere'), findsOneWidget);
+    await menu(t, 'Clear default');
+    expect(find.text('Elsewhere'), findsOneWidget);
+    expect(decodeViews(store.raw).defaultName, isNull);
+    await _boot(t, store);
+    expect(find.text('Saved views'), findsOneWidget);
+    await menu(t, 'Rack');
+    await menu(t, 'Make default');
+    await menu(t, 'Delete view…');
+    await tap(t, find.text('Delete'));
+    expect(decodeViews(store.raw).defaultName, isNull);
+    await _boot(t, store);
+    expect(find.text('Saved views'), findsOneWidget);
+    expect(find.text('Lab 1'), findsOneWidget);
+    await menu(t, 'Elsewhere');
+    expect(find.byType(DeviceCard), findsOneWidget);
+  });
+
+  testWidgets('failed writes and unsaved edits keep the saved launch view',
+      (t) async {
+    final store = _Store()..raw = encodeViews(presets, defaultName: 'Servers');
+    await _boot(t, store);
+    await menu(t, 'Elsewhere');
+    store.fail = true;
+    await menu(t, 'Make default');
+    expect(find.textContaining('Could not save views'), findsOneWidget);
+    expect(decodeViews(store.raw).defaultName, 'Servers');
+    await _boot(t, store);
+    await t.enterText(find.byType(TextField), 'missing');
+    await t.pumpAndSettle();
+    expect(find.text('No matching devices'), findsOneWidget);
+    await _boot(t, store);
+    expect(find.text('Lab 1'), findsOneWidget);
+    expect(find.text('Servers'), findsOneWidget);
+  });
+
+  testWidgets('late launch preferences do not replace a search already started',
+      (t) async {
+    final read = Completer<String?>();
+    final store = _Store()..delayed = read;
+    await _boot(t, store);
+    await t.enterText(find.byType(TextField), 'Other');
+    await t.pumpAndSettle();
+    read.complete(encodeViews(presets, defaultName: 'Servers'));
+    await t.pumpAndSettle();
+    expect(find.text('Saved views'), findsOneWidget);
+    expect(
+        t.widget<TextField>(find.byType(TextField)).controller!.text, 'Other');
+    expect(find.text('Lab 1'), findsNothing);
+    await menu(t, 'Servers');
+    expect(find.text('Lab 1'), findsOneWidget);
+  });
+
+  testWidgets('demo previews a launch without persisting a preference',
+      (t) async {
+    await t.pumpWidget(const OfflineDemo());
+    await t.pumpAndSettle();
+    await tap(t, find.text('Manual  2'));
+    await tap(t, find.text('Save view'));
+    await submit(t, 'Manual hosts');
+    await menu(t, 'Make default');
+    await menu(t, 'All devices');
+    expect(find.text('Atlas'), findsOneWidget);
+    await menu(t, 'Preview launch');
+    expect(find.text('Manual hosts'), findsOneWidget);
+    expect(find.text('Nightingale'), findsOneWidget);
+    expect(find.text('Atlas'), findsNothing);
+    await t.pumpWidget(const SizedBox());
+    await t.pumpWidget(const OfflineDemo());
+    await t.pumpAndSettle();
+    expect(find.text('Save view'), findsOneWidget);
   });
 
   testWidgets(
@@ -203,6 +319,6 @@ void main() {
     expect(find.textContaining('private data'), findsNothing);
     expect(find.text('Saved'), findsOneWidget);
     expect(find.text('Other'), findsWidgets);
-    expect(decodeViews(store.raw), {'Saved': filters});
+    expect(decodeViews(store.raw).views, {'Saved': filters});
   });
 }

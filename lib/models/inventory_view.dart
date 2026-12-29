@@ -51,14 +51,23 @@ extension InventoryView on InventoryFilters {
 
 typedef SavedViews = Map<String, InventoryFilters>;
 
-String encodeViews(SavedViews views) =>
-    jsonEncode(views.map((name, filters) => MapEntry(name, filters.toJson())));
+// Store the launch preference with its view in the same SQLite write.
+// Older records have no marker and still open on All devices.
+String encodeViews(SavedViews views, {String? defaultName}) =>
+    jsonEncode(views.map((name, filters) => MapEntry(name, {
+          ...filters.toJson(),
+          if (name == defaultName) 'default': true,
+        })));
 
-SavedViews decodeViews(String? raw) {
-  if (raw == null) return {};
+({SavedViews views, String? defaultName}) decodeViews(String? raw) {
+  if (raw == null) {
+    return (views: <String, InventoryFilters>{}, defaultName: null);
+  }
   final data = jsonDecode(raw) as Map<String, dynamic>;
-  return data.map((name, value) {
+  String? defaultName;
+  final views = data.map((name, value) {
     final fields = value as Map<String, dynamic>;
+    if (fields['default'] == true) defaultName ??= name;
     return MapEntry(name, (
       scope: DeviceScope.values.byName(fields['scope'] as String),
       query: fields['query'] as String,
@@ -70,4 +79,5 @@ SavedViews decodeViews(String? raw) {
           : Availability.values.byName(fields['kvm'] as String),
     ));
   });
+  return (views: views, defaultName: defaultName);
 }

@@ -24,37 +24,58 @@ class SavedViewsButton extends ConsumerStatefulWidget {
 class _SavedViewsButtonState extends ConsumerState<SavedViewsButton> {
   static const _key = 'inventory_views_v1';
   SavedViews _views = {};
+  String? _defaultName;
   bool _failed = false;
   bool _busy = false;
 
   @override
   void initState() {
     super.initState();
-    if (!ref.read(demoModeProvider)) _load();
+    if (!ref.read(demoModeProvider)) _load(atLaunch: true);
   }
 
-  Future<void> _load() async {
+  void _openDefault() {
+    final name = _defaultName;
+    widget.onApply(name, _views[name] ?? allDevices);
+  }
+
+  Future<void> _load({bool atLaunch = false}) async {
     setState(() => _busy = true);
     try {
       final raw = await ref.read(storageProvider).getConfig(_key);
-      _views = decodeViews(raw);
+      if (!mounted) return;
+      final saved = decodeViews(raw);
+      _views = saved.views;
+      _defaultName = saved.defaultName;
       _failed = false;
     } catch (_) {
       // Don't overwrite stored views if we couldn't read them.
       _failed = true;
+      return;
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+    // A retry or a slow read must not replace filters the user just set.
+    if (atLaunch &&
+        _defaultName != null &&
+        widget.filters == allDevices &&
+        ref.read(searchQueryProvider).isEmpty) {
+      _openDefault();
+    }
   }
 
-  Future<void> _commit(SavedViews next, String? selected) async {
+  Future<void> _commit(SavedViews next, String? selected,
+      {required String? defaultName}) async {
     setState(() => _busy = true);
     try {
       if (!ref.read(demoModeProvider)) {
-        await ref.read(storageProvider).setConfig(_key, encodeViews(next));
+        await ref
+            .read(storageProvider)
+            .setConfig(_key, encodeViews(next, defaultName: defaultName));
       }
       if (!mounted) return;
       _views = next;
+      _defaultName = defaultName;
       // Saving, renaming and deleting never change the live filters.
       widget.onApply(selected, widget.filters);
     } catch (_) {
@@ -85,7 +106,9 @@ class _SavedViewsButtonState extends ConsumerState<SavedViewsButton> {
       for (final entry in _views.entries)
         if (entry.key == original) name: filters else entry.key: entry.value,
       if (original == null) name: filters,
-    }, name);
+    }, name,
+        defaultName:
+            original != null && original == _defaultName ? name : _defaultName);
   }
 
   Future<void> _delete(String name) async {
@@ -94,8 +117,9 @@ class _SavedViewsButtonState extends ConsumerState<SavedViewsButton> {
       builder: (ctx) => AlertDialog(
         scrollable: true,
         title: const Text('Delete saved view?'),
-        content: Text(
-            '“$name” will be removed. Your devices and current filters will stay as they are.'),
+        content: Text(name == _defaultName
+            ? '“$name” will be removed. The launch view will return to All devices. Your current filters will stay as they are.'
+            : '“$name” will be removed. Your devices and current filters will stay as they are.'),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
@@ -106,13 +130,16 @@ class _SavedViewsButtonState extends ConsumerState<SavedViewsButton> {
       ),
     );
     if (!mounted || confirmed != true) return;
-    await _commit({..._views}..remove(name), null);
+    await _commit({..._views}..remove(name), null,
+        defaultName: name == _defaultName ? null : _defaultName);
   }
 
   @override
   Widget build(BuildContext context) {
     final selected = widget.selected;
     final hasViews = _views.isNotEmpty;
+    final isDefault = selected != null && selected == _defaultName;
+    final demo = ref.watch(demoModeProvider);
     final modified = selected != null && _views[selected] != widget.filters;
     if (_failed) {
       return TextButton.icon(
@@ -137,6 +164,12 @@ class _SavedViewsButtonState extends ConsumerState<SavedViewsButton> {
                     ? Icons.check_rounded
                     : Icons.bookmark_border_rounded,
                 size: 18),
+            trailingIcon: entry.key == _defaultName
+                ? Icon(Icons.home_rounded,
+                    size: 18,
+                    color: Theme.of(context).colorScheme.primary,
+                    semanticLabel: 'Launch default')
+                : null,
             onPressed: () => widget.onApply(entry.key, entry.value),
             child: Semantics(
               selected: selected == entry.key && !modified,
@@ -149,7 +182,22 @@ class _SavedViewsButtonState extends ConsumerState<SavedViewsButton> {
           leadingIcon: const Icon(Icons.add_rounded, size: 18),
           child: const Text('Save as new view…'),
         ),
+        if (demo && _defaultName != null)
+          MenuItemButton(
+            onPressed: _openDefault,
+            leadingIcon: const Icon(Icons.play_arrow_rounded, size: 18),
+            child: const Text('Preview launch'),
+          ),
         if (selected != null) ...[
+          if (!modified || isDefault)
+            MenuItemButton(
+              onPressed: () => _commit(_views, selected,
+                  defaultName: isDefault ? null : selected),
+              leadingIcon: Icon(
+                  isDefault ? Icons.home_rounded : Icons.home_outlined,
+                  size: 18),
+              child: Text(isDefault ? 'Clear default' : 'Make default'),
+            ),
           MenuItemButton(
             onPressed: () => _edit(selected),
             leadingIcon: const Icon(Icons.edit_outlined, size: 18),
@@ -181,7 +229,9 @@ class _SavedViewsButtonState extends ConsumerState<SavedViewsButton> {
                   ? Icons.bookmark_add_outlined
                   : selected == null
                       ? Icons.bookmarks_outlined
-                      : Icons.bookmark_rounded,
+                      : isDefault
+                          ? Icons.home_rounded
+                          : Icons.bookmark_rounded,
               size: 18),
           label: Row(mainAxisSize: MainAxisSize.min, children: [
             Flexible(
