@@ -1,5 +1,7 @@
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -58,6 +60,14 @@ void main() {
       expect(ManualDeviceService.validateHost('1.2.3.256'), isNotNull);
     });
 
+    test('rejects leading-zero octal-ambiguous IPv4 octets', () {
+      expect(ManualDeviceService.validateHost('192.168.01.100'), isNotNull);
+      expect(ManualDeviceService.validateHost('192.168.00.1'), isNotNull);
+      expect(ManualDeviceService.validateHost('010.0.0.1'), isNotNull);
+      expect(ManualDeviceService.validateHost('10.0.0.001'), isNotNull);
+      expect(ManualDeviceService.validateHost('0.0.0.0'), isNull);
+    });
+
     test('accepts hostnames', () {
       expect(ManualDeviceService.validateHost('my-host.local'), isNull);
     });
@@ -82,6 +92,17 @@ void main() {
       expect(id, hasLength(20)); // 'amt-' + 16 hex chars
       expect(id, ManualDeviceService.stableDeviceId('192.168.1.100'));
       expect(id, isNot(ManualDeviceService.stableDeviceId('192.168.1.101')));
+    });
+
+    test('normalizes whitespace, case, and trailing dots and uses UTF-8', () {
+      expect(
+        ManualDeviceService.stableDeviceId('  NUC01.LOCAL.. '),
+        ManualDeviceService.stableDeviceId('nuc01.local'),
+      );
+      const nonAscii = 'büro.local';
+      final expected =
+          'amt-${sha256.convert(utf8.encode(nonAscii)).toString().substring(0, 16)}';
+      expect(ManualDeviceService.stableDeviceId('  BÜRO.LOCAL. '), expected);
     });
   });
 
@@ -177,6 +198,18 @@ void main() {
       final loaded = await service.loadDevices();
       expect(loaded.where((d) => d.ipAddress == '10.0.0.8'), hasLength(1));
       expect(loaded.single.name, 'New Name');
+    });
+
+    test('addDevice normalizes host casing and trailing dots', () async {
+      final first = await service.addDevice(host: '  NUC01.LOCAL.. ');
+      expect(first.ipAddress, 'nuc01.local');
+      expect(first.name, 'nuc01.local');
+      final second =
+          await service.addDevice(host: 'nuc01.local', name: 'Lab NUC');
+      expect(second.id, first.id);
+      final loaded = await service.loadDevices();
+      expect(loaded.where((d) => d.id == first.id), hasLength(1));
+      expect(loaded.single.name, 'Lab NUC');
     });
   });
 

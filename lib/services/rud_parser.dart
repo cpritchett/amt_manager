@@ -35,7 +35,16 @@ class RudParser {
   /// Sanity cap so a corrupted length field cannot allocate huge buffers.
   static const int maxFrameSize = 4 * 1024 * 1024;
 
-  final BytesBuilder _buffer = BytesBuilder(copy: false);
+  /// Hard cap on pending buffered bytes to prevent unbounded memory growth.
+  static const int maxBufferSize = 2 * maxFrameSize;
+
+  static const int _compactThreshold = 64 * 1024;
+
+  Uint8List _buffer = Uint8List(0);
+  int _readOffset = 0;
+  int _writeOffset = 0;
+
+  int get _pendingLength => _writeOffset - _readOffset;
 
   int _totalFrames = 0;
   int _keyframes = 0;
@@ -52,32 +61,40 @@ class RudParser {
 
   /// Feed a chunk of the byte stream; returns any frames completed by it.
   List<RudFrame> feed(List<int> chunk) {
-    _buffer.add(chunk);
-    final data = _buffer.toBytes();
-    final frames = <RudFrame>[];
-    var offset = 0;
+    if (chunk.isEmpty) return const [];
+    if (chunk.length > maxBufferSize ||
+        _pendingLength + chunk.length > maxBufferSize) {
+      // Drop oversized input cleanly instead of growing memory unboundedly.
+      _readOffset = 0;
+      _writeOffset = 0;
+      _resyncs += 1;
+      return const [];
+    }
 
-    while (data.length - offset >= headerSize) {
-      final headerByte = data[offset];
-      final length =
-          (data[offset + 1] << 16) | (data[offset + 2] << 8) | data[offset + 3];
+    _append(chunk);
+    final frames = <RudFrame>[];
+
+    while (_pendingLength >= headerSize) {
+      final headerByte = _buffer[_readOffset];
+      final length = (_buffer[_readOffset + 1] << 16) |
+          (_buffer[_readOffset + 2] << 8) |
+          _buffer[_readOffset + 3];
 
       if (length == 0 || length > maxFrameSize) {
         // Implausible length: drop one byte and try to resync.
-        offset += 1;
+        _readOffset += 1;
         _resyncs += 1;
         continue;
       }
 
-      if (data.length - offset - headerSize < length) {
+      if (_pendingLength - headerSize < length) {
         break; // Incomplete frame; wait for more data.
       }
 
-      final payload = Uint8List.sublistView(
-        data,
-        offset + headerSize,
-        offset + headerSize + length,
-      );
+      // Copy out of the reusable ring/cursor buffer so future compaction
+      // cannot overwrite emitted payloads.
+      final payloadStart = _readOffset + headerSize;
+      final payload = _buffer.sublist(payloadStart, payloadStart + length);
       final isKeyframe = (headerByte & 0x80) != 0;
       frames.add(RudFrame(
         headerByte: headerByte,
@@ -86,18 +103,56 @@ class RudParser {
       ));
       _totalFrames += 1;
       if (isKeyframe) _keyframes += 1;
-      offset += headerSize + length;
+      _readOffset = payloadStart + length;
     }
 
-    // Keep any trailing partial frame for the next feed().
-    _buffer.clear();
-    _buffer.add(data.sublist(offset));
+    if (_readOffset == _writeOffset) {
+      _readOffset = 0;
+      _writeOffset = 0;
+    } else if (_readOffset >= _compactThreshold &&
+        _readOffset >= _pendingLength) {
+      _compact();
+    }
     return frames;
+  }
+
+  void _append(List<int> chunk) {
+    final pending = _pendingLength;
+    final needed = pending + chunk.length;
+    if (_buffer.length - _writeOffset < chunk.length) {
+      if (needed <= _buffer.length) {
+        _compact();
+      } else {
+        var newCapacity = _buffer.isEmpty ? 1024 : _buffer.length * 2;
+        if (newCapacity < needed) newCapacity = needed;
+        if (newCapacity > maxBufferSize) newCapacity = maxBufferSize;
+        final next = Uint8List(newCapacity);
+        if (pending > 0) {
+          next.setRange(0, pending, _buffer, _readOffset);
+        }
+        _buffer = next;
+        _readOffset = 0;
+        _writeOffset = pending;
+      }
+    }
+    _buffer.setRange(_writeOffset, _writeOffset + chunk.length, chunk);
+    _writeOffset += chunk.length;
+  }
+
+  void _compact() {
+    final pending = _pendingLength;
+    if (pending > 0 && _readOffset > 0) {
+      _buffer.setRange(0, pending, _buffer, _readOffset);
+    }
+    _readOffset = 0;
+    _writeOffset = pending;
   }
 
   /// Clear buffered data and statistics (e.g. when a session restarts).
   void reset() {
-    _buffer.clear();
+    _buffer = Uint8List(0);
+    _readOffset = 0;
+    _writeOffset = 0;
     _totalFrames = 0;
     _keyframes = 0;
     _resyncs = 0;

@@ -28,6 +28,7 @@ class _Storage extends Fake implements StorageService {
 
 class _Sink extends Fake implements WebSocketSink {
   bool closed = false;
+  int closeCalls = 0;
   final packets = <dynamic>[];
 
   @override
@@ -35,18 +36,27 @@ class _Sink extends Fake implements WebSocketSink {
 
   @override
   Future<void> close([int? closeCode, String? closeReason]) async {
+    closeCalls++;
     closed = true;
   }
 }
 
 class _Channel extends Fake implements WebSocketChannel {
+  _Channel({Future<void>? readyFuture, this.throwOnCancel = false})
+      : _readyFuture = readyFuture ?? Future.value();
+
   final incoming = StreamController<dynamic>();
+  final Future<void> _readyFuture;
+  final bool throwOnCancel;
+  void Function(dynamic event)? lastOnData;
   @override
   final _Sink sink = _Sink();
   @override
-  Stream<dynamic> get stream => incoming.stream;
+  Stream<dynamic> get stream => throwOnCancel
+      ? _ThrowingCancelStream(onListen: (cb) => lastOnData = cb)
+      : incoming.stream;
   @override
-  Future<void> get ready => Future.value();
+  Future<void> get ready => _readyFuture;
 }
 
 class _Relay extends Fake implements RelayTrust {
@@ -55,14 +65,24 @@ class _Relay extends Fake implements RelayTrust {
   final String protocol;
   var socket = _Channel();
   bool failUpgrade = false;
+  bool hangStart = false;
+  bool recordOnly = false;
+  Uri? lastWsUri;
 
   @override
   Future<http.Client> clientFor(String relayUrl) async =>
       MockClient((request) async {
-        expect(request.headers['X-Relay-Token'], 'test');
+        if (!recordOnly) {
+          expect(request.headers['X-Relay-Token'], 'test');
+        }
         requests.add(request.url.path);
         if (request.url.path == '/api/$protocol/start') {
-          expect(jsonDecode(request.body), {'deviceId': 'd1'});
+          if (hangStart) {
+            await Completer<void>().future;
+          }
+          if (!recordOnly) {
+            expect(jsonDecode(request.body), {'deviceId': 'd1'});
+          }
           return http.Response(
               jsonEncode({
                 'sessionId': 's1',
@@ -70,17 +90,44 @@ class _Relay extends Fake implements RelayTrust {
               }),
               200);
         }
-        expect(jsonDecode(request.body), {'sessionId': 's1'});
+        if (!recordOnly) {
+          expect(jsonDecode(request.body), {'sessionId': 's1'});
+        }
         return http.Response('{}', 200);
       });
 
   @override
   Future<WebSocketChannel> connectWebSocket(Uri wsUri) async {
-    expect(wsUri.toString(),
-        'wss://relay.example/ws/$protocol?session=s1&ticket=once');
+    lastWsUri = wsUri;
+    if (!recordOnly) {
+      expect(wsUri.toString(),
+          'wss://relay.example/ws/$protocol?session=s1&ticket=once');
+    }
     if (failUpgrade) throw StateError('upgrade failed');
     return socket;
   }
+}
+
+class _ThrowingCancelStream extends Stream<dynamic> {
+  _ThrowingCancelStream({this.onListen});
+  final void Function(void Function(dynamic event)? onData)? onListen;
+
+  @override
+  StreamSubscription<dynamic> listen(
+    void Function(dynamic event)? onData, {
+    Function? onError,
+    void Function()? onDone,
+    bool? cancelOnError,
+  }) {
+    onListen?.call(onData);
+    return _ThrowingCancelSubscription();
+  }
+}
+
+class _ThrowingCancelSubscription extends Fake
+    implements StreamSubscription<dynamic> {
+  @override
+  Future<void> cancel() async => throw StateError('cancel failed');
 }
 
 void main() {
@@ -146,6 +193,92 @@ void main() {
     await expectLater(
         service.startSession('d1', 'https://relay.example'), throwsStateError);
     await service.stopSession();
+    expect(relay.requests, ['/api/kvm/start', '/api/kvm/stop']);
+  });
+
+  test('normalizes uppercase HTTPS scheme to wss', () async {
+    final relay = _Relay();
+    final service = KvmService(relay: relay, storage: _Storage());
+    await service.startSession('d1', 'HTTPS://relay.example');
+    expect(relay.lastWsUri?.scheme, 'wss');
+    await service.stopSession();
+  });
+
+  test('stopSession is idempotent and safe before startSession', () async {
+    final fresh = KvmService(relay: _Relay(), storage: _Storage());
+    await fresh.stopSession();
+    await fresh.stopSession();
+
+    final relay = _Relay();
+    final service = KvmService(relay: relay, storage: _Storage());
+    await service.startSession('d1', 'https://relay.example');
+    await service.stopSession();
+    await service.stopSession();
+    expect(relay.socket.sink.closeCalls, 1);
+    expect(relay.requests, ['/api/kvm/start', '/api/kvm/stop']);
+  });
+
+  test('stopSession closes WebSocket sink and stops relay when cancel throws',
+      () async {
+    final relay = _Relay();
+    final throwingChannel = _Channel(throwOnCancel: true);
+    relay.socket = throwingChannel;
+    final service = KvmService(relay: relay, storage: _Storage());
+    await service.startSession('d1', 'https://relay.example');
+    await expectLater(service.stopSession(), throwsStateError);
+    expect(throwingChannel.sink.closed, isTrue);
+    expect(relay.requests, ['/api/kvm/start', '/api/kvm/stop']);
+    // Late RUD frame after _frameController is closed must not throw.
+    throwingChannel.lastOnData?.call([0x80, 0x00, 0x00, 0x01, 0x42]);
+  });
+
+  testWidgets('startSession times out hanging start POST after 20s',
+      (tester) async {
+    final relay = _Relay()
+      ..hangStart = true
+      ..recordOnly = true;
+    final service = KvmService(relay: relay, storage: _Storage());
+    Object? caught;
+    var done = false;
+    final future = service.startSession('d1', 'https://relay.example').then<void>(
+      (_) => done = true,
+      onError: (Object e) {
+        caught = e;
+        done = true;
+      },
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 21));
+    await tester.pump();
+    expect(done, isTrue);
+    await future;
+    expect(caught, isA<TimeoutException>());
+    await service.stopSession();
+  });
+
+  testWidgets('startSession times out hanging WebSocket ready after 15s',
+      (tester) async {
+    final relay = _Relay()..recordOnly = true;
+    relay.socket = _Channel(readyFuture: Completer<void>().future);
+    final service = KvmService(relay: relay, storage: _Storage());
+    Object? caught;
+    var done = false;
+    final future =
+        service.startSession('d1', 'https://relay.example').then<void>(
+      (_) => done = true,
+      onError: (Object e) {
+        caught = e;
+        done = true;
+      },
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 16));
+    await tester.pump();
+    expect(done, isTrue);
+    await future;
+    expect(caught, isA<TimeoutException>());
+    await tester.runAsync(() => service.stopSession());
+    expect(relay.socket.sink.closed, isTrue);
     expect(relay.requests, ['/api/kvm/start', '/api/kvm/stop']);
   });
 }
