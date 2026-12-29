@@ -9,7 +9,9 @@ from apple_builds import BOTH, plan, select
 class SchedulingTests(unittest.TestCase):
     def test_unrelated_changes(self):
         for pr in (True, False):
-            for path in ("docs/console.md", "README.md", ".github/workflows/handbook.yml",
+            for path in ("tool/visual/goldens/console-phone.png", ".github/workflows/quality.yml",
+                         ".github/workflows/scorecard.yml", ".github/ISSUE_TEMPLATE/bug.yml",
+                         "docs/console.md", "README.md", ".github/workflows/handbook.yml",
                          "relay-server/src/main.rs", "test/widget_test.dart", "android/app/a",
                          "linux/CMakeLists.txt", "windows/runner/main.cpp", "web/index.html"):
                 with self.subTest(pr=pr, path=path):
@@ -38,7 +40,7 @@ class SchedulingTests(unittest.TestCase):
     @patch("apple_builds.subprocess.check_output")
     def test_release_manual_and_forced_runs(self, diff):
         for event, ref in (("workflow_dispatch", "refs/heads/main"), ("push", "refs/tags/v1"),
-                           ("merge_group", "refs/heads/main")):
+                           ("schedule", "refs/heads/main"), ("merge_group", "refs/heads/main")):
             self.assertEqual(plan(event, ref, "a" * 40), BOTH)
         self.assertEqual(plan("pull_request", "refs/pull/1/merge", "a" * 40, True), BOTH)
         diff.assert_not_called()

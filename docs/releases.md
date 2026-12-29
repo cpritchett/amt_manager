@@ -25,9 +25,9 @@ These are the workflow's expected paths. A green compile step alone does not ver
 | Dart files under `screens`, `widgets`, `models`, `providers`, `services` or `utils` inside `lib/` | Neither | Both |
 | Shared Rust sources, bridge, app entry point, dependencies, assets, platform workflow or unknown files | Both | Both |
 
-Mixed changes run the union of the affected jobs. Missing history requests both builds. Linux, Windows, Android and relay jobs still run. The Linux job also runs Flutter tests on PRs. Run `python3 -B scripts/test-apple-builds.py` locally to check the rules.
+Mixed changes run the union of the affected jobs. Missing history requests both builds. Linux, Windows, Android and relay jobs still run. Flutter tests run on Linux via the dedicated quality workflow, or in the desktop build if that workflow is absent. Run `python3 -B scripts/test-apple-builds.py` locally to check the rules.
 
-To require both Apple jobs on a PR, have a maintainer apply the `ci:apple` label **before the next push**. Adding a label alone does not start a run. For a full rehearsal, open **Actions → Build All Platforms → Run workflow** and select a branch in that repository. Manual runs and version tags always request all platforms.
+To require both Apple jobs on a PR, have a maintainer apply the `ci:apple` label **before the next push**. Adding a label alone does not start a run. For a full rehearsal, open **Actions → Build All Platforms → Run workflow** and select a branch in that repository. Manual runs, version tags and the monthly run (04:43 UTC on the first day of each month) always request all platforms. Scheduled builds exercise the default branch and do not publish releases.
 
 A skipped Apple job produces no artifact. If a current job fails to acquire a hosted runner, check the annotations for a capacity message. Once capacity returns, a maintainer can choose **Re-run failed jobs** on that revision. Ignore superseded runs. Verify a complete candidate from one commit before tagging and never combine artifacts from different revisions.
 

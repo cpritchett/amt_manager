@@ -12,6 +12,9 @@ on:
     tags: ['v*']
   pull_request:
     branches: [main]
+  # Run the complete matrix monthly, including Apple jobs. No tag, no release.
+  schedule:
+    - cron: '43 4 1 * *'
   workflow_dispatch:
 
 env:
@@ -112,8 +115,8 @@ jobs:
           flutter pub get
           flutter build linux --release
       
-      - name: Test Flutter on pull requests
-        if: github.event_name == 'pull_request'
+      - name: Test Flutter on pull requests without the dedicated quality workflow
+        if: github.event_name == 'pull_request' && hashFiles('.github/workflows/quality.yml') == ''
         run: flutter test --no-pub
 
       - name: Verify and archive Linux bundle

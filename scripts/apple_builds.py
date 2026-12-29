@@ -8,11 +8,14 @@ BOTH = frozenset({"macos", "ios"})
 # These paths cannot change an Apple application bundle. Keep this list narrow.
 NON_APPLE = (
     "android/", "linux/", "windows/", "web/", "relay-server/", "test/",
-    "docs/", "theme/", "rust-core/tests/",
+    "docs/", "theme/", "rust-core/tests/", "tool/visual/", ".github/ISSUE_TEMPLATE/",
 )
 SUPPORT_FILES = {
     ".gitignore", ".github/pull_request_template.md", ".github/workflows/README.md",
     ".github/workflows/handbook.yml", "book.toml", "scripts/check-handbook.py",
+    ".github/workflows/quality.yml", ".github/workflows/labeler.yml",
+    ".github/workflows/scorecard.yml", ".github/labeler.yml", ".github/release.yml",
+    "scripts/check-loopback.sh", "scripts/flutter_coverage.py", "scripts/test-flutter-coverage.py",
     "scripts/build-android-rust.sh", "analysis_options.yaml", "LICENSE",
     "README.md", "ROADMAP.md", "CONTRIBUTING.md", "SECURITY.md", "scripts/README.md",
 }
