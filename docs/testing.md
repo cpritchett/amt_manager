@@ -14,7 +14,24 @@ cargo clippy --locked --manifest-path relay-server/Cargo.toml --all-targets -- -
 
 ## Pull request checks
 
-The [quality workflow](https://github.com/nlistgarten/amt_manager/blob/main/.github/workflows/quality.yml) runs on Ubuntu for PRs to `main`, pushes to `main` and manual runs. It checks workflow syntax, runs Flutter analysis, checks both Rust crates with Clippy, and runs the Rust core suite. It also runs the three tests that need a simulator or a live relay. The platform workflow runs the relay suite.
+The [quality workflow](https://github.com/nlistgarten/amt_manager/blob/main/.github/workflows/quality.yml) runs on Ubuntu for PRs to `main`, pushes to `main`, manual runs and Tuesdays at 05:17 UTC. It checks workflow syntax, runs Flutter analysis, checks both Rust crates with Clippy, and runs the Rust core suite. It also runs the three tests that need a simulator or a live relay. The platform workflow runs the relay suite.
+
+### Review screenshots and coverage
+
+The Linux job opens the offline Atlas console at 1280 × 800 and 390 × 844. The reference images live in `tool/visual/goldens/`. When a screenshot fails, download **flutter-evidence** from the workflow run. Compare the actual and expected PNGs and inspect the differences before accepting any change. The artifact also includes the Flutter LCOV report and expires after 14 days.
+
+Reproduce on Ubuntu 24.04 x64 with Flutter 3.50.4. Use the SDK fonts and the committed lockfile. Rendering can differ on other hosts. For an intentional change only, run the comparison with `--update-goldens`, inspect both images, then rerun without that flag. Commit only the approved PNGs with the UI change.
+
+```sh
+flutter pub get --enforce-lockfile
+flutter test --no-pub tool/visual/console_test.dart
+flutter test --no-pub --coverage
+python3 scripts/flutter_coverage.py
+```
+
+The summary compares measured Dart lines in `lib/` against the Linux reference at `2fb9736` (2,872 of 4,063 lines, 70.69%). It excludes generated bridge files and counts each line once. Files missing from LCOV are outside the denominator. A drop greater than one percentage point is a warning. Inspect uncovered lines before updating the reference with a reviewed test run. Empty coverage fails the job.
+
+Only successful quality runs on `main` after pushes or on the weekly schedule save public Pub packages and Cargo archives under a key derived from all three lockfiles. PRs only restore. Keep credentials, binaries, build outputs and signing material out of the cache. Bump the key prefix in `quality.yml` to discard a bad cache. Release packaging never consumes this cache.
 
 ### Activate dependency review
 
