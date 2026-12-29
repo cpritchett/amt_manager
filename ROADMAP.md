@@ -111,16 +111,6 @@ stable, feature-complete cross-platform AMT manager.
 
 ## P2 - MeshCommander feature parity
 
-### KVM session controls
-
-Track direct and relay hardware qualification in
-[upstream issue #9](https://github.com/nlistgarten/amt_manager/issues/9).
-The [offline preview](README.md#using-kvm) covers local interaction only.
-
-- [ ] **Screen sharing** — Define invitation, read-only access and revocation.
-- [ ] **File transfer** — Clarify whether operators need virtual media via
-  IDER or a separate transport for copying files into a running guest.
-
 ### Scripting
 
 - [ ] Inventory the MeshCommander script model and supported commands.
