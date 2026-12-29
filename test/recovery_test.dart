@@ -1,0 +1,278 @@
+import 'dart:async';
+import 'dart:io';
+import 'package:amt_manager/main.dart';
+import 'package:amt_manager/models/device.dart';
+import 'package:amt_manager/providers/device_provider.dart';
+import 'package:amt_manager/screens/device_detail_screen.dart';
+import 'package:amt_manager/screens/kvm_screen.dart';
+import 'package:amt_manager/services/recovery.dart';
+import 'package:amt_manager/widgets/credential_dialog.dart';
+import 'package:amt_manager/widgets/device_card.dart';
+import 'package:amt_manager/widgets/power_dialog.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+class _Inventory extends DevicesNotifier {
+  _Inventory(this.initial);
+  final DevicesState initial;
+  String? retry;
+  @override
+  DevicesState build() => initial;
+  void replace(List<AmtDevice> devices) =>
+      state = DevicesState(devices: devices);
+  @override
+  Future<void> refresh({String? range}) async {
+    retry = range;
+    replace(initial.devices);
+  }
+}
+
+AmtDevice host(int i) => AmtDevice(
+    id: 'device-$i',
+    name: 'Node $i',
+    ipAddress: '10.0.${i ~/ 256}.${i % 256}',
+    isOnline: i.isEven,
+    isManual: i.isOdd,
+    amtVersion: '16.1',
+    lastSeen: DateTime(2026));
+
+Future<void> _inventory(WidgetTester t, _Inventory seed) async {
+  await t.pumpWidget(const SizedBox());
+  await t.pumpWidget(ProviderScope(
+      overrides: [devicesProvider.overrideWith(() => seed)],
+      child: const AmtManagerApp()));
+  await t.pumpAndSettle();
+}
+
+Future<void> press(WidgetTester t, LogicalKeyboardKey key) async {
+  await t.sendKeyEvent(key);
+  await t.pumpAndSettle();
+}
+
+Future<void> tabTo(WidgetTester t, Finder finder) async {
+  for (var i = 0; i < 28; i++) {
+    final node = FocusManager.instance.primaryFocus;
+    final focus = node?.context;
+    if (node is! FocusScopeNode &&
+        focus != null &&
+        finder.evaluate().any(
+            (e) => e == focus || _contains(e, focus) || _contains(focus, e))) {
+      return;
+    }
+    await press(t, LogicalKeyboardKey.tab);
+  }
+  fail('Could not focus $finder');
+}
+
+bool _contains(BuildContext ancestor, BuildContext child) {
+  var found = false;
+  child.visitAncestorElements((e) {
+    if (e == ancestor) found = true;
+    return !found;
+  });
+  return found;
+}
+
+void main() {
+  test('network errors are actionable without reproducing secret responses',
+      () {
+    expect(Failure.from(const SocketException('password')), Failure.offline);
+    expect(Failure.from(TimeoutException('ticket')), Failure.timeout);
+    expect(Failure.from(StateError('No relay configured')), Failure.relay);
+    expect(Failure.from(StateError('cancelled')), Failure.cancelled);
+    expect(Failure.from(StateError('certificate changed')), Failure.trust);
+    for (final code in [401, 403]) {
+      expect(() => Failure.checkRelay(code), throwsA(Failure.denied));
+    }
+    expect(() => Failure.checkRelay(503), throwsA(Failure.relay));
+  });
+
+  testWidgets(
+      'search and select among 5000 nodes, refresh, then clear both filters',
+      (t) async {
+    final devices = List.generate(5000, host);
+    final seed = _Inventory(DevicesState(devices: devices));
+    await _inventory(t, seed);
+    expect(find.byType(DeviceCard).evaluate().length, lessThan(50));
+    await t.enterText(find.byType(TextField), 'NODE 4998');
+    await t.pumpAndSettle();
+    await t.tap(find.text('Online  2500'));
+    await t.pumpAndSettle();
+    expect(find.byType(DeviceCard), findsOneWidget);
+    await t.tap(find.text('Node 4998'));
+    await t.pumpAndSettle();
+    seed.replace(devices.reversed.toList());
+    await t.pumpAndSettle();
+    expect(
+        t.widget<DeviceDetailScreen>(find.byType(DeviceDetailScreen)).device.id,
+        'device-4998');
+    await t.pageBack();
+    await t.pumpAndSettle();
+    await t.tap(find.text('Manual  2500'));
+    await t.pumpAndSettle();
+    expect(find.text('No matching devices'), findsOneWidget);
+    await t.ensureVisible(find.text('Clear filters'));
+    await t.tap(find.text('Clear filters'));
+    await t.pumpAndSettle();
+    expect(find.text('Node 4999'), findsOneWidget);
+    expect(
+        t.widget<TextField>(find.byType(TextField)).controller!.text, isEmpty);
+  });
+
+  testWidgets('safe retry keeps the failed scan scope and previous inventory',
+      (t) async {
+    final seed = _Inventory(DevicesState(
+        devices: [host(2)],
+        error: Failure.denied.message,
+        failedScan: '192.0.2.0/24'));
+    await _inventory(t, seed);
+    expect(find.textContaining('192.0.2.0/24'), findsOneWidget);
+    expect(find.text('Node 2'), findsOneWidget);
+    await t.tap(find.text('Retry scan'));
+    await t.pumpAndSettle();
+    expect(seed.retry, '192.0.2.0/24');
+    expect(find.text('Retry scan'), findsNothing);
+  });
+
+  testWidgets(
+      'keyboard opens a named row and returns to removal trigger on Escape',
+      (t) async {
+    await _inventory(t, _Inventory(DevicesState(devices: [host(2)])));
+    expect(find.bySemanticsLabel(RegExp('Node 2, 10.0.0.2:16993, Online, TLS')),
+        findsOneWidget);
+    await expectLater(t, meetsGuideline(labeledTapTargetGuideline));
+    await expectLater(t, meetsGuideline(textContrastGuideline));
+    await tabTo(t, find.text('Node 2'));
+    await press(t, LogicalKeyboardKey.enter);
+    final remove = find.byTooltip('Remove device');
+    await tabTo(t, remove);
+    final trigger = FocusManager.instance.primaryFocus;
+    await press(t, LogicalKeyboardKey.enter);
+    expect(find.textContaining('Node 2 (10.0.0.2:16993)'), findsOneWidget);
+    await press(t, LogicalKeyboardKey.escape);
+    expect(FocusManager.instance.primaryFocus, same(trigger));
+    expect(find.byType(DeviceDetailScreen), findsOneWidget);
+  });
+
+  testWidgets(
+      'credential retry retains obscured input, cancellation ignores a late check',
+      (t) async {
+    final pending = Completer<void>();
+    var calls = 0;
+    await t.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: Builder(
+                builder: (context) => TextButton(
+                    onPressed: () => showDialog<void>(
+                        context: context,
+                        builder: (_) => CredentialDialog(
+                            target: host(4),
+                            validate: (d, user, password) async {
+                              expect(d.id, 'device-4');
+                              expect(password, 'sample');
+                              if (++calls == 1) throw Failure.denied;
+                              await pending.future;
+                            })),
+                    child: const Text('Open'))))));
+    await t.tap(find.text('Open'));
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(TextField).last, 'sample');
+    await t.tap(find.text('Save'));
+    await t.pumpAndSettle();
+    expect(find.textContaining('Access denied'), findsOneWidget);
+    final field = t.widget<TextField>(find.byType(TextField).last);
+    expect(field.obscureText, isTrue);
+    expect(field.controller!.text, 'sample');
+    await t.tap(find.text('Save'));
+    await t.pumpAndSettle();
+    expect(find.text('Checking credentials…'), findsOneWidget);
+    await t.tap(find.text('Cancel'));
+    pending.complete();
+    await t.pumpAndSettle();
+    expect(calls, 2);
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('uncertain power result never triggers an automatic retry',
+      (t) async {
+    var sends = 0;
+    final pending = Completer<bool>();
+    final result = sendPowerOnce(host(2), PowerChoice.restart, (device, cmd) {
+      sends++;
+      return pending.future;
+    });
+    await t.pump(const Duration(seconds: 31));
+    expect(await result, contains('outcome unknown for Node 2'));
+    pending.complete(true);
+    await t.pump();
+    expect(sends, 1);
+  });
+
+  testWidgets(
+      'navigate inventory, credentials, confirmation and console through the semantics tree',
+      (t) async {
+    t.view.physicalSize = const Size(1440, 1080);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    await _inventory(t, _Inventory(DevicesState(devices: [host(42)])));
+    Future<void> activate(String pattern) async {
+      final match = RegExp(pattern);
+      t.semantics.tap(find.semantics.byPredicate((node) =>
+          match.hasMatch(node.label) || match.hasMatch(node.tooltip)));
+      await t.pumpAndSettle();
+    }
+
+    await activate('^Node 42,');
+    await activate('^Set credentials');
+    expect(find.semantics.byLabel(RegExp('Password')), findsOneWidget);
+    await activate('^Cancel');
+    await activate('^Power\\b');
+    await activate('^Force off');
+    expect(find.semantics.byLabel(RegExp('10.0.0.42:16993')), findsOneWidget);
+    await activate('^Cancel');
+    await activate('^KVM');
+    expect(find.semantics.byLabel('Start KVM'), findsOneWidget);
+  });
+
+  testWidgets('expanded locale on a narrow phone with large text', (t) async {
+    t.view.physicalSize = const Size(340, 760);
+    t.view.devicePixelRatio = 1;
+    t.platformDispatcher.textScaleFactorTestValue = 1.8;
+    t.platformDispatcher.localesTestValue = const [Locale('en', 'XA')];
+    addTearDown(() {
+      t.view.resetPhysicalSize();
+      t.view.resetDevicePixelRatio();
+      t.platformDispatcher.clearTextScaleFactorTestValue();
+      t.platformDispatcher.clearLocalesTestValue();
+    });
+    await _inventory(t, _Inventory(DevicesState(devices: [host(42)])));
+    expect(find.textContaining('⟦Search devices'), findsOneWidget);
+    await t.ensureVisible(find.text('Node 42'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Node 42'));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Set credentials'));
+    await t.pumpAndSettle();
+    expect(find.textContaining('⟦AMT Credentials'), findsOneWidget);
+    await press(t, LogicalKeyboardKey.escape);
+    await t.scrollUntilVisible(find.text('Power'), 200,
+        scrollable: find.byType(Scrollable).first);
+    await t.ensureVisible(find.text('Power'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Power'));
+    await t.pumpAndSettle();
+    expect(find.textContaining('⟦Power controls'), findsOneWidget);
+    await press(t, LogicalKeyboardKey.escape);
+    await t.pumpWidget(const SizedBox());
+    await t.pumpWidget(ProviderScope(
+        child: MaterialApp(
+            supportedLocales: const [Locale('en', 'XA')],
+            home: KvmScreen(device: host(42)))));
+    await t.pumpAndSettle();
+    expect(find.textContaining('⟦Start KVM'), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
+}

@@ -11,14 +11,20 @@ import 'package:amt_manager/services/storage_service.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  late Directory temp;
+  tearDownAll(() async {
+    await (await StorageService().database).close();
+    await temp.delete(recursive: true);
+  });
   setUpAll(() {
+    temp = Directory.systemTemp.createTempSync('amt-manager-test-');
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(
       const MethodChannel('plugins.flutter.io/path_provider'),
-      (call) async => Directory.systemTemp.path,
+      (call) async => temp.path,
     );
     final secureStoreValues = <String, String>{};
     messenger.setMockMethodCallHandler(

@@ -1,6 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:http/http.dart' as http;
+import '../services/recovery.dart';
+import '../widgets/flow_text.dart';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
@@ -38,6 +42,11 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
   late Terminal _terminal;
   late TerminalController _controller;
   WebSocketChannel? _wsChannel;
+  StreamSubscription<dynamic>? _subscription;
+  Future<void> Function()? _stopRelay;
+  Failure? _failure;
+  int _attempt = 0;
+  bool _current(int attempt) => mounted && attempt == _attempt;
   bool _isConnected = false;
   bool _isConnecting = false;
   int _baudRate = 115200;
@@ -74,36 +83,44 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
 
   @override
   void dispose() {
-    _solPollTimer?.cancel();
-    final sol = _solSessionId;
-    if (sol != null) {
-      bridge.solClose(sessionId: sol);
-    }
-    _wsChannel?.sink.close();
+    unawaited(_release());
     _controller.dispose();
     super.dispose();
   }
 
   Future<void> _connect() async {
-    setState(() => _isConnecting = true);
+    if (_isConnecting || _isConnected) return;
+    final attempt = ++_attempt;
+    setState(() {
+      _isConnecting = true;
+      _failure = null;
+    });
     try {
-      // Desktop mode: talk to the device directly through the Rust core.
-      if (RustLib.instance.initialized) {
-        await _connectDirect();
-        return;
-      }
-      await _connectViaRelay();
+      await (RustLib.instance.initialized
+              ? _connectDirect(attempt)
+              : _connectViaRelay(attempt))
+          .timeout(const Duration(seconds: 30));
     } catch (e) {
-      _terminal.write('\r\nConnection failed: $e\r\n');
-      if (mounted) setState(() => _isConnected = false);
+      if (_current(attempt)) {
+        _lost(Failure.from(e, viaRelay: !RustLib.instance.initialized));
+      }
     } finally {
-      if (mounted) setState(() => _isConnecting = false);
+      if (_current(attempt)) setState(() => _isConnecting = false);
     }
+  }
+
+  void _lost(Failure failure) {
+    unawaited(_release());
+    setState(() {
+      _failure = failure;
+      _isConnecting = false;
+      _isConnected = false;
+    });
   }
 
   /// Connect directly to the device's CIRA redirection port via the Rust
   /// core (desktop mode).
-  Future<void> _connectDirect() async {
+  Future<void> _connectDirect(int attempt) async {
     final devices = ref.read(devicesProvider).devices;
     final AmtDevice? device =
         devices.where((d) => d.id == widget.deviceId).firstOrNull;
@@ -127,6 +144,10 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
           : await _storage.getDeviceCertFingerprint(widget.deviceId),
     );
 
+    if (!_current(attempt)) {
+      bridge.solClose(sessionId: sessionId);
+      return;
+    }
     _solSessionId = sessionId;
     // Poll the Rust-side SOL pump for incoming serial bytes and disconnects.
     _solPollTimer = Timer.periodic(const Duration(milliseconds: 100), (_) {
@@ -134,9 +155,7 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
       if (id == null || !mounted) return;
       try {
         if (bridge.solIsClosed(sessionId: id)) {
-          _terminal.write('\r\n[disconnected]\r\n');
-          _stopSolPolling();
-          setState(() => _isConnected = false);
+          _lost(Failure.expired);
           return;
         }
         final data = bridge.solRead(sessionId: id);
@@ -144,9 +163,7 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
           _terminal.write(utf8.decode(data, allowMalformed: true));
         }
       } catch (e) {
-        _terminal.write('\r\n[connection error: $e]\r\n');
-        _stopSolPolling();
-        setState(() => _isConnected = false);
+        _lost(Failure.from(e));
       }
     });
 
@@ -165,74 +182,91 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
     }
   }
 
-  Future<void> _connectViaRelay() async {
-    final relayUrl =
-        await _storage.getRelayServerUrl() ?? 'https://localhost:3001';
-
-    final client = await RelayTrust.instance.clientFor(relayUrl);
-    final response = await client.post(
-      Uri.parse('$relayUrl/api/serial/start'),
-      headers: await _storage.relayHeaders(),
-      body: jsonEncode({'deviceId': widget.deviceId}),
-    );
-
-    if (response.statusCode != 200) {
-      throw Exception(
-          'Relay returned ${response.statusCode}: ${response.body}');
+  Future<void> _connectViaRelay(int attempt) async {
+    final url = await _storage.getRelayServerUrl();
+    if (url == null) throw Failure.relay;
+    final headers = await _storage.relayHeaders();
+    final client = await RelayTrust.instance.clientFor(url);
+    if (!_current(attempt)) {
+      client.close();
+      return;
     }
-
+    String? id;
+    _stopRelay = () async {
+      try {
+        if (id != null) {
+          await client
+              .post(Uri.parse('$url/api/serial/stop'),
+                  headers: headers, body: jsonEncode({'sessionId': id}))
+              .timeout(const Duration(seconds: 5));
+        }
+      } finally {
+        client.close();
+      }
+    };
+    final http.Response response = await client.post(
+        Uri.parse('$url/api/serial/start'),
+        headers: headers,
+        body: jsonEncode({'deviceId': widget.deviceId}));
+    if (!_current(attempt)) return;
+    Failure.checkRelay(response.statusCode);
     final data = jsonDecode(response.body) as Map<String, dynamic>;
-    if (data['status'] == 'error') {
-      throw Exception(data['message'] ?? 'Relay refused the session');
+    if (data['status'] == 'error') throw Failure.from(data['message'] ?? '');
+    id = data['sessionId'] as String;
+    final ticket = Uri.parse(data['wsUrl'] as String);
+    final uri = Uri.parse(url.replaceFirst('http', 'ws'))
+        .replace(path: '/ws/serial', queryParameters: ticket.queryParameters);
+    final channel = await RelayTrust.instance.connectWebSocket(uri);
+    if (!_current(attempt)) {
+      await channel.sink.close();
+      return;
     }
-    final wsUrl = data['wsUrl'] as String;
-
-    // Use the short-lived, one-use ticket returned by the start endpoint.
-    // The long-lived relay bearer token is never placed in a URL.
-    var wsUri = Uri.parse(relayUrl.replaceFirst('http', 'ws'))
-        .replace(path: '/ws/serial');
-    wsUri = wsUri.replace(queryParameters: {
-      ...Uri.parse(wsUrl).queryParameters,
-    });
-
-    final channel = await RelayTrust.instance.connectWebSocket(wsUri);
+    _wsChannel = channel;
     await channel.ready;
-
-    channel.stream.listen(
-      (message) {
-        if (message is List<int>) {
-          _terminal.write(utf8.decode(message, allowMalformed: true));
-        } else if (message is String) {
-          _terminal.write(message);
-        }
-      },
-      onError: (Object error) {
-        if (mounted) {
-          _terminal.write('\r\n[connection error: $error]\r\n');
-          setState(() => _isConnected = false);
-        }
-      },
-      onDone: () {
-        if (mounted) {
-          _terminal.write('\r\n[disconnected]\r\n');
-          setState(() => _isConnected = false);
-        }
-      },
-    );
-
-    setState(() {
-      _wsChannel = channel;
-      _isConnected = true;
+    if (!_current(attempt)) return;
+    _subscription = channel.stream.listen((message) {
+      if (!_current(attempt)) return;
+      if (message is List<int>) {
+        _terminal.write(utf8.decode(message, allowMalformed: true));
+      } else if (message is String) {
+        _terminal.write(message);
+      }
+    }, onError: (Object error) {
+      if (_current(attempt)) _lost(Failure.from(error, viaRelay: true));
+    }, onDone: () {
+      if (_current(attempt)) _lost(Failure.expired);
     });
-    _terminal.write('Connected to ${widget.deviceId} at $_baudRate baud.\r\n');
+    setState(() => _isConnected = true);
+  }
+
+  Future<void> _release() async {
+    ++_attempt;
+    _stopSolPolling();
+    final subscription = _subscription;
+    final channel = _wsChannel;
+    final stop = _stopRelay;
+    _subscription = null;
+    _wsChannel = null;
+    _stopRelay = null;
+    // Start every cleanup even if one of the transports has failed.
+    await Future.wait([
+      if (subscription != null) subscription.cancel(),
+      if (channel != null) channel.sink.close().then<void>((_) {}),
+      if (stop != null) stop(),
+    ].map((f) =>
+        f.timeout(const Duration(seconds: 5)).catchError((Object _) {})));
   }
 
   Future<void> _disconnect() async {
-    _stopSolPolling();
-    await _wsChannel?.sink.close();
-    _wsChannel = null;
-    if (mounted) setState(() => _isConnected = false);
-    _terminal.write('\r\nDisconnected.\r\n');
+    setState(() {
+      _isConnected = false;
+      _isConnecting = true;
+    });
+    await _release();
+    if (mounted) {
+      setState(() => _isConnecting = false);
+      _terminal.write('\r\nDisconnected.\r\n');
+    }
   }
 
   /// Ask the operator to confirm disconnecting an active session. Returns
@@ -290,7 +324,11 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
           if (!_isConnected)
             FilledButton(
               onPressed: _isConnecting ? null : _connect,
-              child: Text(_isConnecting ? 'Connecting…' : 'Connect'),
+              child: Text(_isConnecting
+                  ? 'Connecting…'
+                  : _failure == null
+                      ? 'Connect'
+                      : FlowText.reconnect.of(context)),
             )
           else
             FilledButton.tonal(
@@ -312,11 +350,20 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
           ),
         ],
       ),
-      body: TerminalView(
-        _terminal,
-        controller: _controller,
-        theme: TerminalThemes.whiteOnBlack,
-      ),
+      body: Column(children: [
+        if (_failure != null)
+          Semantics(
+              liveRegion: true,
+              child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Text(localized(context, _failure!.message)))),
+        Expanded(
+            child: TerminalView(
+          _terminal,
+          controller: _controller,
+          theme: TerminalThemes.whiteOnBlack,
+        ))
+      ]),
     );
   }
 }

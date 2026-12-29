@@ -1,3 +1,4 @@
+import 'recovery.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
@@ -143,9 +144,7 @@ class KvmService {
       body: jsonEncode({'deviceId': deviceId}),
     );
 
-    if (response.statusCode != 200) {
-      throw Exception('Failed to start KVM session');
-    }
+    Failure.checkRelay(response.statusCode);
 
     final data = jsonDecode(response.body) as Map<String, dynamic>;
     _sessionId = data['sessionId'] as String;

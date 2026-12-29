@@ -130,50 +130,61 @@ class DeviceCard extends StatelessWidget {
       ])),
       const SizedBox(width: 8),
     ]);
-    return Material(
-        color: colors.surface,
-        child: InkWell(
-          onTap: () => Navigator.pushNamed(
-              context, '/device/${Uri.encodeComponent(device.id)}'),
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-            decoration: BoxDecoration(
-                border: Border(top: BorderSide(color: colors.outlineVariant))),
-            child: Stack(alignment: Alignment.centerRight, children: [
-              if (wide)
-                DeviceColumns(
-                    identity: identity,
-                    address: address,
-                    version: version,
-                    status: status)
-              else
-                Padding(
-                    padding: const EdgeInsets.only(right: 20),
-                    child: Row(children: [
-                      grip,
-                      const SizedBox(width: 12),
-                      Expanded(
-                          child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                            identity,
-                            const SizedBox(height: 5),
-                            address,
-                            const SizedBox(height: 7),
-                            Wrap(
-                                spacing: 14,
-                                runSpacing: 5,
-                                crossAxisAlignment: WrapCrossAlignment.center,
-                                children: [
-                                  status,
-                                  if (device.amtVersion.isNotEmpty) version
-                                ]),
-                          ]))
-                    ])),
-              Icon(Icons.chevron_right,
-                  size: 20, color: colors.onSurfaceVariant),
-            ]),
-          ),
-        ));
+    void open() => Navigator.pushNamed(
+        context, '/device/${Uri.encodeComponent(device.id)}');
+    return Semantics(
+        button: true,
+        excludeSemantics: true,
+        onTap: open,
+        label:
+            '${device.name}, ${device.ipAddress}:${device.managementPort}, ${device.isOnline ? 'Online' : 'Unverified'}, ${device.useTls ? 'TLS' : 'Unencrypted HTTP'}, ${device.amtVersion}',
+        child: Material(
+            color: colors.surface,
+            child: InkWell(
+              focusColor: colors.primary.withValues(alpha: 0.18),
+              onTap: open,
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                decoration: BoxDecoration(
+                    border:
+                        Border(top: BorderSide(color: colors.outlineVariant))),
+                child: Stack(alignment: Alignment.centerRight, children: [
+                  if (wide)
+                    DeviceColumns(
+                        identity: identity,
+                        address: address,
+                        version: version,
+                        status: status)
+                  else
+                    Padding(
+                        padding: const EdgeInsets.only(right: 20),
+                        child: Row(children: [
+                          grip,
+                          const SizedBox(width: 12),
+                          Expanded(
+                              child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                identity,
+                                const SizedBox(height: 5),
+                                address,
+                                const SizedBox(height: 7),
+                                Wrap(
+                                    spacing: 14,
+                                    runSpacing: 5,
+                                    crossAxisAlignment:
+                                        WrapCrossAlignment.center,
+                                    children: [
+                                      status,
+                                      if (device.amtVersion.isNotEmpty) version
+                                    ]),
+                              ]))
+                        ])),
+                  Icon(Icons.chevron_right,
+                      size: 20, color: colors.onSurfaceVariant),
+                ]),
+              ),
+            )));
   }
 }

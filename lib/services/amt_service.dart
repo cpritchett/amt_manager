@@ -1,3 +1,4 @@
+import 'recovery.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'package:crypto/crypto.dart';
@@ -23,8 +24,7 @@ class CertificatePinRequiredException implements Exception {
   CertificatePinRequiredException(this.device, this.observedFingerprint);
 
   @override
-  String toString() =>
-      'Certificate pin required for ${device.name}. '
+  String toString() => 'Certificate pin required for ${device.name}. '
       'Open Certificate details and confirm fingerprint $observedFingerprint';
 }
 
@@ -116,7 +116,8 @@ class AmtService {
       // Capture the observed certificate fingerprint so the device record
       // carries it for pinning (trust on first use).
       if (info.certFingerprint.isNotEmpty) {
-        await _storage.setDeviceCertFingerprint(device.id, info.certFingerprint);
+        await _storage.setDeviceCertFingerprint(
+            device.id, info.certFingerprint);
       }
       return;
     }
@@ -129,19 +130,26 @@ class AmtService {
     }
 
     final client = await RelayTrust.instance.clientFor(relayUrl);
-    final response = await client.post(
-      Uri.parse('$relayUrl/api/credentials/validate'),
-      headers: await _storage.relayHeaders(),
-      body: jsonEncode({
-        'host': device.ipAddress,
-        'port': device.managementPort,
-        'username': username.trim(),
-        'password': password,
-        'useTls': device.useTls,
-      }),
-    );
-    if (response.statusCode != 200) {
-      throw Exception(_relayError(response.body));
+    try {
+      final response = await client
+          .post(
+            Uri.parse('$relayUrl/api/credentials/validate'),
+            headers: await _storage.relayHeaders(),
+            body: jsonEncode({
+              'host': device.ipAddress,
+              'port': device.managementPort,
+              'username': username.trim(),
+              'password': password,
+              'useTls': device.useTls,
+            }),
+          )
+          .timeout(const Duration(seconds: 25));
+      Failure.checkRelay(response.statusCode);
+      if (response.statusCode != 200) {
+        throw Exception(_relayError(response.body));
+      }
+    } finally {
+      client.close();
     }
   }
 
@@ -164,8 +172,7 @@ class AmtService {
     String? overrideUsername,
     String? overridePassword,
   }) async {
-    final password =
-        overridePassword ?? await _storage.getPassword(device.id);
+    final password = overridePassword ?? await _storage.getPassword(device.id);
     if (password == null) {
       throw Exception('No credentials found for device ${device.name}');
     }
@@ -196,8 +203,7 @@ class AmtService {
     try {
       await _verifyDirectDevicePin(_storage, device);
       final credential = await _storage.getCredential(device.id);
-      final username =
-          overrideUsername ?? credential?.username ?? 'admin';
+      final username = overrideUsername ?? credential?.username ?? 'admin';
       final pinned = await _storage.getDevicePin(device.id);
 
       final info = await testConnection(
@@ -469,37 +475,51 @@ class AmtService {
     }
 
     final client = await RelayTrust.instance.clientFor(relayUrl);
-    final response = await client.post(
-      Uri.parse('$relayUrl/api/wsman/proxy'),
-      headers: await _storage.relayHeaders(),
-      body: jsonEncode({
-        'deviceId': device.id,
-        'action': 'RequestState@$powerUri',
-        'body': body,
-      }),
-    );
+    try {
+      final response = await client
+          .post(
+            Uri.parse('$relayUrl/api/wsman/proxy'),
+            headers: await _storage.relayHeaders(),
+            body: jsonEncode({
+              'deviceId': device.id,
+              'action': 'RequestState@$powerUri',
+              'body': body,
+            }),
+          )
+          .timeout(const Duration(seconds: 25));
+      Failure.checkRelay(response.statusCode);
 
-    if (response.statusCode != 200) return false;
-    final decoded = jsonDecode(response.body) as Map<String, dynamic>;
-    return decoded['status'] == 'ok';
+      final decoded = jsonDecode(response.body) as Map<String, dynamic>;
+      if (decoded['status'] == 'error') throw Failure.relay;
+      return decoded['status'] == 'ok';
+    } finally {
+      client.close();
+    }
   }
 
   /// Delete a device's stored credentials and remove it from the relay.
-  Future<void> deleteDevice(AmtDevice device) async {
+  /// Returns false if the relay could not confirm removal.
+  Future<bool> deleteDevice(AmtDevice device) async {
     await _storage.deleteCredential(device.id);
-
     final relayUrl = await _storage.getRelayServerUrl();
-    if (relayUrl == null) return;
-
+    if (relayUrl == null) return true;
     try {
       final client = await RelayTrust.instance.clientFor(relayUrl);
-      await client.delete(
-        Uri.parse(
-            '$relayUrl/api/devices?deviceId=${Uri.encodeComponent(device.id)}'),
-        headers: await _storage.relayHeaders(),
-      );
+      try {
+        final response = await client
+            .delete(
+                Uri.parse('$relayUrl/api/devices')
+                    .replace(queryParameters: {'deviceId': device.id}),
+                headers: await _storage.relayHeaders())
+            .timeout(const Duration(seconds: 15));
+        return response.statusCode == 404 ||
+            (response.statusCode == 200 &&
+                jsonDecode(response.body)['status'] == 'ok');
+      } finally {
+        client.close();
+      }
     } catch (_) {
-      // Relay cleanup is best effort; local credentials are already gone.
+      return false;
     }
   }
 
@@ -695,24 +715,31 @@ class IderService {
     String relayUrl,
   ) async {
     final client = await RelayTrust.instance.clientFor(relayUrl);
-    final response = await client.post(
-      Uri.parse('$relayUrl/api/ider/start'),
-      headers: await _storage.relayHeaders(),
-      body: jsonEncode({'deviceId': device.id, 'isoPath': isoPath}),
-    );
-    if (response.statusCode != 200) {
-      throw Exception('Relay rejected IDER attach (${response.statusCode})');
+    try {
+      final response = await client
+          .post(
+            Uri.parse('$relayUrl/api/ider/start'),
+            headers: await _storage.relayHeaders(),
+            body: jsonEncode({'deviceId': device.id, 'isoPath': isoPath}),
+          )
+          .timeout(const Duration(seconds: 25));
+      Failure.checkRelay(response.statusCode);
+      if (response.statusCode != 200) {
+        throw Exception('Relay rejected IDER attach (${response.statusCode})');
+      }
+      final data = jsonDecode(response.body) as Map<String, dynamic>;
+      if (data['status'] == 'error') {
+        throw Exception(data['message'] ?? 'Relay IDER attach failed');
+      }
+      return IderSession(
+        sessionId: data['sessionId'] as String,
+        deviceId: data['deviceId'] as String? ?? device.id,
+        isoPath: data['isoPath'] as String? ?? isoPath,
+        status: data['status'] as String? ?? 'Attached',
+      );
+    } finally {
+      client.close();
     }
-    final data = jsonDecode(response.body) as Map<String, dynamic>;
-    if (data['status'] == 'error') {
-      throw Exception(data['message'] ?? 'Relay IDER attach failed');
-    }
-    return IderSession(
-      sessionId: data['sessionId'] as String,
-      deviceId: data['deviceId'] as String? ?? device.id,
-      isoPath: data['isoPath'] as String? ?? isoPath,
-      status: data['status'] as String? ?? 'Attached',
-    );
   }
 
   Future<void> _detachViaRelay(
@@ -721,19 +748,26 @@ class IderService {
     String relayUrl,
   ) async {
     final client = await RelayTrust.instance.clientFor(relayUrl);
-    final uri = Uri.parse('$relayUrl/api/ider/stop')
-        .replace(queryParameters: {'deviceId': device.id});
-    final response = await client.post(
-      uri,
-      headers: await _storage.relayHeaders(),
-      body: jsonEncode({'sessionId': sessionId}),
-    );
-    if (response.statusCode != 200) {
-      throw Exception('Relay rejected IDER detach (${response.statusCode})');
-    }
-    final data = jsonDecode(response.body) as Map<String, dynamic>;
-    if (data['status'] == 'error') {
-      throw Exception(data['message'] ?? 'Relay IDER detach failed');
+    try {
+      final uri = Uri.parse('$relayUrl/api/ider/stop')
+          .replace(queryParameters: {'deviceId': device.id});
+      final response = await client
+          .post(
+            uri,
+            headers: await _storage.relayHeaders(),
+            body: jsonEncode({'sessionId': sessionId}),
+          )
+          .timeout(const Duration(seconds: 25));
+      Failure.checkRelay(response.statusCode);
+      if (response.statusCode != 200) {
+        throw Exception('Relay rejected IDER detach (${response.statusCode})');
+      }
+      final data = jsonDecode(response.body) as Map<String, dynamic>;
+      if (data['status'] == 'error') {
+        throw Exception(data['message'] ?? 'Relay IDER detach failed');
+      }
+    } finally {
+      client.close();
     }
   }
 }

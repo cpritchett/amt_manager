@@ -93,6 +93,7 @@ class AmtManagerApp extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final demo = ref.watch(demoModeProvider);
     return MaterialApp(
+      supportedLocales: const [Locale('en'), Locale('en', 'XA')],
       navigatorKey: navigatorKey,
       title: 'AMT Manager',
       debugShowCheckedModeBanner: false,

@@ -1,3 +1,4 @@
+import '../widgets/flow_text.dart';
 import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
@@ -135,7 +136,7 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
     final search = TextField(
       controller: _searchController,
       decoration: InputDecoration(
-        hintText: 'Search devices',
+        hintText: FlowText.search.of(context),
         prefixIcon: const Icon(Icons.search_rounded, size: 21),
         suffixIcon: query.isNotEmpty
             ? IconButton(
@@ -203,18 +204,37 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
               Material(
                   color: colors.errorContainer,
                   borderRadius: BorderRadius.circular(12),
-                  child: ListTile(
-                    onTap: () =>
-                        _showFullError(context, 'Device error', state.error!),
-                    leading: Icon(Icons.error_outline,
-                        color: colors.onErrorContainer),
-                    title: Text(state.error!,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(color: colors.onErrorContainer)),
-                    trailing: Icon(Icons.chevron_right,
-                        color: colors.onErrorContainer),
-                  )),
+                  child: Padding(
+                      padding: const EdgeInsets.all(14),
+                      child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Semantics(
+                                liveRegion: true,
+                                child: Text(
+                                    [
+                                      if (state.failedScan?.isNotEmpty == true)
+                                        state.failedScan!,
+                                      localized(context, state.error!),
+                                      if (state.devices.isNotEmpty &&
+                                          state.failedScan != null)
+                                        'Showing saved results.',
+                                    ].join(' '),
+                                    style: TextStyle(
+                                        color: colors.onErrorContainer))),
+                            if (state.failedScan != null)
+                              TextButton.icon(
+                                  style: TextButton.styleFrom(
+                                      foregroundColor: colors.onErrorContainer),
+                                  onPressed: () => ref
+                                      .read(devicesProvider.notifier)
+                                      .refresh(
+                                          range: state.failedScan!.isEmpty
+                                              ? null
+                                              : state.failedScan),
+                                  icon: const Icon(Icons.refresh),
+                                  label: Text(FlowText.retry.of(context))),
+                          ]))),
             ],
           ]),
         ));
@@ -268,12 +288,12 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
                               ? EmptyState(
                                   illustration: Icon(Icons.search_off_rounded,
                                       size: 44, color: colors.primary),
-                                  title: 'No matching devices',
+                                  title: FlowText.noMatches.of(context),
                                   subtitle:
                                       'Try another name, address, model or tag.',
                                   action: TextButton(
                                       onPressed: _reset,
-                                      child: const Text('Clear filters')))
+                                      child: Text(FlowText.clear.of(context))))
                               : EmptyState(
                                   illustration: const LabIllustration(),
                                   action: demo
@@ -283,7 +303,9 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
                                           children: [actions]),
                                   title: state.isLoading
                                       ? 'Looking for devices'
-                                      : 'No devices found',
+                                      : state.failedScan != null
+                                          ? 'Scan incomplete'
+                                          : FlowText.empty.of(context),
                                   subtitle: state.isLoading
                                       ? 'Checking the local network for Intel AMT.'
                                       : 'Scan your management network or add a device by hostname or IP address.'))

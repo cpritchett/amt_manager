@@ -22,7 +22,13 @@ import 'package:amt_manager/services/relay_trust.dart';
 import 'package:amt_manager/widgets/device_card.dart';
 
 void main() {
+  late Directory temp;
+  tearDownAll(() async {
+    await (await StorageService().database).close();
+    await temp.delete(recursive: true);
+  });
   setUpAll(() {
+    temp = Directory.systemTemp.createTempSync('amt-manager-test-');
     // SettingsScreen reads from sqflite, path_provider and the OS keychain,
     // none of which have host implementations in widget tests.
     sqfliteFfiInit();
@@ -31,7 +37,7 @@ void main() {
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(
       const MethodChannel('plugins.flutter.io/path_provider'),
-      (call) async => Directory.systemTemp.path,
+      (call) async => temp.path,
     );
     final secureStoreValues = <String, String>{};
     messenger.setMockMethodCallHandler(

@@ -1,13 +1,14 @@
-import 'dart:convert';
+import '../services/recovery.dart';
+import '../widgets/credential_dialog.dart';
+import '../widgets/flow_text.dart';
+import '../providers/kvm_provider.dart';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
-import '../models/credential.dart';
 import '../models/device.dart';
 import '../providers/device_provider.dart';
 import '../services/amt_service.dart';
 import '../services/manual_device_service.dart';
-import '../services/relay_trust.dart';
 import '../services/storage_service.dart';
 import '../widgets/certificate_dialog.dart';
 import '../widgets/hardware.dart';
@@ -50,33 +51,6 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
     if (!mounted) return;
     ScaffoldMessenger.of(context)
         .showSnackBar(SnackBar(content: Text(message)));
-  }
-
-  void _showFullError(BuildContext context, String title, Object error) {
-    showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        scrollable: true,
-        title: Text(title),
-        content: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 520, maxHeight: 360),
-          child: SingleChildScrollView(
-            child: SelectableText(
-              error.toString(),
-              style: TextStyle(
-                color: Theme.of(ctx).colorScheme.error,
-              ),
-            ),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Close'),
-          ),
-        ],
-      ),
-    );
   }
 
   bool _sending = false;
@@ -301,236 +275,124 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
     }
     setState(() => _sending = true);
     try {
-      final ok = await _amtService.powerAction(target, choice.command);
-      _showMessage(ok
-          ? 'Request sent to ${target.name}'
-          : 'Power request failed for ${target.name}');
-    } catch (e) {
-      if (mounted) _showFullError(context, 'Power request failed', e);
+      _showMessage(
+          await sendPowerOnce(target, choice, ref.read(kvmPowerProvider)));
     } finally {
       if (mounted) setState(() => _sending = false);
     }
   }
 
-  /// IDER dialog — attach or detach an ISO image via IDE Redirection.
-  void _showIderDialog(BuildContext context) {
-    final storage = StorageService();
-    final isoController = TextEditingController();
-
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        scrollable: true,
-        title: Text('IDER — ${device.name}'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'Present an ISO image to the managed machine as a virtual '
-              'IDE drive. Use a URL the device can reach, e.g. '
-              'http://server/deploy.iso.',
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: isoController,
-              decoration: const InputDecoration(
-                labelText: 'ISO path or URL',
-                border: OutlineInputBorder(),
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () async {
-              Navigator.pop(ctx);
-              _showMessage('Detaching IDER media…');
-              try {
-                // Detach any session recorded for this device.
-                final sessionId =
-                    await storage.getConfig('ider_session_${device.id}');
-                if (sessionId == null || sessionId.isEmpty) {
-                  _showMessage('No active IDER session for this device');
+  Future<void> _showIderDialog(BuildContext context) async {
+    final target = device;
+    final store = StorageService();
+    final key = 'ider_session_${target.id}';
+    var path = '';
+    String? error;
+    var busy = false;
+    final result = await showDialog<String>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(builder: (ctx, update) {
+              Future<void> submit(bool attach) async {
+                if (busy) return;
+                if (attach && path.trim().isEmpty) {
+                  update(() => error = 'Enter an ISO path or URL.');
                   return;
                 }
-                await _iderService.detachIso(device, sessionId);
-                await storage.setConfig('ider_session_${device.id}', '');
-                _showMessage('IDER media detached');
-              } catch (e) {
-                _showMessage('Detach failed: $e');
+                update(() {
+                  busy = true;
+                  error = null;
+                });
+                try {
+                  if (attach) {
+                    final session = await _iderService
+                        .attachIso(target, path.trim())
+                        .timeout(const Duration(seconds: 30));
+                    await store.setConfig(key, session.sessionId);
+                  } else {
+                    final session = await store.getConfig(key);
+                    if (session == null || session.isEmpty) {
+                      if (ctx.mounted) {
+                        update(() {
+                          busy = false;
+                          error = 'No active media session for this device.';
+                        });
+                      }
+                      return;
+                    }
+                    await _iderService
+                        .detachIso(target, session)
+                        .timeout(const Duration(seconds: 30));
+                    await store.setConfig(key, '');
+                  }
+                  if (ctx.mounted) {
+                    Navigator.pop(ctx,
+                        'Media ${attach ? 'attached to' : 'detached from'} ${target.name}');
+                  }
+                } catch (e) {
+                  if (!ctx.mounted) return;
+                  final reason = Failure.from(e);
+                  update(() {
+                    busy = false;
+                    error = [Failure.denied, Failure.trust, Failure.cancelled]
+                            .contains(reason)
+                        ? reason.message
+                        : 'Media state unknown. Check the device before trying again.';
+                  });
+                }
               }
-            },
-            child: const Text('Detach'),
-          ),
-          FilledButton(
-            onPressed: () async {
-              final isoPath = isoController.text.trim();
-              if (isoPath.isEmpty) {
-                _showMessage('Enter an ISO path or URL first');
-                return;
-              }
-              Navigator.pop(ctx);
-              _showMessage('Attaching $isoPath…');
-              try {
-                final session = await _iderService.attachIso(device, isoPath);
-                await storage.setConfig(
-                  'ider_session_${device.id}',
-                  session.sessionId,
-                );
-                _showMessage('ISO attached (session ${session.sessionId})');
-              } catch (e) {
-                _showMessage('Attach failed: $e');
-              }
-            },
-            child: const Text('Attach'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
-          ),
-        ],
-      ),
-    );
+
+              return PopScope(
+                  canPop: !busy,
+                  child: AlertDialog(
+                    scrollable: true,
+                    title: Text('Virtual media for ${target.name}'),
+                    content: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('${target.ipAddress}:${target.managementPort}'),
+                          const SizedBox(height: 12),
+                          const Text(
+                              'Attach an ISO the device can reach, or detach the current image. Detaching may interrupt an installation.'),
+                          const SizedBox(height: 16),
+                          TextField(
+                              readOnly: busy,
+                              onChanged: (value) => path = value,
+                              decoration: const InputDecoration(
+                                  labelText: 'ISO path or URL')),
+                          if (busy)
+                            const LinearProgressIndicator(
+                                semanticsLabel: 'Updating virtual media'),
+                          if (error != null)
+                            Semantics(
+                                liveRegion: true,
+                                child: Text(error!,
+                                    style: TextStyle(
+                                        color:
+                                            Theme.of(ctx).colorScheme.error))),
+                        ]),
+                    actions: [
+                      TextButton(
+                          autofocus: true,
+                          onPressed: busy ? null : () => Navigator.pop(ctx),
+                          child: Text(FlowText.cancel.of(ctx))),
+                      OutlinedButton(
+                          onPressed: busy ? null : () => submit(false),
+                          child: const Text('Detach')),
+                      FilledButton(
+                          onPressed: busy ? null : () => submit(true),
+                          child: const Text('Attach')),
+                    ],
+                  ));
+            }));
+    if (result != null) _showMessage(result);
   }
 
-  void _showCredentialDialog(BuildContext context) {
-    final storage = StorageService();
-    final usernameController = TextEditingController(text: 'admin');
-    final passwordController = TextEditingController();
-    bool showPassword = false;
-
-    showDialog(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) {
-          return AlertDialog(
-            scrollable: true,
-            title: const Text('AMT Credentials'),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextField(
-                  controller: usernameController,
-                  decoration: const InputDecoration(labelText: 'Username'),
-                ),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: passwordController,
-                  obscureText: !showPassword,
-                  decoration: InputDecoration(
-                    labelText: 'Password',
-                    suffixIcon: IconButton(
-                      icon: Icon(showPassword
-                          ? Icons.visibility_off
-                          : Icons.visibility),
-                      tooltip: showPassword ? 'Hide password' : 'Show password',
-                      onPressed: () =>
-                          setDialogState(() => showPassword = !showPassword),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(ctx),
-                child: const Text('Cancel'),
-              ),
-              FilledButton(
-                onPressed: () async {
-                  final username = usernameController.text.trim();
-                  final password = passwordController.text;
-                  if (username.isEmpty) {
-                    _showMessage('Username is required');
-                    return;
-                  }
-                  if (password.isEmpty) {
-                    _showMessage('Password is required');
-                    return;
-                  }
-
-                  try {
-                    await AmtService().validateCredentials(
-                      device,
-                      username,
-                      password,
-                    );
-                  } catch (e) {
-                    if (ctx.mounted) {
-                      _showFullError(
-                        ctx,
-                        'Credentials rejected; nothing was saved',
-                        e,
-                      );
-                    }
-                    return;
-                  }
-
-                  try {
-                    final now = DateTime.now();
-                    await storage.saveCredential(AmtCredential(
-                      deviceId: device.id,
-                      username: username,
-                      passwordEncrypted: password,
-                      createdAt: now,
-                      updatedAt: now,
-                    ));
-                  } catch (e) {
-                    if (ctx.mounted) {
-                      Navigator.pop(ctx);
-                    }
-                    _showMessage('Could not save credentials: $e');
-                    return;
-                  }
-
-                  // Best-effort: also push credentials to the relay so relayed
-                  // sessions (KVM/SOL/WS-MAN proxy) can authenticate. The relay
-                  // keys them by host:port and encrypts at rest with AES-256-GCM.
-                  var relaySynced = false;
-                  try {
-                    final relayUrl = await storage.getRelayServerUrl();
-                    if (relayUrl != null) {
-                      final client =
-                          await RelayTrust.instance.clientFor(relayUrl);
-                      final response = await client.post(
-                        Uri.parse('$relayUrl/api/credentials'),
-                        headers: await storage.relayHeaders(),
-                        body: jsonEncode({
-                          'host': device.ipAddress,
-                          'port': device.managementPort,
-                          'username': usernameController.text.trim(),
-                          'password': passwordController.text,
-                          'useTls': device.useTls,
-                        }),
-                      );
-                      relaySynced = response.statusCode == 200;
-                    }
-                  } catch (_) {
-                    // Relay sync is best-effort; local save already succeeded.
-                  }
-
-                  if (ctx.mounted) Navigator.pop(ctx);
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text(
-                          relaySynced
-                              ? 'Credentials saved for ${device.name} and synced to relay'
-                              : 'Credentials saved for ${device.name}'
-                                  '${await storage.getRelayServerUrl() != null ? ' (relay sync failed)' : ''}',
-                        ),
-                      ),
-                    );
-                  }
-                },
-                child: const Text('Save'),
-              ),
-            ],
-          );
-        },
-      ),
-    );
+  Future<void> _showCredentialDialog(BuildContext context) async {
+    final target = device;
+    final result = await showDialog<String>(
+        context: context, builder: (_) => CredentialDialog(target: target));
+    if (result != null) _showMessage(result);
   }
 
   void _showEditDialog(BuildContext context) {
@@ -635,15 +497,18 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
   }
 
   void _showDeleteDialog(BuildContext context) {
+    final target = device;
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
         scrollable: true,
-        title: const Text('Remove Device'),
-        content: Text('Are you sure you want to remove ${device.name}? '
+        title: Text(FlowText.remove.of(ctx)),
+        content: Text(
+            'Are you sure you want to remove ${target.name} (${target.ipAddress}:${target.managementPort})? '
             'Stored credentials will be deleted.'),
         actions: [
           TextButton(
+            autofocus: true,
             onPressed: () => Navigator.pop(ctx),
             child: const Text('Cancel'),
           ),
@@ -651,17 +516,23 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
             onPressed: () async {
               Navigator.pop(ctx);
               try {
-                await _amtService.deleteDevice(device);
+                final relayRemoved = await _amtService.deleteDevice(target);
+                if (!mounted) return;
                 await ref
                     .read(devicesProvider.notifier)
-                    .removeDevice(device.id);
+                    .removeDevice(target.id);
                 if (context.mounted) Navigator.pop(context);
-                _showMessage('${device.name} removed');
-              } catch (e) {
-                _showMessage('Failed to remove device: $e');
+                _showMessage(relayRemoved
+                    ? '${target.name} removed'
+                    : '${target.name} removed locally. Relay removal unconfirmed.');
+              } catch (_) {
+                _showMessage(
+                    'Removal unconfirmed for ${target.name}. Refresh the device list.');
               }
             },
-            style: FilledButton.styleFrom(backgroundColor: Colors.red.shade400),
+            style: FilledButton.styleFrom(
+                backgroundColor: Theme.of(ctx).colorScheme.error,
+                foregroundColor: Theme.of(ctx).colorScheme.onError),
             child: const Text('Remove'),
           ),
         ],

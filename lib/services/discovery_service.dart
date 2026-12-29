@@ -1,3 +1,4 @@
+import 'recovery.dart';
 import 'dart:convert';
 import '../bridge/api.dart';
 import '../bridge/frb_generated.dart';
@@ -72,39 +73,31 @@ class DiscoveryService {
       throw Exception('Relay server URL not configured');
     }
 
+    final client = await RelayTrust.instance.clientFor(relayUrl);
     try {
-      final client = await RelayTrust.instance.clientFor(relayUrl);
-
-      // Trigger discovery on the relay server
-      await client.post(
-        Uri.parse('$relayUrl/api/discover'),
-        headers: await _storage.relayHeaders(),
-        body: range == null ? null : jsonEncode({'range': range.trim()}),
-      );
-
-      // Fetch discovered devices
-      final response = await client.get(
-        Uri.parse('$relayUrl/api/devices'),
-        headers: await _storage.relayHeaders(),
-      );
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body) as Map<String, dynamic>;
-        final devices = (data['devices'] as List<dynamic>)
-            .map((d) => AmtDevice.fromJson(d as Map<String, dynamic>))
-            .toList();
-
-        _cachedDevices = devices;
-        _lastDiscovery = DateTime.now();
-        return devices;
-      }
-      return [];
+      final scan = await client
+          .post(
+            Uri.parse('$relayUrl/api/discover'),
+            headers: await _storage.relayHeaders(),
+            body: jsonEncode({'range': range?.trim()}),
+          )
+          .timeout(const Duration(seconds: 45));
+      Failure.checkRelay(scan.statusCode);
+      final response = await client
+          .get(Uri.parse('$relayUrl/api/devices'),
+              headers: await _storage.relayHeaders())
+          .timeout(const Duration(seconds: 15));
+      Failure.checkRelay(response.statusCode);
+      final data = jsonDecode(response.body) as Map<String, dynamic>;
+      _cachedDevices = (data['devices'] as List)
+          .map((d) => AmtDevice.fromJson(d as Map<String, dynamic>))
+          .toList();
+      _lastDiscovery = DateTime.now();
+      return _cachedDevices;
     } catch (e) {
-      // Return cached devices if discovery fails
-      if (_lastDiscovery != null &&
-          DateTime.now().difference(_lastDiscovery!).inMinutes < 5) {
-        return _cachedDevices;
-      }
-      rethrow;
+      throw Failure.from(e, viaRelay: true);
+    } finally {
+      client.close();
     }
   }
 

@@ -1,3 +1,5 @@
+import '../services/recovery.dart';
+import 'flow_text.dart';
 import 'package:material_ui/material_ui.dart';
 import '../models/device.dart';
 
@@ -6,7 +8,7 @@ Future<PowerChoice?> confirmPower(BuildContext context, AmtDevice target,
   final choice = await showDialog<PowerChoice>(
       context: context,
       builder: (ctx) => AlertDialog(
-            title: Text('Power controls for ${target.name}'),
+            title: Text('${FlowText.power.of(ctx)} ${target.name}'),
             scrollable: true,
             content: SizedBox(
                 width: 360,
@@ -20,7 +22,7 @@ Future<PowerChoice?> confirmPower(BuildContext context, AmtDevice target,
             actions: [
               TextButton(
                   onPressed: () => Navigator.pop(ctx),
-                  child: const Text('Cancel'))
+                  child: Text(FlowText.cancel.of(ctx)))
             ],
           ));
   if (!context.mounted || choice == null) return null;
@@ -35,7 +37,7 @@ Future<PowerChoice?> confirmPower(BuildContext context, AmtDevice target,
               TextButton(
                   autofocus: true,
                   onPressed: () => Navigator.pop(ctx, false),
-                  child: const Text('Cancel')),
+                  child: Text(FlowText.cancel.of(ctx))),
               FilledButton(
                   style: choice.forced
                       ? FilledButton.styleFrom(
@@ -64,4 +66,21 @@ enum PowerChoice {
   final String label, command, effect;
   final IconData icon;
   bool get forced => this == restart || this == off;
+}
+
+// A transport timeout cannot establish whether the device applied a write.
+Future<String> sendPowerOnce(AmtDevice target, PowerChoice choice,
+    Future<bool> Function(AmtDevice, String) send) async {
+  try {
+    final accepted =
+        await send(target, choice.command).timeout(const Duration(seconds: 30));
+    if (accepted) return 'Request sent to ${target.name}';
+    return 'Power request rejected by ${target.name}. Check the device state.';
+  } catch (e) {
+    final reason = Failure.from(e);
+    if ([Failure.denied, Failure.trust, Failure.cancelled].contains(reason)) {
+      return '${target.name} · ${reason.message}';
+    }
+    return 'Power outcome unknown for ${target.name}. Check the device before sending another request.';
+  }
 }

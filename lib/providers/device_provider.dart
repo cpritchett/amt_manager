@@ -1,3 +1,4 @@
+import '../services/recovery.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/device.dart';
 import '../services/discovery_service.dart';
@@ -17,11 +18,13 @@ class DevicesState {
   final List<AmtDevice> devices;
   final bool isLoading;
   final String? error;
+  final String? failedScan;
 
   const DevicesState({
     this.devices = const [],
     this.isLoading = false,
     this.error,
+    this.failedScan,
   });
 
   DevicesState copyWith({
@@ -29,10 +32,16 @@ class DevicesState {
     bool? isLoading,
     String? error,
     bool clearError = false,
+    String? failedScan,
   }) {
     return DevicesState(
       devices: devices ?? this.devices,
       isLoading: isLoading ?? this.isLoading,
+      failedScan: clearError
+          ? null
+          : error == null
+              ? this.failedScan
+              : failedScan,
       error: clearError ? null : error ?? this.error,
     );
   }
@@ -67,6 +76,7 @@ class DevicesNotifier extends Notifier<DevicesState> {
 
   /// Trigger device discovery
   Future<void> _discover({String? range}) async {
+    if (state.isLoading) return;
     state = state.copyWith(isLoading: true, clearError: true);
     try {
       final devices = await _discovery.discover(range: range);
@@ -86,22 +96,10 @@ class DevicesNotifier extends Notifier<DevicesState> {
       );
     } catch (e) {
       if (!ref.mounted) return;
-      // Keep the current list visible on failure (like refresh does via the
-      // cache fallback) and surface the error alongside it.
-      if (state.devices.isEmpty) {
-        // Return cached devices if available
-        final cached = _discovery.cachedDevices;
-        if (cached.isNotEmpty) {
-          state = state.copyWith(devices: cached, isLoading: false);
-        } else {
-          state = state.copyWith(
-            isLoading: false,
-            error: e.toString(),
-          );
-        }
-      } else {
-        state = state.copyWith(isLoading: false, error: e.toString());
-      }
+      state = state.copyWith(
+          isLoading: false,
+          error: Failure.from(e).message,
+          failedScan: range ?? '');
     }
   }
 
@@ -252,7 +250,7 @@ class DevicesNotifier extends Notifier<DevicesState> {
       // swallowing this into a generic connection error.
       rethrow;
     } catch (e) {
-      state = state.copyWith(error: 'Connection failed: $e');
+      state = state.copyWith(error: Failure.from(e).message);
       return false;
     }
   }

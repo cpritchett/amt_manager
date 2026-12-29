@@ -212,6 +212,21 @@ void main() {
     expect(sessions.last.closes, 1);
   });
 
+  testWidgets('timeout releases a late connection without disturbing the retry',
+      (tester) async {
+    final first = await start(tester, pending: true);
+    await tester.pump(const Duration(seconds: 31));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('timed out'), findsOneWidget);
+    await tester.tap(find.text('Try again'));
+    sessions.last.opened.complete();
+    first.opened.complete();
+    await tester.pumpAndSettle();
+    expect(first.closes, 1);
+    expect(sessions.last.closes, 0);
+    expect(find.text('View only'), findsOneWidget);
+  });
+
   testWidgets('leaving while opening closes the late connection once',
       (tester) async {
     final session = await start(tester, pending: true);

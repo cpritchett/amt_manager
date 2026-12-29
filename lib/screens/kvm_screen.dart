@@ -1,3 +1,5 @@
+import '../services/recovery.dart';
+import '../widgets/flow_text.dart';
 import 'dart:async';
 
 import 'package:flutter/services.dart';
@@ -104,14 +106,23 @@ class _KvmScreenState extends ConsumerState<KvmScreen>
     if (connect) {
       final next = ref.read(kvmFactoryProvider)();
       setState(() => _connection = next);
+      var closeWhenReady = false;
       try {
-        await next.open(widget.device, () => _lost(next));
-      } catch (_) {
-        _failure = 'Connection failed';
+        final opening = next.open(widget.device, () => _lost(next));
+        await opening.timeout(const Duration(seconds: 30), onTimeout: () {
+          // Native opens cannot be cancelled. Release a late handle once.
+          closeWhenReady = true;
+          _connection = null;
+          unawaited(
+              opening.catchError((Object _) {}).then((_) => _close(next)));
+          throw Failure.timeout;
+        });
+      } catch (e) {
+        _failure = Failure.from(e).message;
       }
       if (_leaving || _failure != null) {
         _connection = null;
-        await _close(next);
+        if (!closeWhenReady) await _close(next);
       }
     }
     if (!_leaving) {
@@ -153,15 +164,9 @@ class _KvmScreenState extends ConsumerState<KvmScreen>
         }
         return;
       }
-      final ok =
-          await ref.read(kvmPowerProvider)(widget.device, choice.command);
-      if (!_leaving) {
-        _message(ok
-            ? 'Request sent to ${widget.device.name}'
-            : 'Power request failed');
-      }
-    } catch (_) {
-      if (!_leaving) _message('Power request failed');
+      final result = await sendPowerOnce(
+          widget.device, choice, ref.read(kvmPowerProvider));
+      if (!_leaving) _message(result);
     } finally {
       if (!_leaving) {
         setState(() => _powerPending = false);
@@ -217,6 +222,9 @@ class _KvmScreenState extends ConsumerState<KvmScreen>
         appBar: _fullscreen
             ? null
             : AppBar(
+                toolbarHeight: MediaQuery.textScalerOf(context)
+                    .scale(44)
+                    .clamp(64.0, 132.0),
                 title: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -226,7 +234,8 @@ class _KvmScreenState extends ConsumerState<KvmScreen>
                           style: Theme.of(context).textTheme.bodySmall),
                     ]),
                 actions: [
-                  if (connected)
+                  if (connected &&
+                      MediaQuery.textScalerOf(context).scale(14) < 22)
                     Padding(
                         padding: const EdgeInsets.only(right: 16),
                         child: Text(mode,
@@ -307,7 +316,9 @@ class _KvmScreenState extends ConsumerState<KvmScreen>
           FilledButton.icon(
               onPressed: () => _switch(connect: true),
               icon: Icon(_failure == null ? Icons.play_arrow : Icons.refresh),
-              label: Text(_failure == null ? 'Start KVM' : 'Try again')),
+              label: Text(
+                  (_failure == null ? FlowText.start : FlowText.retryKvm)
+                      .of(context))),
         ]),
       ));
 
