@@ -1,6 +1,9 @@
 import 'dart:async';
 import 'dart:io';
+import 'package:amt_manager/demo.dart';
 import 'package:amt_manager/main.dart';
+import 'package:amt_manager/models/capabilities.dart';
+import 'package:amt_manager/providers/capability_provider.dart';
 import 'package:amt_manager/providers/storage_provider.dart';
 import 'package:amt_manager/services/storage_service.dart';
 import 'package:amt_manager/services/amt_service.dart';
@@ -148,6 +151,151 @@ void main() {
     expect(() => Failure.checkRelay(503), throwsA(Failure.relay));
   });
 
+  Future<void> choose(WidgetTester t, String menu, String option) async {
+    final button = find.byTooltip('Filter by $menu');
+    await t.tap(button);
+    await t.pumpAndSettle();
+    await t.tap(find.widgetWithText(MenuItemButton, option));
+    await t.pumpAndSettle();
+  }
+
+  for (final width in [390.0, 1140.0]) {
+    testWidgets(
+        'profile and KVM filters compose with search and status at $width',
+        (t) async {
+      t.view.physicalSize = Size(width, 844);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      await t.pumpWidget(const OfflineDemo());
+      await t.pumpAndSettle();
+      Future<void> profile(String option) =>
+          choose(t, 'management profile', option);
+      Future<void> kvm(String option) => choose(t, 'KVM availability', option);
+      await profile('Intel AMT');
+      expect(find.text('4 matches'), findsOneWidget);
+      await kvm('KVM enabled');
+      expect(find.text('3 matches'), findsOneWidget);
+      await t.tap(find.text('Online  4'));
+      await t.pumpAndSettle();
+      expect(find.text('2 matches'), findsOneWidget);
+      await t.enterText(find.byType(TextField), 'media');
+      await t.pumpAndSettle();
+      expect(find.byType(DeviceCard), findsOneWidget);
+      expect(find.text('Nightingale'), findsOneWidget);
+      await kvm('KVM disabled');
+      expect(find.text('No matching devices'), findsOneWidget);
+      await t.tap(find.byTooltip('Clear search'));
+      await t.pumpAndSettle();
+      expect(find.text('Juniper'), findsOneWidget);
+      await profile('Standard Manageability');
+      expect(find.text('No matching devices'), findsOneWidget);
+      await kvm('No KVM');
+      expect(find.text('Beacon'), findsOneWidget);
+      await profile('All profiles');
+      expect(find.text('Beacon'), findsOneWidget);
+      expect(find.byType(DeviceCard), findsOneWidget);
+      await kvm('Any KVM status');
+      expect(find.text('Atlas'), findsOneWidget);
+      await kvm('KVM unknown');
+      expect(find.text('No matching devices'), findsOneWidget);
+      await t.tap(find.text('All  6'));
+      await t.pumpAndSettle();
+      await profile('Profile unknown');
+      expect(find.text('Workshop'), findsOneWidget);
+      expect(find.byType(DeviceCard), findsOneWidget);
+      await t.tap(find.text('Clear filters'));
+      await t.pumpAndSettle();
+      expect(find.text('Profile'), findsOneWidget);
+      expect(find.text('KVM'), findsOneWidget);
+      expect(find.text('Atlas'), findsOneWidget);
+      expect(t.takeException(), isNull);
+    });
+  }
+
+  testWidgets('large-text menus fit a narrow screen', (t) async {
+    t.view.physicalSize = const Size(340, 760);
+    t.view.devicePixelRatio = 1;
+    t.platformDispatcher.textScaleFactorTestValue = 1.8;
+    addTearDown(t.view.reset);
+    addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+    await t.pumpWidget(const OfflineDemo());
+    await t.pumpAndSettle();
+    await choose(t, 'management profile', 'Standard Manageability');
+    await choose(t, 'KVM availability', 'No KVM');
+    expect(find.text('1 match'), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets(
+      'filters check offscreen devices and distinguish pending from unknown',
+      (t) async {
+    final devices = List.generate(60, host);
+    final seed = _Inventory(DevicesState(devices: devices));
+    final last = Completer<DeviceCapabilities>();
+    final checked = <String>{};
+    await t.pumpWidget(ProviderScope(overrides: [
+      devicesProvider.overrideWith(() => seed),
+      capabilitiesProvider.overrideWith((ref, target) async {
+        checked.add(target.id);
+        if (target == devices.last) return last.future;
+        return const DeviceCapabilities(
+            profile: ManagementProfile.amt, kvmState: Availability.enabled);
+      }),
+    ], child: const AmtManagerApp()));
+    await t.pumpAndSettle();
+    expect(checked, isNot(contains(devices.last.id)));
+    await choose(t, 'KVM availability', 'KVM unknown');
+    expect(checked, hasLength(devices.length));
+    expect(find.text('Checking 1 device…'), findsOneWidget);
+    expect(find.text('No matching devices'), findsNothing);
+    expect(find.byType(DeviceCard), findsNothing);
+    last.complete(const DeviceCapabilities(profile: ManagementProfile.amt));
+    await t.pumpAndSettle();
+    expect(find.text('Node 59'), findsOneWidget);
+    expect(find.byType(ReorderableDragStartListener), findsNothing);
+    await choose(t, 'management profile', 'Profile unknown');
+    expect(find.text('No matching devices'), findsOneWidget);
+    await choose(t, 'management profile', 'All profiles');
+    expect(find.text('Node 59'), findsOneWidget);
+    seed.replace([host(59)]);
+    await t.pumpAndSettle();
+    expect(find.text('No matching devices'), findsOneWidget);
+    await t.tap(find.text('Clear filters'));
+    await t.pumpAndSettle();
+    expect(find.text('Node 59'), findsOneWidget);
+  });
+
+  testWidgets('refreshing capabilities removes a device that no longer matches',
+      (t) async {
+    final seed = _Inventory(DevicesState(devices: [host(1), host(2)]));
+    var standard = true;
+    await t.pumpWidget(ProviderScope(overrides: [
+      storageProvider.overrideWithValue(_Pins()),
+      devicesProvider.overrideWith(() => seed),
+      capabilitiesProvider.overrideWith((ref, target) async =>
+          DeviceCapabilities(
+              profile: standard
+                  ? ManagementProfile.standard
+                  : ManagementProfile.amt)),
+    ], child: const AmtManagerApp()));
+    await t.pumpAndSettle();
+    await choose(t, 'management profile', 'Standard Manageability');
+    expect(find.byType(ReorderableDragStartListener), findsNothing);
+    await t.tap(find.text('Node 1'));
+    await t.pumpAndSettle();
+    standard = false;
+    await t.tap(find.byTooltip('Refresh capabilities'));
+    await t.pumpAndSettle();
+    await t.pageBack();
+    await t.pumpAndSettle();
+    expect(find.text('Node 1'), findsNothing);
+    expect(find.text('Node 2'), findsOneWidget);
+    await t.tap(find.text('Clear filters'));
+    await t.pumpAndSettle();
+    expect(find.text('Node 1'), findsOneWidget);
+    expect(find.byType(ReorderableDragStartListener), findsWidgets);
+  });
+
   testWidgets(
       'search and select among 5000 nodes, refresh, then clear both filters',
       (t) async {
@@ -173,6 +321,7 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('No matching devices'), findsOneWidget);
     await t.ensureVisible(find.text('Clear filters'));
+    await t.pumpAndSettle();
     await t.tap(find.text('Clear filters'));
     await t.pumpAndSettle();
     expect(find.text('Node 4999'), findsOneWidget);
@@ -338,7 +487,8 @@ void main() {
     });
     await _inventory(t, _Inventory(DevicesState(devices: [host(42)])));
     expect(find.textContaining('⟦Search devices'), findsOneWidget);
-    await t.ensureVisible(find.text('Node 42'));
+    await t.scrollUntilVisible(find.text('Node 42'), 180,
+        scrollable: find.byType(Scrollable).first);
     await t.pumpAndSettle();
     await t.tap(find.text('Node 42'));
     await t.pumpAndSettle();

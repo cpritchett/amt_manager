@@ -3,14 +3,17 @@ import 'dart:convert';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../models/capabilities.dart';
 import '../models/credential.dart';
 import '../models/device.dart';
+import '../providers/capability_provider.dart';
 import '../providers/device_provider.dart';
 import '../services/amt_service.dart';
 import '../services/discovery_service.dart';
 import '../services/manual_device_service.dart';
 import '../services/relay_trust.dart';
 import '../services/storage_service.dart';
+import '../widgets/capability_filter.dart';
 import '../widgets/certificate_dialog.dart';
 import '../widgets/device_card.dart';
 import '../widgets/empty_state.dart';
@@ -89,11 +92,47 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
   }
 
   _View _view = _View.all;
+  ManagementProfile? _profile;
+  Availability? _kvm;
 
   void _reset() {
     _searchController.clear();
     ref.read(searchQueryProvider.notifier).setQuery('');
-    setState(() => _view = _View.all);
+    setState(() {
+      _view = _View.all;
+      _profile = null;
+      _kvm = null;
+    });
+  }
+
+  bool get _byCapability => _profile != null || _kvm != null;
+
+  (List<AmtDevice>, int) _matchingDevices() {
+    final candidates = ref.watch(filteredDevicesProvider).where(_view.matches);
+    if (!_byCapability) return (candidates.toList(), 0);
+
+    // Reuse the rows' checks. Start only a few unseen devices at a time,
+    // so typing a narrower search doesn't leave a whole subnet queued.
+    final matches = <AmtDevice>[];
+    var pending = 0;
+    for (final device in candidates) {
+      final provider = capabilitiesProvider(device);
+      if (pending >= maxCapabilityChecks && !ref.read(provider.exists)) {
+        pending++;
+        continue;
+      }
+      final check = ref.watch(provider);
+      if (check.isLoading) {
+        pending++;
+        continue;
+      }
+      final caps = check.value ?? const DeviceCapabilities();
+      if ((_profile == null || caps.profile == _profile) &&
+          (_kvm == null || caps.kvm == _kvm)) {
+        matches.add(device);
+      }
+    }
+    return (matches, pending);
   }
 
   @override
@@ -103,9 +142,8 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
     final state = ref.watch(devicesProvider);
     final demo = ref.watch(demoModeProvider);
     final query = ref.watch(searchQueryProvider);
-    final devices =
-        ref.watch(filteredDevicesProvider).where(_view.matches).toList();
-    final filtered = query.isNotEmpty || _view != _View.all;
+    final filtered = _byCapability || query.isNotEmpty || _view != _View.all;
+    final (devices, pending) = _matchingDevices();
     final reorder =
         !filtered && !demo && !state.isLoading && devices.length > 1;
     final width = MediaQuery.sizeOf(context).width;
@@ -114,7 +152,7 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
     final wide = width >= 900 * scale;
     final gutter = width < 600 ? 16.0 : 36.0;
 
-    final filters = Wrap(spacing: 6, runSpacing: 4, children: [
+    final views = Wrap(spacing: 6, runSpacing: 4, children: [
       for (final view in _View.values)
         TextButton(
           style: TextButton.styleFrom(
@@ -134,6 +172,34 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
                   '${view.label}  ${state.devices.where(view.matches).length}')),
         ),
     ]);
+    final filters = Wrap(
+      spacing: 20,
+      runSpacing: 6,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        views,
+        Wrap(spacing: 8, runSpacing: 6, children: [
+          CapabilityFilter<ManagementProfile>(
+            title: 'Profile',
+            tooltip: 'Filter by management profile',
+            anyLabel: 'All profiles',
+            options: ManagementProfile.values,
+            label: (profile) => profile.label,
+            value: _profile,
+            onChanged: (value) => setState(() => _profile = value),
+          ),
+          CapabilityFilter<Availability>(
+            title: 'KVM',
+            tooltip: 'Filter by KVM availability',
+            anyLabel: 'Any KVM status',
+            options: Availability.values,
+            label: (status) => status.kvmLabel,
+            value: _kvm,
+            onChanged: (value) => setState(() => _kvm = value),
+          ),
+        ]),
+      ],
+    );
     final search = TextField(
       controller: _searchController,
       decoration: InputDecoration(
@@ -189,12 +255,33 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
               SizedBox(height: wide ? 24 : 14),
               if (wide)
                 Row(children: [
-                  filters,
-                  const Spacer(),
-                  SizedBox(width: 310, child: search)
+                  Expanded(child: filters),
+                  const SizedBox(width: 16),
+                  SizedBox(width: width < 1050 ? 250 : 310, child: search)
                 ])
               else ...[search, const SizedBox(height: 10), filters],
             ],
+            if (_byCapability && (pending > 0 || devices.isNotEmpty))
+              Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    [
+                      if (devices.isNotEmpty)
+                        '${devices.length} ${devices.length == 1 ? 'match' : 'matches'}',
+                      if (pending > 0)
+                        'Checking $pending ${pending == 1 ? 'device' : 'devices'}…',
+                    ].join(' · '),
+                    style: theme.textTheme.bodySmall!
+                        .copyWith(color: colors.onSurfaceVariant),
+                  ),
+                  TextButton(
+                    onPressed: _reset,
+                    child: Text(FlowText.clear.of(context)),
+                  ),
+                ],
+              ),
             if (state.isLoading) ...[
               const SizedBox(height: 12),
               const LinearProgressIndicator(
@@ -282,37 +369,37 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
                       ScrollViewKeyboardDismissBehavior.onDrag,
                   slivers: [
                     toolbar,
-                    if (devices.isEmpty)
+                    if (devices.isNotEmpty)
+                      _inventory(devices,
+                          wide: wide, reorder: reorder, gutter: gutter)
+                    else if (!filtered)
                       SliverFillRemaining(
                           hasScrollBody: false,
-                          child: filtered
-                              ? EmptyState(
-                                  illustration: Icon(Icons.search_off_rounded,
-                                      size: 44, color: colors.primary),
-                                  title: FlowText.noMatches.of(context),
-                                  subtitle:
-                                      'Try another name, address, model or tag.',
-                                  action: TextButton(
-                                      onPressed: _reset,
-                                      child: Text(FlowText.clear.of(context))))
-                              : EmptyState(
-                                  illustration: const LabIllustration(),
-                                  action: demo
-                                      ? null
-                                      : Wrap(
-                                          alignment: WrapAlignment.center,
-                                          children: [actions]),
-                                  title: state.isLoading
-                                      ? 'Looking for devices'
-                                      : state.failedScan != null
-                                          ? 'Scan incomplete'
-                                          : FlowText.empty.of(context),
-                                  subtitle: state.isLoading
-                                      ? 'Checking the local network for Intel AMT.'
-                                      : 'Scan your management network or add a device by hostname or IP address.'))
-                    else
-                      _inventory(devices,
-                          wide: wide, reorder: reorder, gutter: gutter),
+                          child: EmptyState(
+                              illustration: const LabIllustration(),
+                              action: demo
+                                  ? null
+                                  : Wrap(
+                                      alignment: WrapAlignment.center,
+                                      children: [actions]),
+                              title: state.isLoading
+                                  ? 'Looking for devices'
+                                  : state.failedScan != null
+                                      ? 'Scan incomplete'
+                                      : FlowText.empty.of(context),
+                              subtitle: state.isLoading
+                                  ? 'Checking the local network for Intel AMT.'
+                                  : 'Scan your management network or add a device by hostname or IP address.'))
+                    else if (pending == 0)
+                      SliverToBoxAdapter(
+                          child: EmptyState(
+                              illustration: Icon(Icons.search_off_rounded,
+                                  size: 44, color: colors.primary),
+                              title: FlowText.noMatches.of(context),
+                              subtitle: 'Try a different search or filter.',
+                              action: TextButton(
+                                  onPressed: _reset,
+                                  child: Text(FlowText.clear.of(context))))),
                   ],
                 ),
               ))),

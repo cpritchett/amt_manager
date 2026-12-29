@@ -109,6 +109,9 @@ void main() {
       check('Atlas', 'Intel AMT', 'KVM enabled');
       check('Juniper', 'Intel AMT', 'KVM disabled');
       check('Beacon', 'Standard Manageability', 'No KVM');
+      await t.scrollUntilVisible(find.text('Workshop'), 120,
+          scrollable: find.byType(Scrollable).first);
+      await t.pumpAndSettle();
       check('Workshop', 'Profile unknown', null);
       expect(
           find.semantics

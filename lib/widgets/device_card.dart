@@ -95,13 +95,9 @@ class DeviceCard extends ConsumerWidget {
     final caps = check.value ?? const DeviceCapabilities();
     final profileName = localized(context,
         check.isLoading && !check.hasValue ? 'Checking…' : caps.profile.label);
-    final kvm = switch (caps.kvm) {
-      Availability.enabled => 'KVM enabled',
-      Availability.disabled => 'KVM disabled',
-      Availability.unsupported => 'No KVM',
-      Availability.unknown => null,
-    };
-    final kvmLabel = kvm == null ? null : localized(context, kvm);
+    final kvmLabel = caps.kvm == Availability.unknown
+        ? null
+        : localized(context, caps.kvm.kvmLabel);
     final profile = Text(profileName,
         style: (wide ? theme.textTheme.bodyMedium : theme.textTheme.bodySmall)!
             .copyWith(

@@ -28,6 +28,13 @@ class DeviceCapabilities {
 }
 
 extension AvailabilityPolicy on Availability {
+  String get kvmLabel => switch (this) {
+        Availability.enabled => 'KVM enabled',
+        Availability.disabled => 'KVM disabled',
+        Availability.unsupported => 'No KVM',
+        Availability.unknown => 'KVM unknown',
+      };
+
   bool get blocked =>
       this == Availability.unsupported || this == Availability.disabled;
 }

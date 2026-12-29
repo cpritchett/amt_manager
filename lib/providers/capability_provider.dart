@@ -21,7 +21,8 @@ final capabilityRelayProvider = Provider((ref) => RelayTrust.instance);
 // Cards and details share a request. Keep the result across row recycling
 // without retaining removed records or reusing it for a new scan or edit.
 final _observations = Provider((ref) => Expando<DeviceCapabilities>());
-final _checks = Provider((ref) => Pool(3));
+const maxCapabilityChecks = 3;
+final _checks = Provider((ref) => Pool(maxCapabilityChecks));
 
 final capabilitiesProvider = FutureProvider.autoDispose
     .family<DeviceCapabilities, AmtDevice>((ref, target) async {
