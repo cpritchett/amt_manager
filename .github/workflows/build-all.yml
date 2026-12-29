@@ -289,12 +289,12 @@ jobs:
       - name: Download all artifacts
         uses: actions/download-artifact@v5
       
-      # Mobile jobs produce unsigned verification builds only (see #19).
+      # The macOS app is ad hoc signed. Mobile builds are unsigned.
+      # Keep all three in Actions until owner signing is in place (#19, #20).
       - name: Create release
         uses: softprops/action-gh-release@v3
         with:
           files: |
-            amt_manager-macos/**/*
             amt_manager-linux/**/*
             amt_manager-windows/**/*
             amt_manager-relay-linux/**/*

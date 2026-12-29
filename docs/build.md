@@ -24,7 +24,7 @@ On Windows and Linux, run the Cargo command above before the Flutter release bui
 
 ## Android
 
-Use JDK 17, the Android SDK and its side-by-side NDK. Set `ANDROID_NDK_HOME` to the NDK directory when several versions are present. From the repository root, run
+Use JDK 17, the Android SDK with Command-line Tools and its side-by-side NDK. Set `ANDROID_NDK_HOME` to the NDK directory when several versions are present. From the repository root, run
 
 ```sh
 rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
@@ -32,6 +32,8 @@ cargo install cargo-ndk --version 4.1.2 --locked
 ./scripts/build-android-rust.sh
 flutter build apk --release
 ```
+
+To check the Android App Bundle locally, run `flutter build appbundle --release`. Flutter uses `apkanalyzer` from Command-line Tools to check the output in `build/app/outputs/bundle/release/`.
 
 The script targets API 24 and places the libraries under `android/app/src/main/jniLibs/`. Check `build/app/outputs/flutter-apk/app-release.apk` for `libamt_manager_core.so` under `lib/arm64-v8a/`, `lib/armeabi-v7a/` and `lib/x86_64/`. The release manifest needs Internet access for AMT and relay traffic. Android uses Flutter secure storage. The separate native keyring API reports that no Android backend is available.
 
