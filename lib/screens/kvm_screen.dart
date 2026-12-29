@@ -161,7 +161,13 @@ class _KvmScreenState extends ConsumerState<KvmScreen>
     try {
       final choice =
           await confirmPower(context, widget.device, demo: demo, inKvm: true);
-      if (_leaving || choice == null || current != _connection || _busy) return;
+      if (!mounted ||
+          _leaving ||
+          choice == null ||
+          current != _connection ||
+          _busy) {
+        return;
+      }
       if (demo) {
         if (current is SimulatedKvm) {
           setState(_input.reset);
@@ -169,8 +175,12 @@ class _KvmScreenState extends ConsumerState<KvmScreen>
         }
         return;
       }
-      final result = await sendPowerOnce(
-          widget.device, choice, ref.read(kvmPowerProvider));
+      final result = await sendPower(
+          context,
+          widget.device,
+          choice,
+          ref.read(kvmPowerProvider),
+          () => !_leaving && current == _connection && !_busy);
       if (!_leaving) _message(result);
     } finally {
       if (!_leaving) {

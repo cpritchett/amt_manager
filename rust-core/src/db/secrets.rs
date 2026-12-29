@@ -63,7 +63,7 @@ CREATE INDEX IF NOT EXISTS idx_devices_host ON devices(host);
 ///    - Windows: `%APPDATA%\amt_manager\`
 ///    - Linux: `$XDG_DATA_HOME/amt_manager/` or `~/.local/share/amt_manager/`
 /// 3. Current working directory as a last-resort fallback.
-fn default_db_path() -> PathBuf {
+pub(crate) fn default_db_path() -> PathBuf {
     if let Ok(path) = std::env::var("AMT_MANAGER_DB_PATH") {
         if !path.is_empty() {
             return PathBuf::from(path);

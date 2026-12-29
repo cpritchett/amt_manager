@@ -8,7 +8,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'db/secrets.dart';
 import 'frb_generated.dart';
-import 'frb_generated.io.dart' if (dart.library.js_interop) 'frb_generated.web.dart';
+import 'frb_generated.io.dart'
+    if (dart.library.js_interop) 'frb_generated.web.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 /// Main entrypoint of the Rust API
@@ -50,24 +51,28 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   static void dispose() => instance.disposeImpl();
 
   @override
-  ApiImplConstructor<RustLibApiImpl, RustLibWire> get apiImplConstructor => RustLibApiImpl.new;
+  ApiImplConstructor<RustLibApiImpl, RustLibWire> get apiImplConstructor =>
+      RustLibApiImpl.new;
 
   @override
-  WireConstructor<RustLibWire> get wireConstructor => RustLibWire.fromExternalLibrary;
+  WireConstructor<RustLibWire> get wireConstructor =>
+      RustLibWire.fromExternalLibrary;
 
   @override
   Future<void> executeRustInitializers() async {}
 
   @override
-  ExternalLibraryLoaderConfig get defaultExternalLibraryLoaderConfig => kDefaultExternalLibraryLoaderConfig;
+  ExternalLibraryLoaderConfig get defaultExternalLibraryLoaderConfig =>
+      kDefaultExternalLibraryLoaderConfig;
 
   @override
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => 1509181085;
+  int get rustContentHash => 1916127743;
 
-  static const kDefaultExternalLibraryLoaderConfig = ExternalLibraryLoaderConfig(
+  static const kDefaultExternalLibraryLoaderConfig =
+      ExternalLibraryLoaderConfig(
     stem: 'amt_manager_core',
     ioDirectory: 'rust-core/target/release/',
     webPrefix: 'pkg/',
@@ -78,14 +83,29 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
 abstract class RustLibApi extends BaseApi {
   Future<void> crateApiDeleteCredentials({required String deviceId});
 
-  Future<List<DeviceInfo>> crateApiDiscoverDevices({required BigInt timeoutSecs, String? range});
+  Future<List<DeviceInfo>> crateApiDiscoverDevices(
+      {required BigInt timeoutSecs, String? range});
 
-  Future<void> crateApiEndIderSession({required String host, required int port, required String username, required String password, required String sessionId});
+  Future<void> crateApiEndIderSession(
+      {required String host,
+      required int port,
+      required String username,
+      required String password,
+      required String sessionId});
 
-  Future<void> crateApiEndKvmSession({required String host, required int port, required String username, required String password, required String sessionId});
+  Future<void> crateApiEndKvmSession(
+      {required String host,
+      required int port,
+      required String username,
+      required String password,
+      required String sessionId});
 
   Future<void> crateApiEndSerialSession(
-      {required String host, required int port, required String username, required String password, required String sessionId});
+      {required String host,
+      required int port,
+      required String username,
+      required String password,
+      required String sessionId});
 
   Future<CredentialEntry?> crateApiGetCredentials({required String deviceId});
 
@@ -93,7 +113,8 @@ abstract class RustLibApi extends BaseApi {
 
   void crateApiH264SessionClose({required BigInt sessionId});
 
-  bool crateApiH264SessionFeed({required BigInt sessionId, required List<int> data});
+  bool crateApiH264SessionFeed(
+      {required BigInt sessionId, required List<int> data});
 
   DecodedVideoFrame? crateApiH264SessionNextFrame({required BigInt sessionId});
 
@@ -104,7 +125,11 @@ abstract class RustLibApi extends BaseApi {
   bool crateApiKvmIsClosed({required BigInt sessionId});
 
   Future<BigInt> crateApiKvmOpenSession(
-      {required String host, required String username, required String password, required bool useTls, String? certFingerprint});
+      {required String host,
+      required String username,
+      required String password,
+      required bool useTls,
+      String? certFingerprint});
 
   List<RfbVideoFrame> crateApiKvmRead({required BigInt sessionId});
 
@@ -112,30 +137,69 @@ abstract class RustLibApi extends BaseApi {
 
   Future<List<CredentialEntry>> crateApiListDevices();
 
-  Future<String> crateApiSaveCredentials({required String deviceId, required String username, required String password, String? certPem});
+  Future<String> crateApiPowerCommand(
+      {required String host,
+      required int port,
+      required String username,
+      required String password,
+      required bool useTls,
+      String? certificatePin,
+      required String requestId,
+      required String command,
+      String? retryOf});
+
+  Future<String> crateApiSaveCredentials(
+      {required String deviceId,
+      required String username,
+      required String password,
+      String? certPem});
 
   void crateApiSolClose({required BigInt sessionId});
 
   bool crateApiSolIsClosed({required BigInt sessionId});
 
   Future<BigInt> crateApiSolOpenSession(
-      {required String host, required String username, required String password, required bool useTls, String? certFingerprint});
+      {required String host,
+      required String username,
+      required String password,
+      required bool useTls,
+      String? certFingerprint});
 
   Uint8List crateApiSolRead({required BigInt sessionId});
 
   void crateApiSolWrite({required BigInt sessionId, required List<int> data});
 
   Future<IderSession> crateApiStartIderSession(
-      {required String deviceId, required String host, required int port, required String username, required String password, required String isoPath});
+      {required String deviceId,
+      required String host,
+      required int port,
+      required String username,
+      required String password,
+      required String isoPath});
 
   Future<KvmSession> crateApiStartKvmSession(
-      {required String deviceId, required String host, required int port, required String username, required String password, required bool useTls});
+      {required String deviceId,
+      required String host,
+      required int port,
+      required String username,
+      required String password,
+      required bool useTls});
 
   Future<SerialSession> crateApiStartSerialSession(
-      {required String deviceId, required String host, required int port, required String username, required String password, required int baudRate});
+      {required String deviceId,
+      required String host,
+      required int port,
+      required String username,
+      required String password,
+      required int baudRate});
 
   Future<DeviceInfo> crateApiTestConnection(
-      {required String host, required int port, required String username, required String password, required bool useTls, required bool skipCertCheck});
+      {required String host,
+      required int port,
+      required String username,
+      required String password,
+      required bool useTls,
+      required bool skipCertCheck});
 
   Future<WsmanResponse> crateApiWsmanRequest(
       {required String host,
@@ -164,7 +228,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       callFfi: (port_) {
         final serializer = SseSerializer(generalizedFrbRustBinding);
         sse_encode_String(deviceId, serializer);
-        pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 1, port: port_);
+        pdeCallFfi(generalizedFrbRustBinding, serializer,
+            funcId: 1, port: port_);
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_unit,
@@ -182,13 +247,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  Future<List<DeviceInfo>> crateApiDiscoverDevices({required BigInt timeoutSecs, String? range}) {
+  Future<List<DeviceInfo>> crateApiDiscoverDevices(
+      {required BigInt timeoutSecs, String? range}) {
     return handler.executeNormal(NormalTask(
       callFfi: (port_) {
         final serializer = SseSerializer(generalizedFrbRustBinding);
         sse_encode_u_64(timeoutSecs, serializer);
         sse_encode_opt_String(range, serializer);
-        pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 2, port: port_);
+        pdeCallFfi(generalizedFrbRustBinding, serializer,
+            funcId: 2, port: port_);
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_list_device_info,
@@ -207,7 +274,11 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   @override
   Future<void> crateApiEndIderSession(
-      {required String host, required int port, required String username, required String password, required String sessionId}) {
+      {required String host,
+      required int port,
+      required String username,
+      required String password,
+      required String sessionId}) {
     return handler.executeNormal(NormalTask(
       callFfi: (port_) {
         final serializer = SseSerializer(generalizedFrbRustBinding);
@@ -216,7 +287,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         sse_encode_String(username, serializer);
         sse_encode_String(password, serializer);
         sse_encode_String(sessionId, serializer);
-        pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 3, port: port_);
+        pdeCallFfi(generalizedFrbRustBinding, serializer,
+            funcId: 3, port: port_);
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_unit,
@@ -234,7 +306,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  Future<void> crateApiEndKvmSession({required String host, required int port, required String username, required String password, required String sessionId}) {
+  Future<void> crateApiEndKvmSession(
+      {required String host,
+      required int port,
+      required String username,
+      required String password,
+      required String sessionId}) {
     return handler.executeNormal(NormalTask(
       callFfi: (port_) {
         final serializer = SseSerializer(generalizedFrbRustBinding);
@@ -243,7 +320,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         sse_encode_String(username, serializer);
         sse_encode_String(password, serializer);
         sse_encode_String(sessionId, serializer);
-        pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 4, port: port_);
+        pdeCallFfi(generalizedFrbRustBinding, serializer,
+            funcId: 4, port: port_);
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_unit,
@@ -262,7 +340,11 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   @override
   Future<void> crateApiEndSerialSession(
-      {required String host, required int port, required String username, required String password, required String sessionId}) {
+      {required String host,
+      required int port,
+      required String username,
+      required String password,
+      required String sessionId}) {
     return handler.executeNormal(NormalTask(
       callFfi: (port_) {
         final serializer = SseSerializer(generalizedFrbRustBinding);
@@ -271,7 +353,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         sse_encode_String(username, serializer);
         sse_encode_String(password, serializer);
         sse_encode_String(sessionId, serializer);
-        pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 5, port: port_);
+        pdeCallFfi(generalizedFrbRustBinding, serializer,
+            funcId: 5, port: port_);
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_unit,
@@ -294,7 +377,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       callFfi: (port_) {
         final serializer = SseSerializer(generalizedFrbRustBinding);
         sse_encode_String(deviceId, serializer);
-        pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 6, port: port_);
+        pdeCallFfi(generalizedFrbRustBinding, serializer,
+            funcId: 6, port: port_);
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_opt_box_autoadd_credential_entry,
@@ -357,7 +441,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  bool crateApiH264SessionFeed({required BigInt sessionId, required List<int> data}) {
+  bool crateApiH264SessionFeed(
+      {required BigInt sessionId, required List<int> data}) {
     return handler.executeSync(SyncTask(
       callFfi: () {
         final serializer = SseSerializer(generalizedFrbRustBinding);
@@ -398,7 +483,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     ));
   }
 
-  TaskConstMeta get kCrateApiH264SessionNextFrameConstMeta => const TaskConstMeta(
+  TaskConstMeta get kCrateApiH264SessionNextFrameConstMeta =>
+      const TaskConstMeta(
         debugName: "h264_session_next_frame",
         argNames: ["sessionId"],
       );
@@ -473,7 +559,11 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   @override
   Future<BigInt> crateApiKvmOpenSession(
-      {required String host, required String username, required String password, required bool useTls, String? certFingerprint}) {
+      {required String host,
+      required String username,
+      required String password,
+      required bool useTls,
+      String? certFingerprint}) {
     return handler.executeNormal(NormalTask(
       callFfi: (port_) {
         final serializer = SseSerializer(generalizedFrbRustBinding);
@@ -482,7 +572,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         sse_encode_String(password, serializer);
         sse_encode_bool(useTls, serializer);
         sse_encode_opt_String(certFingerprint, serializer);
-        pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 14, port: port_);
+        pdeCallFfi(generalizedFrbRustBinding, serializer,
+            funcId: 14, port: port_);
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_u_64,
@@ -551,7 +642,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     return handler.executeNormal(NormalTask(
       callFfi: (port_) {
         final serializer = SseSerializer(generalizedFrbRustBinding);
-        pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 17, port: port_);
+        pdeCallFfi(generalizedFrbRustBinding, serializer,
+            funcId: 17, port: port_);
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_list_credential_entry,
@@ -569,7 +661,72 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  Future<String> crateApiSaveCredentials({required String deviceId, required String username, required String password, String? certPem}) {
+  Future<String> crateApiPowerCommand(
+      {required String host,
+      required int port,
+      required String username,
+      required String password,
+      required bool useTls,
+      String? certificatePin,
+      required String requestId,
+      required String command,
+      String? retryOf}) {
+    return handler.executeNormal(NormalTask(
+      callFfi: (port_) {
+        final serializer = SseSerializer(generalizedFrbRustBinding);
+        sse_encode_String(host, serializer);
+        sse_encode_u_16(port, serializer);
+        sse_encode_String(username, serializer);
+        sse_encode_String(password, serializer);
+        sse_encode_bool(useTls, serializer);
+        sse_encode_opt_String(certificatePin, serializer);
+        sse_encode_String(requestId, serializer);
+        sse_encode_String(command, serializer);
+        sse_encode_opt_String(retryOf, serializer);
+        pdeCallFfi(generalizedFrbRustBinding, serializer,
+            funcId: 18, port: port_);
+      },
+      codec: SseCodec(
+        decodeSuccessData: sse_decode_String,
+        decodeErrorData: sse_decode_String,
+      ),
+      constMeta: kCrateApiPowerCommandConstMeta,
+      argValues: [
+        host,
+        port,
+        username,
+        password,
+        useTls,
+        certificatePin,
+        requestId,
+        command,
+        retryOf
+      ],
+      apiImpl: this,
+    ));
+  }
+
+  TaskConstMeta get kCrateApiPowerCommandConstMeta => const TaskConstMeta(
+        debugName: "power_command",
+        argNames: [
+          "host",
+          "port",
+          "username",
+          "password",
+          "useTls",
+          "certificatePin",
+          "requestId",
+          "command",
+          "retryOf"
+        ],
+      );
+
+  @override
+  Future<String> crateApiSaveCredentials(
+      {required String deviceId,
+      required String username,
+      required String password,
+      String? certPem}) {
     return handler.executeNormal(NormalTask(
       callFfi: (port_) {
         final serializer = SseSerializer(generalizedFrbRustBinding);
@@ -577,7 +734,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         sse_encode_String(username, serializer);
         sse_encode_String(password, serializer);
         sse_encode_opt_String(certPem, serializer);
-        pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 18, port: port_);
+        pdeCallFfi(generalizedFrbRustBinding, serializer,
+            funcId: 19, port: port_);
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_String,
@@ -600,7 +758,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       callFfi: () {
         final serializer = SseSerializer(generalizedFrbRustBinding);
         sse_encode_u_64(sessionId, serializer);
-        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 19)!;
+        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 20)!;
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_unit,
@@ -623,7 +781,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       callFfi: () {
         final serializer = SseSerializer(generalizedFrbRustBinding);
         sse_encode_u_64(sessionId, serializer);
-        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 20)!;
+        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 21)!;
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_bool,
@@ -642,7 +800,11 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   @override
   Future<BigInt> crateApiSolOpenSession(
-      {required String host, required String username, required String password, required bool useTls, String? certFingerprint}) {
+      {required String host,
+      required String username,
+      required String password,
+      required bool useTls,
+      String? certFingerprint}) {
     return handler.executeNormal(NormalTask(
       callFfi: (port_) {
         final serializer = SseSerializer(generalizedFrbRustBinding);
@@ -651,7 +813,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         sse_encode_String(password, serializer);
         sse_encode_bool(useTls, serializer);
         sse_encode_opt_String(certFingerprint, serializer);
-        pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 21, port: port_);
+        pdeCallFfi(generalizedFrbRustBinding, serializer,
+            funcId: 22, port: port_);
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_u_64,
@@ -674,7 +837,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       callFfi: () {
         final serializer = SseSerializer(generalizedFrbRustBinding);
         sse_encode_u_64(sessionId, serializer);
-        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 22)!;
+        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 23)!;
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_list_prim_u_8_strict,
@@ -698,7 +861,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         final serializer = SseSerializer(generalizedFrbRustBinding);
         sse_encode_u_64(sessionId, serializer);
         sse_encode_list_prim_u_8_loose(data, serializer);
-        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 23)!;
+        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 24)!;
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_unit,
@@ -717,7 +880,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   @override
   Future<IderSession> crateApiStartIderSession(
-      {required String deviceId, required String host, required int port, required String username, required String password, required String isoPath}) {
+      {required String deviceId,
+      required String host,
+      required int port,
+      required String username,
+      required String password,
+      required String isoPath}) {
     return handler.executeNormal(NormalTask(
       callFfi: (port_) {
         final serializer = SseSerializer(generalizedFrbRustBinding);
@@ -727,7 +895,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         sse_encode_String(username, serializer);
         sse_encode_String(password, serializer);
         sse_encode_String(isoPath, serializer);
-        pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 24, port: port_);
+        pdeCallFfi(generalizedFrbRustBinding, serializer,
+            funcId: 25, port: port_);
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_ider_session,
@@ -741,12 +910,24 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   TaskConstMeta get kCrateApiStartIderSessionConstMeta => const TaskConstMeta(
         debugName: "start_ider_session",
-        argNames: ["deviceId", "host", "port", "username", "password", "isoPath"],
+        argNames: [
+          "deviceId",
+          "host",
+          "port",
+          "username",
+          "password",
+          "isoPath"
+        ],
       );
 
   @override
   Future<KvmSession> crateApiStartKvmSession(
-      {required String deviceId, required String host, required int port, required String username, required String password, required bool useTls}) {
+      {required String deviceId,
+      required String host,
+      required int port,
+      required String username,
+      required String password,
+      required bool useTls}) {
     return handler.executeNormal(NormalTask(
       callFfi: (port_) {
         final serializer = SseSerializer(generalizedFrbRustBinding);
@@ -756,7 +937,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         sse_encode_String(username, serializer);
         sse_encode_String(password, serializer);
         sse_encode_bool(useTls, serializer);
-        pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 25, port: port_);
+        pdeCallFfi(generalizedFrbRustBinding, serializer,
+            funcId: 26, port: port_);
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_kvm_session,
@@ -770,12 +952,24 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   TaskConstMeta get kCrateApiStartKvmSessionConstMeta => const TaskConstMeta(
         debugName: "start_kvm_session",
-        argNames: ["deviceId", "host", "port", "username", "password", "useTls"],
+        argNames: [
+          "deviceId",
+          "host",
+          "port",
+          "username",
+          "password",
+          "useTls"
+        ],
       );
 
   @override
   Future<SerialSession> crateApiStartSerialSession(
-      {required String deviceId, required String host, required int port, required String username, required String password, required int baudRate}) {
+      {required String deviceId,
+      required String host,
+      required int port,
+      required String username,
+      required String password,
+      required int baudRate}) {
     return handler.executeNormal(NormalTask(
       callFfi: (port_) {
         final serializer = SseSerializer(generalizedFrbRustBinding);
@@ -785,7 +979,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         sse_encode_String(username, serializer);
         sse_encode_String(password, serializer);
         sse_encode_u_32(baudRate, serializer);
-        pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 26, port: port_);
+        pdeCallFfi(generalizedFrbRustBinding, serializer,
+            funcId: 27, port: port_);
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_serial_session,
@@ -799,12 +994,24 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   TaskConstMeta get kCrateApiStartSerialSessionConstMeta => const TaskConstMeta(
         debugName: "start_serial_session",
-        argNames: ["deviceId", "host", "port", "username", "password", "baudRate"],
+        argNames: [
+          "deviceId",
+          "host",
+          "port",
+          "username",
+          "password",
+          "baudRate"
+        ],
       );
 
   @override
   Future<DeviceInfo> crateApiTestConnection(
-      {required String host, required int port, required String username, required String password, required bool useTls, required bool skipCertCheck}) {
+      {required String host,
+      required int port,
+      required String username,
+      required String password,
+      required bool useTls,
+      required bool skipCertCheck}) {
     return handler.executeNormal(NormalTask(
       callFfi: (port_) {
         final serializer = SseSerializer(generalizedFrbRustBinding);
@@ -814,7 +1021,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         sse_encode_String(password, serializer);
         sse_encode_bool(useTls, serializer);
         sse_encode_bool(skipCertCheck, serializer);
-        pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 27, port: port_);
+        pdeCallFfi(generalizedFrbRustBinding, serializer,
+            funcId: 28, port: port_);
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_device_info,
@@ -828,7 +1036,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   TaskConstMeta get kCrateApiTestConnectionConstMeta => const TaskConstMeta(
         debugName: "test_connection",
-        argNames: ["host", "port", "username", "password", "useTls", "skipCertCheck"],
+        argNames: [
+          "host",
+          "port",
+          "username",
+          "password",
+          "useTls",
+          "skipCertCheck"
+        ],
       );
 
   @override
@@ -856,21 +1071,44 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         sse_encode_String(resourceUri, serializer);
         sse_encode_opt_String(bodyXml, serializer);
         sse_encode_opt_list_list_String(selectors, serializer);
-        pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 28, port: port_);
+        pdeCallFfi(generalizedFrbRustBinding, serializer,
+            funcId: 29, port: port_);
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_wsman_response,
         decodeErrorData: sse_decode_String,
       ),
       constMeta: kCrateApiWsmanRequestConstMeta,
-      argValues: [host, port, username, password, useTls, certificatePin, action, resourceUri, bodyXml, selectors],
+      argValues: [
+        host,
+        port,
+        username,
+        password,
+        useTls,
+        certificatePin,
+        action,
+        resourceUri,
+        bodyXml,
+        selectors
+      ],
       apiImpl: this,
     ));
   }
 
   TaskConstMeta get kCrateApiWsmanRequestConstMeta => const TaskConstMeta(
         debugName: "wsman_request",
-        argNames: ["host", "port", "username", "password", "useTls", "certificatePin", "action", "resourceUri", "bodyXml", "selectors"],
+        argNames: [
+          "host",
+          "port",
+          "username",
+          "password",
+          "useTls",
+          "certificatePin",
+          "action",
+          "resourceUri",
+          "bodyXml",
+          "selectors"
+        ],
       );
 
   @protected
@@ -901,7 +1139,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   CredentialEntry dco_decode_credential_entry(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 6) throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
+    if (arr.length != 6)
+      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
     return CredentialEntry(
       id: dco_decode_String(arr[0]),
       deviceId: dco_decode_String(arr[1]),
@@ -916,7 +1155,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   DecodedVideoFrame dco_decode_decoded_video_frame(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 5) throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
+    if (arr.length != 5)
+      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
     return DecodedVideoFrame(
       width: dco_decode_u_32(arr[0]),
       height: dco_decode_u_32(arr[1]),
@@ -930,7 +1170,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   DeviceInfo dco_decode_device_info(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 13) throw Exception('unexpected arr length: expect 13 but see ${arr.length}');
+    if (arr.length != 13)
+      throw Exception('unexpected arr length: expect 13 but see ${arr.length}');
     return DeviceInfo(
       id: dco_decode_String(arr[0]),
       host: dco_decode_String(arr[1]),
@@ -964,7 +1205,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   IderSession dco_decode_ider_session(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 4) throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
     return IderSession(
       sessionId: dco_decode_String(arr[0]),
       deviceId: dco_decode_String(arr[1]),
@@ -977,7 +1219,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   KvmSession dco_decode_kvm_session(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 4) throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
     return KvmSession(
       sessionId: dco_decode_String(arr[0]),
       deviceId: dco_decode_String(arr[1]),
@@ -1041,7 +1284,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  DecodedVideoFrame? dco_decode_opt_box_autoadd_decoded_video_frame(dynamic raw) {
+  DecodedVideoFrame? dco_decode_opt_box_autoadd_decoded_video_frame(
+      dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_box_autoadd_decoded_video_frame(raw);
   }
@@ -1056,7 +1300,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   RfbVideoFrame dco_decode_rfb_video_frame(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 4) throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
     return RfbVideoFrame(
       width: dco_decode_u_32(arr[0]),
       height: dco_decode_u_32(arr[1]),
@@ -1069,7 +1314,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   SerialSession dco_decode_serial_session(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 4) throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
     return SerialSession(
       sessionId: dco_decode_String(arr[0]),
       deviceId: dco_decode_String(arr[1]),
@@ -1112,7 +1358,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   WsmanResponse dco_decode_wsman_response(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 3) throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    if (arr.length != 3)
+      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
     return WsmanResponse(
       xml: dco_decode_String(arr[0]),
       fault: dco_decode_opt_String(arr[1]),
@@ -1134,13 +1381,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  CredentialEntry sse_decode_box_autoadd_credential_entry(SseDeserializer deserializer) {
+  CredentialEntry sse_decode_box_autoadd_credential_entry(
+      SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_credential_entry(deserializer));
   }
 
   @protected
-  DecodedVideoFrame sse_decode_box_autoadd_decoded_video_frame(SseDeserializer deserializer) {
+  DecodedVideoFrame sse_decode_box_autoadd_decoded_video_frame(
+      SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_decoded_video_frame(deserializer));
   }
@@ -1154,18 +1403,30 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_password = sse_decode_opt_String(deserializer);
     var var_certPem = sse_decode_opt_String(deserializer);
     var var_createdAt = sse_decode_i_64(deserializer);
-    return CredentialEntry(id: var_id, deviceId: var_deviceId, username: var_username, password: var_password, certPem: var_certPem, createdAt: var_createdAt);
+    return CredentialEntry(
+        id: var_id,
+        deviceId: var_deviceId,
+        username: var_username,
+        password: var_password,
+        certPem: var_certPem,
+        createdAt: var_createdAt);
   }
 
   @protected
-  DecodedVideoFrame sse_decode_decoded_video_frame(SseDeserializer deserializer) {
+  DecodedVideoFrame sse_decode_decoded_video_frame(
+      SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_width = sse_decode_u_32(deserializer);
     var var_height = sse_decode_u_32(deserializer);
     var var_rgba = sse_decode_list_prim_u_8_strict(deserializer);
     var var_sequence = sse_decode_u_64(deserializer);
     var var_keyframe = sse_decode_bool(deserializer);
-    return DecodedVideoFrame(width: var_width, height: var_height, rgba: var_rgba, sequence: var_sequence, keyframe: var_keyframe);
+    return DecodedVideoFrame(
+        width: var_width,
+        height: var_height,
+        rgba: var_rgba,
+        sequence: var_sequence,
+        keyframe: var_keyframe);
   }
 
   @protected
@@ -1219,7 +1480,11 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_deviceId = sse_decode_String(deserializer);
     var var_isoPath = sse_decode_String(deserializer);
     var var_status = sse_decode_String(deserializer);
-    return IderSession(sessionId: var_sessionId, deviceId: var_deviceId, isoPath: var_isoPath, status: var_status);
+    return IderSession(
+        sessionId: var_sessionId,
+        deviceId: var_deviceId,
+        isoPath: var_isoPath,
+        status: var_status);
   }
 
   @protected
@@ -1229,7 +1494,11 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_deviceId = sse_decode_String(deserializer);
     var var_wsUrl = sse_decode_String(deserializer);
     var var_rtcConfig = sse_decode_opt_String(deserializer);
-    return KvmSession(sessionId: var_sessionId, deviceId: var_deviceId, wsUrl: var_wsUrl, rtcConfig: var_rtcConfig);
+    return KvmSession(
+        sessionId: var_sessionId,
+        deviceId: var_deviceId,
+        wsUrl: var_wsUrl,
+        rtcConfig: var_rtcConfig);
   }
 
   @protected
@@ -1245,7 +1514,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  List<CredentialEntry> sse_decode_list_credential_entry(SseDeserializer deserializer) {
+  List<CredentialEntry> sse_decode_list_credential_entry(
+      SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
 
     var len_ = sse_decode_i_32(deserializer);
@@ -1295,7 +1565,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  List<RfbVideoFrame> sse_decode_list_rfb_video_frame(SseDeserializer deserializer) {
+  List<RfbVideoFrame> sse_decode_list_rfb_video_frame(
+      SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
 
     var len_ = sse_decode_i_32(deserializer);
@@ -1318,7 +1589,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  CredentialEntry? sse_decode_opt_box_autoadd_credential_entry(SseDeserializer deserializer) {
+  CredentialEntry? sse_decode_opt_box_autoadd_credential_entry(
+      SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
 
     if (sse_decode_bool(deserializer)) {
@@ -1329,7 +1601,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  DecodedVideoFrame? sse_decode_opt_box_autoadd_decoded_video_frame(SseDeserializer deserializer) {
+  DecodedVideoFrame? sse_decode_opt_box_autoadd_decoded_video_frame(
+      SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
 
     if (sse_decode_bool(deserializer)) {
@@ -1340,7 +1613,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  List<List<String>>? sse_decode_opt_list_list_String(SseDeserializer deserializer) {
+  List<List<String>>? sse_decode_opt_list_list_String(
+      SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
 
     if (sse_decode_bool(deserializer)) {
@@ -1357,7 +1631,11 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_height = sse_decode_u_32(deserializer);
     var var_rgba = sse_decode_list_prim_u_8_strict(deserializer);
     var var_sequence = sse_decode_u_64(deserializer);
-    return RfbVideoFrame(width: var_width, height: var_height, rgba: var_rgba, sequence: var_sequence);
+    return RfbVideoFrame(
+        width: var_width,
+        height: var_height,
+        rgba: var_rgba,
+        sequence: var_sequence);
   }
 
   @protected
@@ -1367,7 +1645,11 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_deviceId = sse_decode_String(deserializer);
     var var_baudRate = sse_decode_u_32(deserializer);
     var var_status = sse_decode_String(deserializer);
-    return SerialSession(sessionId: var_sessionId, deviceId: var_deviceId, baudRate: var_baudRate, status: var_status);
+    return SerialSession(
+        sessionId: var_sessionId,
+        deviceId: var_deviceId,
+        baudRate: var_baudRate,
+        status: var_status);
   }
 
   @protected
@@ -1421,19 +1703,22 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  void sse_encode_box_autoadd_credential_entry(CredentialEntry self, SseSerializer serializer) {
+  void sse_encode_box_autoadd_credential_entry(
+      CredentialEntry self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_credential_entry(self, serializer);
   }
 
   @protected
-  void sse_encode_box_autoadd_decoded_video_frame(DecodedVideoFrame self, SseSerializer serializer) {
+  void sse_encode_box_autoadd_decoded_video_frame(
+      DecodedVideoFrame self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_decoded_video_frame(self, serializer);
   }
 
   @protected
-  void sse_encode_credential_entry(CredentialEntry self, SseSerializer serializer) {
+  void sse_encode_credential_entry(
+      CredentialEntry self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_String(self.id, serializer);
     sse_encode_String(self.deviceId, serializer);
@@ -1444,7 +1729,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  void sse_encode_decoded_video_frame(DecodedVideoFrame self, SseSerializer serializer) {
+  void sse_encode_decoded_video_frame(
+      DecodedVideoFrame self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_u_32(self.width, serializer);
     sse_encode_u_32(self.height, serializer);
@@ -1511,7 +1797,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  void sse_encode_list_credential_entry(List<CredentialEntry> self, SseSerializer serializer) {
+  void sse_encode_list_credential_entry(
+      List<CredentialEntry> self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_i_32(self.length, serializer);
     for (final item in self) {
@@ -1520,7 +1807,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  void sse_encode_list_device_info(List<DeviceInfo> self, SseSerializer serializer) {
+  void sse_encode_list_device_info(
+      List<DeviceInfo> self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_i_32(self.length, serializer);
     for (final item in self) {
@@ -1529,7 +1817,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  void sse_encode_list_list_String(List<List<String>> self, SseSerializer serializer) {
+  void sse_encode_list_list_String(
+      List<List<String>> self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_i_32(self.length, serializer);
     for (final item in self) {
@@ -1538,21 +1827,25 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  void sse_encode_list_prim_u_8_loose(List<int> self, SseSerializer serializer) {
+  void sse_encode_list_prim_u_8_loose(
+      List<int> self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_i_32(self.length, serializer);
-    serializer.buffer.putUint8List(self is Uint8List ? self : Uint8List.fromList(self));
+    serializer.buffer
+        .putUint8List(self is Uint8List ? self : Uint8List.fromList(self));
   }
 
   @protected
-  void sse_encode_list_prim_u_8_strict(Uint8List self, SseSerializer serializer) {
+  void sse_encode_list_prim_u_8_strict(
+      Uint8List self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_i_32(self.length, serializer);
     serializer.buffer.putUint8List(self);
   }
 
   @protected
-  void sse_encode_list_rfb_video_frame(List<RfbVideoFrame> self, SseSerializer serializer) {
+  void sse_encode_list_rfb_video_frame(
+      List<RfbVideoFrame> self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_i_32(self.length, serializer);
     for (final item in self) {
@@ -1571,7 +1864,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  void sse_encode_opt_box_autoadd_credential_entry(CredentialEntry? self, SseSerializer serializer) {
+  void sse_encode_opt_box_autoadd_credential_entry(
+      CredentialEntry? self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
 
     sse_encode_bool(self != null, serializer);
@@ -1581,7 +1875,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  void sse_encode_opt_box_autoadd_decoded_video_frame(DecodedVideoFrame? self, SseSerializer serializer) {
+  void sse_encode_opt_box_autoadd_decoded_video_frame(
+      DecodedVideoFrame? self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
 
     sse_encode_bool(self != null, serializer);
@@ -1591,7 +1886,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  void sse_encode_opt_list_list_String(List<List<String>>? self, SseSerializer serializer) {
+  void sse_encode_opt_list_list_String(
+      List<List<String>>? self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
 
     sse_encode_bool(self != null, serializer);
@@ -1601,7 +1897,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  void sse_encode_rfb_video_frame(RfbVideoFrame self, SseSerializer serializer) {
+  void sse_encode_rfb_video_frame(
+      RfbVideoFrame self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_u_32(self.width, serializer);
     sse_encode_u_32(self.height, serializer);

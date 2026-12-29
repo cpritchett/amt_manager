@@ -1,3 +1,4 @@
+import 'package:amt_manager/services/amt_service.dart';
 import 'dart:async';
 
 import 'package:amt_manager/models/device.dart';
@@ -72,9 +73,9 @@ void main() {
         sessions.add(session);
         return session;
       }),
-      kvmPowerProvider.overrideWithValue((device, command) async {
+      kvmPowerProvider.overrideWithValue((device, command, retryOf) async {
         requests.add((device, command));
-        return true;
+        return const PowerResult('accepted');
       }),
     ], child: MaterialApp(home: KvmScreen(device: device))));
     await tester.tap(find.text('Start KVM'));

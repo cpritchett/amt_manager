@@ -275,8 +275,8 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
     }
     setState(() => _sending = true);
     try {
-      _showMessage(
-          await sendPowerOnce(target, choice, ref.read(kvmPowerProvider)));
+      _showMessage(await sendPower(context, target, choice,
+          ref.read(kvmPowerProvider), () => mounted && target.id == device.id));
     } finally {
       if (mounted) setState(() => _sending = false);
     }

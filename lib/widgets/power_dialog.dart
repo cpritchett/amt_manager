@@ -1,3 +1,4 @@
+import '../services/amt_service.dart';
 import '../services/recovery.dart';
 import 'flow_text.dart';
 import 'package:material_ui/material_ui.dart';
@@ -68,19 +69,105 @@ enum PowerChoice {
   bool get forced => this == restart || this == off;
 }
 
-// A transport timeout cannot establish whether the device applied a write.
-Future<String> sendPowerOnce(AmtDevice target, PowerChoice choice,
-    Future<bool> Function(AmtDevice, String) send) async {
+typedef PowerSender = Future<PowerResult> Function(AmtDevice, String, String?);
+
+Future<PowerResult> _submit(PowerSender send, AmtDevice target, String command,
+    [String? retryOf]) async {
   try {
-    final accepted =
-        await send(target, choice.command).timeout(const Duration(seconds: 30));
-    if (accepted) return 'Request sent to ${target.name}';
-    return 'Power request rejected by ${target.name}. Check the device state.';
-  } catch (e) {
-    final reason = Failure.from(e);
-    if ([Failure.denied, Failure.trust, Failure.cancelled].contains(reason)) {
-      return '${target.name} · ${reason.message}';
-    }
-    return 'Power outcome unknown for ${target.name}. Check the device before sending another request.';
+    return await send(target, command, retryOf)
+        .timeout(const Duration(seconds: 40));
+  } catch (error) {
+    return switch (Failure.from(error)) {
+      Failure.denied => const PowerResult('denied'),
+      Failure.trust || Failure.cancelled => const PowerResult('trust'),
+      _ => const PowerResult('unknown'),
+    };
   }
+}
+
+String _message(AmtDevice target, PowerResult result) {
+  final name = target.name;
+  return switch (result.outcome) {
+    'accepted' =>
+      result.replayed ? 'Already sent to $name' : 'Request sent to $name',
+    'rejected' || 'invalid' => 'Power request rejected for $name.',
+    'denied' => '$name · ${Failure.denied.message}',
+    'trust' => '$name · ${Failure.trust.message}',
+    'pending' || 'busy' => 'A power request is in progress for $name.',
+    'conflict' => 'Request changed for $name. Check the device again.',
+    _ =>
+      'Power outcome unknown for $name. Check the device before sending another request.',
+  };
+}
+
+Future<String> sendPower(BuildContext context, AmtDevice target,
+    PowerChoice choice, PowerSender send, bool Function() current) async {
+  final result = await _submit(send, target, choice.command);
+  final message = _message(target, result);
+  if (!context.mounted ||
+      !current() ||
+      !['unknown', 'checkRequired'].contains(result.outcome)) {
+    return message;
+  }
+
+  final check = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      scrollable: true,
+      title: Text('Check ${target.name}?'),
+      content: Text(result.outcome == 'unknown'
+          ? 'The device may have acted before the reply was lost. Check its current power state without sending another command.'
+          : 'A previous request may already have taken effect. Check the current power state first.'),
+      actions: [
+        TextButton(
+            autofocus: true,
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(FlowText.cancel.of(ctx))),
+        FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Check power state')),
+      ],
+    ),
+  );
+  if (check != true || !context.mounted || !current()) return message;
+  final observed = await _submit(send, target, 'Status');
+  if (!context.mounted || !current()) return message;
+  if (observed.outcome != 'observed' || observed.state == null) {
+    return 'Could not check ${target.name}. No retry sent.';
+  }
+  final state = switch (observed.state) {
+    2 => 'On',
+    8 => 'Off',
+    _ => 'Power state ${observed.state}',
+  };
+  final summary = '${target.name} · $state';
+  if (observed.retryOf == null) return '$summary. No retry sent.';
+  final retry = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      scrollable: true,
+      title: Text(summary),
+      content: Text(
+          '${target.ipAddress}:${target.managementPort}\n\nThis reading cannot confirm what happened earlier. Send a new request?\n\n${choice.effect}'),
+      actions: [
+        TextButton(
+            autofocus: true,
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(FlowText.cancel.of(ctx))),
+        FilledButton(
+            style: choice.forced
+                ? FilledButton.styleFrom(
+                    backgroundColor: Theme.of(ctx).colorScheme.error,
+                    foregroundColor: Theme.of(ctx).colorScheme.onError)
+                : null,
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text('Retry · ${choice.label}')),
+      ],
+    ),
+  );
+  if (retry != true || !context.mounted || !current()) {
+    return '$summary. No retry sent.';
+  }
+  return _message(
+      target, await _submit(send, target, choice.command, observed.retryOf));
 }

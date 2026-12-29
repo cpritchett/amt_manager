@@ -251,29 +251,49 @@ void main() {
     expect(t.takeException(), isNull);
   });
 
-  test('ambiguous device replies never report a confirmed power result', () {
-    expect(powerAcknowledged(200, null), isTrue);
-    expect(powerAcknowledged(500, 'Not supported'), isFalse);
-    expect(() => powerAcknowledged(503, null), throwsA(Failure.unknown));
+  test('a response must match its request', () {
     expect(
-        () => powerAcknowledged(200, 'e:TimedOut'), throwsA(Failure.timeout));
-    expect(() => powerAcknowledged(500, 'Timeout'), throwsA(Failure.timeout));
+        () => PowerResult.decode(
+            '{"requestId":"other","outcome":"accepted"}', 'mine'),
+        throwsA(Failure.unknown));
   });
 
-  testWidgets('uncertain power result never triggers an automatic retry',
-      (t) async {
-    var sends = 0;
-    final pending = Completer<bool>();
-    final result = sendPowerOnce(host(2), PowerChoice.restart, (device, cmd) {
-      sends++;
-      return pending.future;
+  for (final decision in ['cancel', 'unavailable', 'retry']) {
+    testWidgets('lost power reply and $decision', (t) async {
+      await t.pumpWidget(const MaterialApp(home: Scaffold()));
+      final calls = <(String, String?)>[];
+      final pending = Completer<PowerResult>();
+      final result = sendPower(
+          t.element(find.byType(Scaffold)), host(2), PowerChoice.restart,
+          (device, cmd, retryOf) async {
+        calls.add((cmd, retryOf));
+        if (calls.length == 1) return pending.future;
+        if (cmd == 'Status') {
+          return decision == 'unavailable'
+              ? const PowerResult('unavailable')
+              : const PowerResult('observed', state: 2, retryOf: 'original');
+        }
+        return const PowerResult('accepted');
+      }, () => true);
+      await t.pump(const Duration(seconds: 41));
+      await t.pumpAndSettle();
+      pending.complete(const PowerResult('accepted'));
+      expect(calls, [('ForceRestart', null)]);
+      await t.tap(find.text('Check power state'));
+      await t.pumpAndSettle();
+      expect(calls.last, ('Status', null));
+      if (decision != 'unavailable') {
+        expect(find.text('Node 2 · On'), findsOneWidget);
+        await t.tap(find
+            .text(decision == 'retry' ? 'Retry · Force restart' : 'Cancel'));
+        await t.pumpAndSettle();
+      }
+      expect(await result,
+          contains(decision == 'retry' ? 'Request sent' : 'No retry sent'));
+      expect(calls.length, decision == 'retry' ? 3 : 2);
+      if (decision == 'retry') expect(calls.last, ('ForceRestart', 'original'));
     });
-    await t.pump(const Duration(seconds: 31));
-    expect(await result, contains('outcome unknown for Node 2'));
-    pending.complete(true);
-    await t.pump();
-    expect(sends, 1);
-  });
+  }
 
   testWidgets(
       'navigate inventory, credentials, confirmation and console through the semantics tree',

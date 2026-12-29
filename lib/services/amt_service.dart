@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:uuid/uuid.dart';
 
 import '../bridge/api.dart';
 import '../bridge/frb_generated.dart';
@@ -58,20 +59,22 @@ Future<String> _readLeaf(AmtDevice device) async {
   }
 }
 
-/// Only a definite SOAP rejection or a successful transport response can
-/// resolve a request. An acknowledgement does not verify final power state.
-bool powerAcknowledged(int status, String? fault) {
-  if (status == 401 || status == 403) throw Failure.denied;
-  if (status == 408 ||
-      status == 504 ||
-      (fault != null &&
-          RegExp(r'time[ -]?d?[ -]?out', caseSensitive: false)
-              .hasMatch(fault))) {
-    throw Failure.timeout;
+class PowerResult {
+  const PowerResult(this.outcome,
+      {this.state, this.retryOf, this.replayed = false});
+  final String outcome;
+  final int? state;
+  final String? retryOf;
+  final bool replayed;
+
+  factory PowerResult.decode(String body, String requestId) {
+    final data = jsonDecode(body) as Map<String, dynamic>;
+    if (data['requestId'] != requestId) throw Failure.unknown;
+    return PowerResult(data['outcome'] as String,
+        state: data['powerState'] as int?,
+        retryOf: data['retryOf'] as String?,
+        replayed: data['replayed'] == true);
   }
-  if (fault != null && fault.trim().isNotEmpty) return false;
-  if (status < 200 || status >= 300) throw Failure.unknown;
-  return true;
 }
 
 /// Service for WSMAN communication with AMT devices
@@ -414,70 +417,46 @@ class AmtService {
     return response.statusCode == 200;
   }
 
-  /// Power-manage a device via WS-MAN RequestState on AMT_PowerService.
-  ///
-  /// [powerState] is one of `On`, `Off`, `ForceOff`, `GracefulShutdown`,
-  /// `ForceRestart`, `Nmi`, `Sleep`, `Hibernate`, `MasterBusReset`.
-  Future<bool> powerAction(AmtDevice device, String powerState) async {
-    const powerUri =
-        'http://intel.com/wbem/wscim/1/amt-schema/1/AMT_PowerService';
-    final body = '<e:RequestState>'
-        '<w:SelectorSet>'
-        '<w:Selector Name="PowerState">$powerState</w:Selector>'
-        '</w:SelectorSet>'
-        '</e:RequestState>';
-
-    final password = await _storage.getPassword(device.id);
-    if (password == null) {
-      throw Exception('No credentials found for device ${device.name}');
-    }
-
+  /// A fresh ID represents one deliberate action. Never resend raw SOAP.
+  Future<PowerResult> powerAction(
+      AmtDevice device, String command, String? retryOf) async {
+    final requestId = const Uuid().v4();
     if (RustLib.instance.initialized) {
-      final pinned = await verifiedDevicePin(_storage, device);
+      final password = await _storage.getPassword(device.id);
+      if (password == null) throw Failure.denied;
       final credential = await _storage.getCredential(device.id);
-      final username = credential?.username ?? 'admin';
-
-      final response = await wsmanRequest(
+      final response = await powerCommand(
         host: device.ipAddress,
         port: device.managementPort,
-        username: username,
+        username: credential?.username ?? 'admin',
         password: password,
         useTls: device.useTls,
-        certificatePin: pinned,
-        action: 'RequestState',
-        resourceUri: powerUri,
-        bodyXml: body,
+        certificatePin: await verifiedDevicePin(_storage, device),
+        requestId: requestId,
+        command: command,
+        retryOf: retryOf,
       );
-      return powerAcknowledged(response.status, response.fault);
+      return PowerResult.decode(response, requestId);
     }
 
     final relayUrl = await _storage.getRelayServerUrl();
-    if (relayUrl == null) {
-      throw Exception('No relay server configured');
-    }
-
+    if (relayUrl == null) throw Failure.relay;
     final client = await RelayTrust.instance.clientFor(relayUrl);
     try {
       final response = await client
           .post(
-            Uri.parse('$relayUrl/api/wsman/proxy'),
+            Uri.parse('$relayUrl/api/power'),
             headers: await _storage.relayHeaders(),
             body: jsonEncode({
               'deviceId': device.id,
-              'action': 'RequestState@$powerUri',
-              'body': body,
+              'requestId': requestId,
+              'command': command,
+              'retryOf': retryOf
             }),
           )
           .timeout(const Duration(seconds: 25));
       Failure.checkRelay(response.statusCode);
-
-      final decoded = jsonDecode(response.body) as Map<String, dynamic>;
-      if (decoded['status'] == 'ok') return true;
-      if (decoded['status'] == 'fault' && decoded['fault'] is String) {
-        return powerAcknowledged(
-            response.statusCode, decoded['fault'] as String);
-      }
-      throw Failure.relay;
+      return PowerResult.decode(response.body, requestId);
     } finally {
       client.close();
     }
