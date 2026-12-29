@@ -12,6 +12,27 @@ cargo clippy --locked --manifest-path rust-core/Cargo.toml --all-targets -- -D w
 cargo clippy --locked --manifest-path relay-server/Cargo.toml --all-targets -- -D warnings
 ```
 
+## Pull request checks
+
+The [quality workflow](https://github.com/nlistgarten/amt_manager/blob/main/.github/workflows/quality.yml) runs on Ubuntu for PRs to `main`, pushes to `main` and manual runs. It checks workflow syntax, runs Flutter analysis, checks both Rust crates with Clippy, and runs the Rust core suite. It also runs the three tests that need a simulator or a live relay. The platform workflow runs the relay suite.
+
+On PRs, **Review dependency changes** checks for new high or critical advisories in dependencies GitHub recognizes, including development tools. Inspect the job summary and update the affected package or its parent. If the graph is unavailable, ask the maintainer to check the repository’s dependency graph settings. Keep full lockfile scans for vulnerabilities disclosed after a merge.
+
+### Reproduce the loopback checks
+
+On Linux or macOS, use the [documented simulator checkout](simulator.md) and leave port 26992 free. From the app root, set `AMTSIM_SRC` to that checkout and use Go 1.27.5, Rust 1.101.0 and Flutter 3.50.4 to match CI.
+
+```sh
+export CARGO_TARGET_DIR="$PWD/build/loopback"
+flutter pub get --enforce-lockfile
+cargo build --locked --manifest-path rust-core/Cargo.toml
+cargo build --locked --manifest-path relay-server/Cargo.toml
+go -C "$AMTSIM_SRC" build -mod=readonly -o "$CARGO_TARGET_DIR/amtsim" ./cmd/amtsim
+bash scripts/check-loopback.sh "$CARGO_TARGET_DIR/amtsim"
+```
+
+The script starts a fresh simulator on loopback and stops it on exit. The Rust probe reads identity and power. Flutter loads the debug bridge, checks how the client handles missing profile data and exercises relay certificate replacement. Unknown profile and KVM resource messages are expected from the simulator. These checks cannot qualify physical AMT hardware.
+
 ## Check relay certificate renewal
 
 From the repository root on macOS or Linux, run the relay tests above to check the generated leaf, CA intermediate chain, restart and overload handling. Then test the app against a real, disposable HTTPS listener.
