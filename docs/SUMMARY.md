@@ -1,0 +1,25 @@
+# Summary
+
+[Start here](index.md)
+
+# Using AMT Manager
+
+- [Offline desktop](demo.md)
+- [First device](homelab.md)
+- [Remote consoles](console.md)
+- [Power and recovery](power.md)
+
+# Running a relay
+
+- [Setup and backup](relay.md)
+- [API reference](api.md)
+
+# Development
+
+- [Build the app](build.md)
+- [Tests and contributions](testing.md)
+- [AMT simulator](simulator.md)
+- [Accessibility checks](interaction-checks.md)
+- [Builds and releases](releases.md)
+- [Publish the handbook](publishing.md)
+- [Roadmap](roadmap.md)

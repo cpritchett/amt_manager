@@ -1,0 +1,21 @@
+# Try the offline desktop
+
+Use the [build guide](build.md) to prepare your machine. From the repository root, run
+
+```sh
+flutter pub get
+flutter run -d macos -t lib/demo.dart
+```
+
+Substitute a configured target from `flutter devices` if needed. The demo skips discovery, saved credentials and Rust initialization. The platform build may still compile the Rust library.
+
+Open **Atlas → KVM → Start KVM**. Enable **Keyboard** and **Mouse** and click inside the display. Use sample text because anyone watching can see what you type.
+
+![Offline desktop with Notes, Sketch and Terminal](images/kvm.png)
+
+1. Write a line in **Notes**. Click **Terminal** in the dock and enter `cat notes.txt`. Try `help` or `hostname`. The built-in commands cannot access your shell or files.
+2. Open **Sketch**. Choose a color with keys 1–5, drag to draw and press Backspace to undo a stroke.
+3. Drag a title bar to move a window. Use Tab to switch apps and the square button to resize a window.
+4. Choose **Power** to simulate a shutdown, power on or restart. Only this desktop changes.
+
+**Reconnect** starts a fresh session in view-only mode. Reconnecting, stopping or leaving discards the desktop. For a protocol test, run the separate [AMT simulator](simulator.md).

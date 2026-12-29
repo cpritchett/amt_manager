@@ -1,0 +1,28 @@
+# Connect your first device
+
+Start with a provisioned Intel AMT controller and a management network you administer. For a trial without network traffic, use the [demo](demo.md).
+
+## Choose a path
+
+The regular app tries to load the Rust core at startup. When available, it can contact devices directly, including serial and KVM over TLS redirection. If loading fails, the app falls back to the [relay](relay.md). A relay needs network access to the controller. On a phone, `localhost` points to the phone itself.
+
+## Add and verify a machine
+
+<img src="images/device.png" width="230" alt="Phone showing the controller address and management actions" align="right">
+
+1. After [building](build.md), run `flutter run -d macos -t lib/main.dart`. Discovery starts immediately.
+2. If discovery misses a different VLAN, choose **Add device**. Enter a reachable address such as `nuc01.mgmt.home.arpa`. Keep TLS enabled. Check routing and the configured port, typically 16993 for HTTPS.
+3. Open the device. Compare the SHA-256 certificate fingerprint with an independently verified value before approving it. If it changes, pause and confirm the replacement through your management channel.
+4. Set credentials and verify the target name and address. Start with a read. Coordinate any [power action](power.md) or [console session](console.md) with the operator.
+
+<br clear="right">
+
+## Find it again
+
+**Online** means the controller responded. **Unverified** includes saved machines outside the most recent scan. Search by name, address, tag, model or firmware. Clear filters and search to drag a device illustration into a new position in the full inventory.
+
+## Protect local data
+
+The Flutter app stores device IDs and usernames in plaintext in `amt_credentials.db` in its documents directory. Passwords and certificate PEM fields use AES-256-GCM. The master key normally uses the OS keychain. If that fails, the fallback may store the key in the same database. Treat the entire file and backups as credentials. The relay token uses secure storage separately.
+
+The native store uses `amt_secrets.db` in the platform app-data directory, with encrypted fields and a keyring key. `AMT_MANAGER_DB_PATH` overrides the file path. Restrict access to these directories and the [power journal](power.md).
