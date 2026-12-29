@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:amt_manager/models/device.dart';
 import 'package:amt_manager/providers/device_provider.dart';
-import 'package:amt_manager/screens/device_inventory_screen.dart';
+import 'package:amt_manager/screens/device_detail_screen.dart';
+import 'package:amt_manager/widgets/device_inventory_section.dart';
 import 'package:amt_manager/services/device_inventory.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -137,27 +139,78 @@ void main() {
     }
   });
 
-  testWidgets('demo severity filtering and refreshing stay offline',
+  final device = AmtDevice(
+      id: 'fixture',
+      name: 'Demo',
+      ipAddress: '192.0.2.1',
+      amtVersion: '16.1',
+      lastSeen: DateTime.utc(2025));
+  for (final width in [1180.0, 390.0]) {
+    testWidgets('device facts, filter and refresh share a route at $width',
+        (tester) async {
+      tester.view.physicalSize = Size(width, 860);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(ProviderScope(
+          overrides: [demoModeProvider.overrideWithValue(true)],
+          child: MaterialApp(home: DeviceDetailScreen(device: device))));
+      await tester.pumpAndSettle();
+      expect(find.text('Device information'), findsOneWidget);
+      expect(find.text('Intel Core i7-12700T'), findsOneWidget);
+      expect(find.text('Boot settings'), findsOneWidget);
+      expect(find.text('System boot'), findsOneWidget);
+      final filter = find.text('Severity 8');
+      await tester.ensureVisible(filter);
+      await tester.pumpAndSettle();
+      await tester.tap(filter);
+      await tester.pumpAndSettle();
+      expect(find.text('System boot'), findsNothing);
+      expect(find.text('Temperature'), findsOneWidget);
+      final refresh = find.byTooltip('Refresh inventory');
+      await tester.ensureVisible(refresh);
+      await tester.pumpAndSettle();
+      await tester.tap(refresh);
+      await tester.pumpAndSettle();
+      expect(find.text('System boot'), findsOneWidget);
+      expect(tester.state<NavigatorState>(find.byType(Navigator)).canPop(),
+          isFalse);
+    });
+  }
+
+  testWidgets('inventory loading and failure keep the device usable',
       (tester) async {
-    tester.view.physicalSize = const Size(1180, 950);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
-    final device = AmtDevice(
-        id: 'fixture',
-        name: 'Demo',
-        ipAddress: '192.0.2.1',
-        lastSeen: DateTime.utc(2025));
-    await tester.pumpWidget(ProviderScope(
-        overrides: [demoModeProvider.overrideWithValue(true)],
-        child: MaterialApp(home: DeviceInventoryScreen(device: device))));
+    final loading = Completer<DeviceInventory>();
+    var calls = 0;
+    await tester.pumpWidget(ProviderScope(overrides: [
+      demoModeProvider.overrideWithValue(true),
+      inventoryProvider(device).overrideWith((ref) async {
+        if (++calls == 1) return loading.future;
+        if (calls == 3) throw StateError('private details');
+        return DeviceInventory.demo('16.1');
+      }),
+    ], child: MaterialApp(home: DeviceDetailScreen(device: device))));
+    await tester.pump();
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    expect(find.text('Device information'), findsOneWidget);
+    loading.completeError(StateError('private details'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Could not refresh inventory'), findsOneWidget);
+    expect(find.textContaining('private details'), findsNothing);
+    expect(find.text('KVM'), findsOneWidget);
+    await tester.ensureVisible(find.text('Try again'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Try again'));
     await tester.pumpAndSettle();
     expect(find.text('System boot'), findsOneWidget);
-    await tester.tap(find.text('Severity 8'));
+    expect(calls, 2);
+    final refresh = find.byTooltip('Refresh inventory');
+    await tester.ensureVisible(refresh);
     await tester.pumpAndSettle();
-    expect(find.text('System boot'), findsNothing);
-    expect(find.text('Temperature'), findsOneWidget);
-    await tester.tap(find.byTooltip('Refresh inventory'));
+    await tester.tap(refresh);
     await tester.pumpAndSettle();
+    expect(calls, 3);
+    expect(find.text('Showing the previous reading.'), findsOneWidget);
     expect(find.text('System boot'), findsOneWidget);
+    expect(find.textContaining('private details'), findsNothing);
   });
 }

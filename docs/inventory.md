@@ -1,8 +1,8 @@
 # Hardware and device events
 
-Open a device and choose **Hardware & events**. Use **Refresh inventory** to repeat the reads. In the offline demo, open Atlas and choose **Severity 8** to isolate the temperature event. All demo values are synthetic.
+Open a device and scroll below **Device information** to **Hardware & events**. The read-only sections load on the same page. Use **Refresh inventory** to repeat the reads. In the offline demo, open Atlas and choose **Severity 8** to isolate the temperature event. All demo values are synthetic.
 
-The screen uses the existing direct or HTTPS relay connection. Approve the device or relay certificate and configure credentials first. Use matching app and relay versions for event log selectors. The app shows the transport and local refresh time. Returning to the list drops the snapshot. A failed refresh can leave an older reading on screen with a warning.
+The inventory uses the existing direct or HTTPS relay connection. Approve the device or relay certificate and configure credentials first. Use matching app and relay versions for event log selectors. The app shows the transport and local refresh time. Returning to the list drops the snapshot. A failed refresh can leave an older reading on screen with a warning.
 
 ## Reading the results
 

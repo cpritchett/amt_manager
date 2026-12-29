@@ -150,7 +150,18 @@ void main() {
     expect(relay.actions, hasLength(2));
     await t.pumpWidget(wrap(DeviceDetailScreen(device: device)));
     await t.pumpAndSettle();
-    expect(relay.actions, hasLength(2));
+    // Opening details adds only the six inventory reads. The row's two
+    // capability requests are still shared with the detail page.
+    expect(
+        relay.actions.skip(2).map((a) => a.split('/').last),
+        unorderedEquals([
+          'CIM_SoftwareIdentity',
+          'CIM_BIOSElement',
+          'CIM_Processor',
+          'CIM_PhysicalMemory',
+          'AMT_BootSettingData',
+          'AMT_MessageLog',
+        ]));
     standardProfile = false;
     await t.tap(find.byTooltip('Refresh capabilities'));
     await t.pumpAndSettle();
@@ -343,7 +354,14 @@ void main() {
     pending.complete(redirect(32768));
     await t.pumpAndSettle();
     expect(enabled(t, 'Terminal'), isTrue);
-    expect(relay.actions, hasLength(2));
+    expect(
+        relay.actions.map((a) => a.split('/').last),
+        unorderedEquals([
+          'CIM_SoftwareIdentity',
+          'CIM_RegisteredProfile',
+          'AMT_RedirectionService',
+        ]));
+    expect(find.textContaining('Could not refresh inventory'), findsOneWidget);
   });
 
   testWidgets('leaving during a probe stops subsequent reads', (t) async {
@@ -354,7 +372,8 @@ void main() {
     await t.pumpWidget(const SizedBox());
     pending.complete(full);
     await t.pumpAndSettle();
-    expect(relay.actions, hasLength(1));
+    expect(relay.actions.map((a) => a.split('/').last),
+        unorderedEquals(['CIM_RegisteredProfile', 'CIM_SoftwareIdentity']));
     expect(t.takeException(), isNull);
   });
 

@@ -9,6 +9,7 @@ import '../providers/storage_provider.dart';
 import '../services/device_inventory.dart';
 import '../services/device_reads.dart';
 
+// A timeout should offer a manual retry instead of starting more device reads.
 final inventoryProvider = FutureProvider.autoDispose
     .family<DeviceInventory, AmtDevice>((ref, target) async {
   if (ref.watch(demoModeProvider)) {
@@ -30,10 +31,10 @@ final inventoryProvider = FutureProvider.autoDispose
   } finally {
     session.close();
   }
-});
+}, retry: (attempt, error) => null);
 
-class DeviceInventoryScreen extends ConsumerWidget {
-  const DeviceInventoryScreen({super.key, required this.device});
+class DeviceInventorySection extends ConsumerWidget {
+  const DeviceInventorySection({super.key, required this.device});
   final AmtDevice device;
 
   @override
@@ -44,83 +45,72 @@ class DeviceInventoryScreen extends ConsumerWidget {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     void refresh() => ref.invalidate(provider);
-    return Scaffold(
-      appBar: AppBar(
-          title: Text(device.name, overflow: TextOverflow.ellipsis),
-          actions: [
-            IconButton(
-                tooltip: 'Refresh inventory',
-                onPressed: state.isLoading ? null : refresh,
-                icon: const Icon(Icons.refresh)),
-            const SizedBox(width: 8),
-          ]),
-      body: SafeArea(
-          child: Align(
-        alignment: Alignment.topCenter,
-        child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 1050),
-            child: ListView(
-                padding: const EdgeInsets.fromLTRB(18, 24, 18, 36),
-                children: [
-                  Text('Hardware & events',
-                      style: theme.textTheme.headlineSmall
-                          ?.copyWith(fontWeight: FontWeight.bold)),
-                  const SizedBox(height: 6),
-                  if (snapshot != null)
-                    Text(
-                        '${snapshot.origin}  ·  ${DateFormat('MMM d, HH:mm:ss').format(snapshot.at.toLocal())} local',
-                        style: theme.textTheme.bodyMedium
-                            ?.copyWith(color: colors.onSurfaceVariant)),
-                  const SizedBox(height: 18),
-                  if (state.isLoading)
-                    const LinearProgressIndicator(
-                        semanticsLabel: 'Reading device inventory'),
-                  if (state.hasError)
-                    Card(
-                        child: Padding(
-                            padding: const EdgeInsets.all(20),
-                            child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  const Text(
-                                      'Could not refresh inventory. Check connectivity, credentials and certificate approval.'),
-                                  if (snapshot != null)
-                                    const Text('Showing the previous reading.'),
-                                  TextButton(
-                                      onPressed: refresh,
-                                      child: const Text('Try again')),
-                                ]))),
-                  if (snapshot != null)
-                    LayoutBuilder(builder: (context, box) {
-                      final facts = Column(children: [
-                        _panel(context, 'Hardware', Icons.memory_rounded,
-                            snapshot.hardware),
-                        const SizedBox(height: 14),
-                        _panel(context, 'Boot settings',
-                            Icons.settings_power_rounded, snapshot.boot,
-                            note:
-                                'Read only. These flags do not establish the permanent boot order or confirm a one-time override.'),
-                      ]);
-                      final events =
-                          _Events(key: ValueKey(snapshot), snapshot: snapshot);
-                      if (box.maxWidth >= 810 &&
-                          MediaQuery.textScalerOf(context).scale(14) < 20) {
-                        return Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Expanded(child: facts),
-                              const SizedBox(width: 16),
-                              Expanded(child: events),
-                            ]);
-                      }
-                      return Column(children: [
-                        facts,
-                        const SizedBox(height: 14),
-                        events
-                      ]);
-                    }),
-                ])),
-      )),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(children: [
+          Expanded(
+              child: Semantics(
+                  header: true,
+                  child: Text('Hardware & events',
+                      style: theme.textTheme.titleLarge
+                          ?.copyWith(fontWeight: FontWeight.bold)))),
+          IconButton(
+            tooltip: 'Refresh inventory',
+            onPressed: state.isLoading ? null : refresh,
+            icon: const Icon(Icons.refresh_rounded),
+          ),
+        ]),
+        if (snapshot != null)
+          Text(
+            '${snapshot.origin}  ·  ${DateFormat('MMM d, HH:mm:ss').format(snapshot.at.toLocal())} local',
+            style: theme.textTheme.bodyMedium
+                ?.copyWith(color: colors.onSurfaceVariant),
+          ),
+        const SizedBox(height: 16),
+        if (state.isLoading)
+          const LinearProgressIndicator(
+              semanticsLabel: 'Reading device inventory'),
+        if (state.hasError)
+          Card(
+              child: Padding(
+                  padding: const EdgeInsets.all(20),
+                  child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                            'Could not refresh inventory. Check connectivity, credentials and certificate approval.'),
+                        if (snapshot != null)
+                          const Text('Showing the previous reading.'),
+                        TextButton(
+                            onPressed: refresh, child: const Text('Try again')),
+                      ]))),
+        if (snapshot != null)
+          LayoutBuilder(builder: (context, box) {
+            final facts = Column(children: [
+              _panel(
+                  context, 'Hardware', Icons.memory_rounded, snapshot.hardware),
+              const SizedBox(height: 14),
+              _panel(context, 'Boot settings', Icons.settings_power_rounded,
+                  snapshot.boot,
+                  note:
+                      'Read only. These flags do not establish the permanent boot order or confirm a one-time override.'),
+            ]);
+            final events = _Events(key: ValueKey(snapshot), snapshot: snapshot);
+            if (box.maxWidth >= 810 &&
+                MediaQuery.textScalerOf(context).scale(14) < 20) {
+              return Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(flex: 6, child: facts),
+                    const SizedBox(width: 20),
+                    Expanded(flex: 5, child: events),
+                  ]);
+            }
+            return Column(
+                children: [facts, const SizedBox(height: 14), events]);
+          }),
+      ],
     );
   }
 
