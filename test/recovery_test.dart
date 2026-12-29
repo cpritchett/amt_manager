@@ -161,6 +161,35 @@ void main() {
     await t.pumpAndSettle();
   }
 
+  testWidgets(
+      'inventory find shortcuts focus search and select the previous query',
+      (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1140, 520);
+    addTearDown(t.view.reset);
+    await t.pumpWidget(const OfflineDemo());
+    await t.pumpAndSettle();
+    final field = find.byType(TextField);
+    Future<void> findDevice(LogicalKeyboardKey modifier) async {
+      await t.sendKeyDownEvent(modifier);
+      await press(t, LogicalKeyboardKey.keyF);
+      await t.sendKeyUpEvent(modifier);
+      await t.pumpAndSettle();
+      expect(t.widget<TextField>(field).focusNode!.hasFocus, isTrue);
+      expect(field.hitTestable(), findsOneWidget);
+    }
+
+    await t.drag(find.text('Atlas'), const Offset(0, -240));
+    await t.pumpAndSettle();
+    await findDevice(LogicalKeyboardKey.controlLeft);
+    await t.enterText(field, 'Atlas');
+    await t.pumpAndSettle();
+    await findDevice(LogicalKeyboardKey.metaLeft);
+    expect(t.widget<TextField>(field).controller!.selection,
+        const TextSelection(baseOffset: 0, extentOffset: 5));
+    expect(find.text('Nightingale'), findsNothing);
+  });
+
   for (final width in [390.0, 1140.0]) {
     testWidgets(
         'profile and KVM filters compose with search and status at $width',
@@ -477,6 +506,20 @@ void main() {
     await activate('^Cancel');
     await activate('^KVM');
     expect(find.semantics.byLabel('Start KVM'), findsOneWidget);
+  });
+
+  testWidgets('offline label stays visible on a narrow phone with large type',
+      (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(390, 844);
+    t.platformDispatcher.textScaleFactorTestValue = 1.8;
+    addTearDown(t.view.reset);
+    addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+    await t.pumpWidget(const OfflineDemo());
+    await t.pumpAndSettle();
+    expect(find.text('Offline demo').hitTestable(), findsOneWidget);
+    expect(find.bySemanticsLabel('AMT Manager'), findsOneWidget);
+    expect(t.takeException(), isNull);
   });
 
   testWidgets('expanded locale on a narrow phone with large text', (t) async {

@@ -1,6 +1,23 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
+/// Keep the demo warning readable when accessibility text displaces the title.
+class OfflineLabel extends StatelessWidget {
+  const OfflineLabel({super.key});
+
+  @override
+  Widget build(BuildContext context) => ConstrainedBox(
+        constraints:
+            BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * .6),
+        child: Text('Offline demo',
+            textAlign: TextAlign.end,
+            style: Theme.of(context)
+                .textTheme
+                .labelLarge!
+                .copyWith(color: Colors.white)),
+      );
+}
+
 class RackMark extends StatelessWidget {
   const RackMark({super.key});
 
