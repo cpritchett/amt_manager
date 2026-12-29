@@ -29,17 +29,23 @@ The match count updates as checks finish. **KVM unknown** includes devices whose
 
 ## Save a view
 
-<img src="images/views.png" width="218" alt="Switching between Remote consoles and Media lab in the saved views menu" align="right">
+<img src="images/views.png" width="218" alt="Media lab is selected and the home icon marks Remote consoles as the launch default" align="right">
 
 1. Set your filters and search text. For example, choose **Intel AMT** and **KVM enabled**.
 2. Select **Save view** beside **Devices**, enter a name such as **Remote consoles**, then choose **Save**.
-3. Open the view name to switch views or return to **All devices**. After you clear the filters or restart the app, open **Saved views** to get back to your list.
+3. Open the view name to switch views or return to **All devices**. After you clear the filters, open **Saved views** to get back to your list.
 
 An asterisk next to a view name means you changed a filter or the search text. Choose **Update view** to keep those changes, **Save as new view** to keep both versions, or reselect the original view to discard the changes. To rename or delete a view, select it and open its menu again.
 
 Views use the current inventory, so newly added machines can appear automatically. The app stores view names, search text and filters locally in its configuration database. Keep sensitive information out of these fields.
 
 <br clear="right">
+
+## Choose a launch view
+
+Select a saved view, open its menu again and choose **Make default**. A home icon marks the view that opens at launch. The checkmark shows which view you’re using now. If the name has an asterisk, update the view or reselect it before making it the default.
+
+Switching views or clearing filters leaves your launch choice alone. Renaming or updating the default keeps it as your launch view. To start with **All devices** again, select the default and choose **Clear default**. Deleting the default has the same effect at the next launch.
 
 ## Protect local data
 
