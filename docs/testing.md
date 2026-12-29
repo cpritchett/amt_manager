@@ -12,6 +12,18 @@ cargo clippy --locked --manifest-path rust-core/Cargo.toml --all-targets -- -D w
 cargo clippy --locked --manifest-path relay-server/Cargo.toml --all-targets -- -D warnings
 ```
 
+## Check relay certificate renewal
+
+From the repository root on macOS or Linux, run the relay tests above to check the generated leaf, CA intermediate chain, restart and overload handling. Then test the app against a real, disposable HTTPS listener.
+
+```sh
+cargo build --locked --manifest-path relay-server/Cargo.toml
+AMT_TEST_RELAY="$PWD/relay-server/target/debug/amt_manager-relay" \
+  flutter test test/relay_identity_test.dart
+```
+
+The fixture creates temporary identities on loopback, refuses an unconfirmed leaf, restarts, replaces the certificate and requires explicit reapproval. It does not read your relay settings.
+
 ## Choose a test
 
 | Change | Evidence |
