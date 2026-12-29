@@ -1,9 +1,10 @@
-import '../services/recovery.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+
 import '../models/device.dart';
+import '../services/amt_service.dart';
 import '../services/discovery_service.dart';
 import '../services/manual_device_service.dart';
-import '../services/amt_service.dart';
+import '../services/recovery.dart';
 import '../services/storage_service.dart';
 
 /// Only the standalone demo entry point overrides this flag.

@@ -1,11 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:http/http.dart' as http;
-import '../services/recovery.dart';
-import '../widgets/flow_text.dart';
-
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 import 'package:xterm/xterm.dart';
@@ -14,8 +11,12 @@ import '../bridge/api.dart' as bridge;
 import '../bridge/frb_generated.dart';
 import '../models/device.dart';
 import '../providers/device_provider.dart';
+import '../services/amt_service.dart';
+import '../services/recovery.dart';
 import '../services/relay_trust.dart';
 import '../services/storage_service.dart';
+import '../widgets/certificate_dialog.dart';
+import '../widgets/flow_text.dart';
 
 /// Terminal screen for Serial-over-LAN (SOL).
 ///
@@ -31,20 +32,25 @@ import '../services/storage_service.dart';
 class TerminalScreen extends ConsumerStatefulWidget {
   final String deviceId;
 
-  const TerminalScreen({super.key, required this.deviceId});
+  final StorageService? storage;
+  final RelayTrust? relay;
+  const TerminalScreen(
+      {super.key, required this.deviceId, this.storage, this.relay});
 
   @override
   ConsumerState<TerminalScreen> createState() => _TerminalScreenState();
 }
 
 class _TerminalScreenState extends ConsumerState<TerminalScreen> {
-  final StorageService _storage = StorageService();
+  late final StorageService _storage = widget.storage ?? StorageService();
+  late final RelayTrust _relay = widget.relay ?? RelayTrust.instance;
   late Terminal _terminal;
   late TerminalController _controller;
   WebSocketChannel? _wsChannel;
   StreamSubscription<dynamic>? _subscription;
   Future<void> Function()? _stopRelay;
   Failure? _failure;
+  CertificatePinRequiredException? _review;
   int _attempt = 0;
   bool _current(int attempt) => mounted && attempt == _attempt;
   bool _isConnected = false;
@@ -94,6 +100,7 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
     setState(() {
       _isConnecting = true;
       _failure = null;
+      _review = null;
     });
     try {
       await (RustLib.instance.initialized
@@ -102,6 +109,7 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
           .timeout(const Duration(seconds: 30));
     } catch (e) {
       if (_current(attempt)) {
+        if (e is CertificatePinRequiredException) _review = e;
         _lost(Failure.from(e, viaRelay: !RustLib.instance.initialized));
       }
     } finally {
@@ -139,9 +147,7 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
       username: username,
       password: password,
       useTls: device.useTls,
-      certFingerprint: device.certFingerprint.isNotEmpty
-          ? device.certFingerprint
-          : await _storage.getDeviceCertFingerprint(widget.deviceId),
+      certFingerprint: await verifiedDevicePin(_storage, device),
     );
 
     if (!_current(attempt)) {
@@ -186,7 +192,7 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
     final url = await _storage.getRelayServerUrl();
     if (url == null) throw Failure.relay;
     final headers = await _storage.relayHeaders();
-    final client = await RelayTrust.instance.clientFor(url);
+    final client = await _relay.clientFor(url);
     if (!_current(attempt)) {
       client.close();
       return;
@@ -216,7 +222,7 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
     final ticket = Uri.parse(data['wsUrl'] as String);
     final uri = Uri.parse(url.replaceFirst('http', 'ws'))
         .replace(path: '/ws/serial', queryParameters: ticket.queryParameters);
-    final channel = await RelayTrust.instance.connectWebSocket(uri);
+    final channel = await _relay.connectWebSocket(uri);
     if (!_current(attempt)) {
       await channel.sink.close();
       return;
@@ -357,6 +363,12 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
               child: Padding(
                   padding: const EdgeInsets.all(12),
                   child: Text(localized(context, _failure!.message)))),
+        if (_review case final review?)
+          TextButton(
+              onPressed: () => showCertificateDialog(context,
+                  device: review.device,
+                  observedFingerprint: review.observedFingerprint),
+              child: const Text('Review certificate')),
         Expanded(
             child: TerminalView(
           _terminal,

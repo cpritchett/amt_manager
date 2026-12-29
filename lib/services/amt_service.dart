@@ -1,10 +1,13 @@
-import 'recovery.dart';
 import 'dart:convert';
 import 'dart:io';
+
 import 'package:crypto/crypto.dart';
+
 import '../bridge/api.dart';
 import '../bridge/frb_generated.dart';
 import '../models/device.dart';
+
+import 'recovery.dart';
 import 'relay_trust.dart';
 import 'storage_service.dart';
 
@@ -28,62 +31,30 @@ class CertificatePinRequiredException implements Exception {
       'Open Certificate details and confirm fingerprint $observedFingerprint';
 }
 
-Future<void> _verifyDirectDevicePin(
-  StorageService storage,
-  AmtDevice device,
-) async {
-  if (!device.useTls) {
-    return;
-  }
+/// A fresh observation may trigger a trust prompt, but cannot replace a pin.
+Future<String?> verifiedDevicePin(StorageService storage, AmtDevice device,
+    {Future<String> Function(AmtDevice)? observe}) async {
+  if (!device.useTls) return null;
   final pinned = await storage.getDevicePin(device.id);
-  if (pinned == null || pinned.isEmpty) {
-    final socket = await SecureSocket.connect(
-      device.ipAddress,
-      device.managementPort,
-      onBadCertificate: (_) => true,
-    );
-    try {
-      final cert = socket.peerCertificate;
-      if (cert == null) {
-        throw Exception('No peer certificate presented by ${device.name}');
-      }
-      final observed = sha256
-          .convert(cert.der)
-          .bytes
-          .map((b) => b.toRadixString(16).padLeft(2, '0'))
-          .join()
-          .toUpperCase();
-      await storage.setDeviceCertFingerprint(device.id, observed);
-      throw CertificatePinRequiredException(device, observed);
-    } finally {
-      await socket.close();
-    }
+  final observed = _normalizeFingerprint(await (observe ?? _readLeaf)(device));
+  if (!RegExp(r'^[A-F0-9]{64}$').hasMatch(observed)) throw Failure.trust;
+  if (pinned == null || _normalizeFingerprint(pinned) != observed) {
+    await storage.setDeviceCertFingerprint(device.id, observed);
+    throw CertificatePinRequiredException(device, observed);
   }
+  return _normalizeFingerprint(pinned).toLowerCase();
+}
 
+Future<String> _readLeaf(AmtDevice device) async {
   final socket = await SecureSocket.connect(
-    device.ipAddress,
-    device.managementPort,
-    onBadCertificate: (_) => true,
-  );
+      device.ipAddress, device.managementPort,
+      timeout: const Duration(seconds: 10), onBadCertificate: (_) => true);
   try {
     final cert = socket.peerCertificate;
-    if (cert == null) {
-      throw Exception('No peer certificate presented by ${device.name}');
-    }
-    final observed = sha256
-        .convert(cert.der)
-        .bytes
-        .map((b) => b.toRadixString(16).padLeft(2, '0'))
-        .join()
-        .toUpperCase();
-    if (_normalizeFingerprint(pinned) != observed) {
-      throw Exception(
-        'Certificate pin mismatch for ${device.name}: expected '
-        '${_normalizeFingerprint(pinned)}, observed $observed',
-      );
-    }
+    if (cert == null) throw Failure.trust;
+    return sha256.convert(cert.der).toString();
   } finally {
-    await socket.close();
+    socket.destroy();
   }
 }
 
@@ -201,10 +172,9 @@ class AmtService {
     String? overrideUsername,
   }) async {
     try {
-      await _verifyDirectDevicePin(_storage, device);
+      final pinned = await verifiedDevicePin(_storage, device);
       final credential = await _storage.getCredential(device.id);
       final username = overrideUsername ?? credential?.username ?? 'admin';
-      final pinned = await _storage.getDevicePin(device.id);
 
       final info = await testConnection(
         host: device.ipAddress,
@@ -279,10 +249,9 @@ class AmtService {
     }
 
     if (RustLib.instance.initialized) {
-      await _verifyDirectDevicePin(_storage, device);
+      final pinned = await verifiedDevicePin(_storage, device);
       final credential = await _storage.getCredential(device.id);
       final username = credential?.username ?? 'admin';
-      final pinned = await _storage.getDevicePin(device.id);
 
       final response = await wsmanRequest(
         host: device.ipAddress,
@@ -334,10 +303,9 @@ class AmtService {
     }
 
     if (RustLib.instance.initialized) {
-      await _verifyDirectDevicePin(_storage, device);
+      final pinned = await verifiedDevicePin(_storage, device);
       final credential = await _storage.getCredential(device.id);
       final username = credential?.username ?? 'admin';
-      final pinned = await _storage.getDevicePin(device.id);
 
       final response = await wsmanRequest(
         host: device.ipAddress,
@@ -393,10 +361,9 @@ class AmtService {
     }
 
     if (RustLib.instance.initialized) {
-      await _verifyDirectDevicePin(_storage, device);
+      final pinned = await verifiedDevicePin(_storage, device);
       final credential = await _storage.getCredential(device.id);
       final username = credential?.username ?? 'admin';
-      final pinned = await _storage.getDevicePin(device.id);
 
       final response = await wsmanRequest(
         host: device.ipAddress,
@@ -450,10 +417,9 @@ class AmtService {
     }
 
     if (RustLib.instance.initialized) {
-      await _verifyDirectDevicePin(_storage, device);
+      final pinned = await verifiedDevicePin(_storage, device);
       final credential = await _storage.getCredential(device.id);
       final username = credential?.username ?? 'admin';
-      final pinned = await _storage.getDevicePin(device.id);
 
       final response = await wsmanRequest(
         host: device.ipAddress,
@@ -529,7 +495,7 @@ class AmtService {
   /// server on mobile platforms.
   Future<Map<String, dynamic>> startKvm(AmtDevice device) async {
     if (RustLib.instance.initialized) {
-      await _verifyDirectDevicePin(_storage, device);
+      await verifiedDevicePin(_storage, device);
       final password = await _storage.getPassword(device.id);
       if (password == null) {
         throw Exception('No credentials found for device ${device.name}');
@@ -575,7 +541,7 @@ class AmtService {
   /// Stop a KVM session
   Future<void> stopKvm(String sessionId, {AmtDevice? device}) async {
     if (RustLib.instance.initialized && device != null) {
-      await _verifyDirectDevicePin(_storage, device);
+      await verifiedDevicePin(_storage, device);
       final password = await _storage.getPassword(device.id);
       if (password != null) {
         try {
@@ -665,7 +631,7 @@ class IderService {
         'Rust core; neither is available',
       );
     }
-    await _verifyDirectDevicePin(_storage, device);
+    await verifiedDevicePin(_storage, device);
     final password = await _storage.getPassword(device.id);
     if (password == null) {
       throw Exception('No credentials found for device ${device.name}');
@@ -694,7 +660,7 @@ class IderService {
         'Rust core; neither is available',
       );
     }
-    await _verifyDirectDevicePin(_storage, device);
+    await verifiedDevicePin(_storage, device);
     final password = await _storage.getPassword(device.id);
     if (password == null) {
       throw Exception('No credentials found for device ${device.name}');

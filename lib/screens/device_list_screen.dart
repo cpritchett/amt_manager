@@ -1,20 +1,21 @@
-import '../widgets/flow_text.dart';
 import 'dart:convert';
 
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../models/credential.dart';
+import '../models/device.dart';
 import '../providers/device_provider.dart';
+import '../services/amt_service.dart';
 import '../services/discovery_service.dart';
 import '../services/manual_device_service.dart';
 import '../services/relay_trust.dart';
 import '../services/storage_service.dart';
-import '../services/amt_service.dart';
-import '../models/credential.dart';
-import '../models/device.dart';
-import '../widgets/device_card.dart';
-import '../widgets/hardware.dart';
 import '../widgets/certificate_dialog.dart';
+import '../widgets/device_card.dart';
 import '../widgets/empty_state.dart';
+import '../widgets/flow_text.dart';
+import '../widgets/hardware.dart';
 
 /// Main device list screen — shows discovered AMT devices
 class DeviceListScreen extends ConsumerStatefulWidget {

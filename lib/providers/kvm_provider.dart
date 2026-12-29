@@ -50,9 +50,7 @@ class _LiveKvm implements KvmConnection {
       username: credential?.username,
       password: password,
       useTls: target.useTls,
-      certFingerprint: target.certFingerprint.isNotEmpty
-          ? target.certFingerprint
-          : await storage.getDeviceCertFingerprint(target.id),
+      certFingerprint: await verifiedDevicePin(storage, target),
     );
   }
 

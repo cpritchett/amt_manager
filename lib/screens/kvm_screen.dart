@@ -1,5 +1,3 @@
-import '../services/recovery.dart';
-import '../widgets/flow_text.dart';
 import 'dart:async';
 
 import 'package:flutter/services.dart';
@@ -9,6 +7,10 @@ import 'package:material_ui/material_ui.dart';
 import '../models/device.dart';
 import '../providers/device_provider.dart';
 import '../providers/kvm_provider.dart';
+import '../services/amt_service.dart';
+import '../services/recovery.dart';
+import '../widgets/certificate_dialog.dart';
+import '../widgets/flow_text.dart';
 import '../widgets/kvm_input.dart';
 import '../widgets/power_dialog.dart';
 
@@ -28,6 +30,7 @@ class _KvmScreenState extends ConsumerState<KvmScreen>
   bool _busy = false, _fullscreen = false, _powerPending = false;
   bool _leaving = false, _hasVideo = false;
   String? _failure;
+  CertificatePinRequiredException? _review;
 
   @override
   void initState() {
@@ -97,6 +100,7 @@ class _KvmScreenState extends ConsumerState<KvmScreen>
       _connection = null;
       _fullscreen = false;
       _failure = failure;
+      _review = null;
     });
     if (old != null && !await _close(old)) {
       _failure = 'Could not confirm session closure';
@@ -118,6 +122,7 @@ class _KvmScreenState extends ConsumerState<KvmScreen>
           throw Failure.timeout;
         });
       } catch (e) {
+        if (e is CertificatePinRequiredException) _review = e;
         _failure = Failure.from(e).message;
       }
       if (_leaving || _failure != null) {
@@ -312,6 +317,14 @@ class _KvmScreenState extends ConsumerState<KvmScreen>
               },
               textAlign: TextAlign.center,
               style: const TextStyle(color: Color(0xffb8c8df))),
+          if (_review case final review?)
+            TextButton(
+                style: TextButton.styleFrom(
+                    foregroundColor: const Color(0xff95bcff)),
+                onPressed: () => showCertificateDialog(context,
+                    device: review.device,
+                    observedFingerprint: review.observedFingerprint),
+                child: const Text('Review certificate')),
           const SizedBox(height: 24),
           FilledButton.icon(
               onPressed: () => _switch(connect: true),

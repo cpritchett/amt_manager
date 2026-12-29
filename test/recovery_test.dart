@@ -1,6 +1,9 @@
 import 'dart:async';
 import 'dart:io';
 import 'package:amt_manager/main.dart';
+import 'package:amt_manager/services/storage_service.dart';
+import 'package:amt_manager/services/amt_service.dart';
+import 'package:amt_manager/widgets/certificate_dialog.dart';
 import 'package:amt_manager/models/device.dart';
 import 'package:amt_manager/providers/device_provider.dart';
 import 'package:amt_manager/screens/device_detail_screen.dart';
@@ -13,6 +16,21 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+
+class _Pins extends Fake implements StorageService {
+  String? pin, observed;
+  @override
+  Future<String?> getDevicePin(String deviceId) async => pin;
+  @override
+  Future<void> setDevicePin(String deviceId, String value) async {
+    pin = value;
+  }
+
+  @override
+  Future<void> setDeviceCertFingerprint(String deviceId, String value) async {
+    observed = value;
+  }
+}
 
 class _Inventory extends DevicesNotifier {
   _Inventory(this.initial);
@@ -76,6 +94,43 @@ bool _contains(BuildContext ancestor, BuildContext child) {
 }
 
 void main() {
+  testWidgets(
+      'a fresh observation never replaces the approved pin without operator action',
+      (t) async {
+    final store = _Pins();
+    final target = host(42);
+    final previous = '11' * 32;
+    final replacement = 'AA' * 32;
+    Future<String?> check() =>
+        verifiedDevicePin(store, target, observe: (_) async => replacement);
+    await expectLater(check(), throwsA(isA<CertificatePinRequiredException>()));
+    expect(store.pin, isNull);
+    store.pin = previous;
+    await expectLater(check(), throwsA(isA<CertificatePinRequiredException>()));
+    expect(store.pin, previous);
+    expect(store.observed, replacement);
+    await t.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: Builder(
+                builder: (ctx) => TextButton(
+                    onPressed: () => showCertificateDialog(ctx,
+                        device: target,
+                        observedFingerprint: store.observed,
+                        service: store),
+                    child: const Text('Review'))))));
+    await t.tap(find.text('Review'));
+    await t.pumpAndSettle();
+    expect(find.text(previous), findsOneWidget);
+    expect(find.text(replacement), findsOneWidget);
+    await t.tap(find.text('Close'));
+    await t.pumpAndSettle();
+    expect(store.pin, previous);
+    await t.tap(find.text('Review'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Replace verified pin'));
+    await t.pumpAndSettle();
+    expect(await check(), replacement.toLowerCase());
+  });
   test('network errors are actionable without reproducing secret responses',
       () {
     expect(Failure.from(const SocketException('password')), Failure.offline);

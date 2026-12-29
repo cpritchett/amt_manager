@@ -1,8 +1,10 @@
-import 'recovery.dart';
 import 'dart:convert';
+
 import '../bridge/api.dart';
 import '../bridge/frb_generated.dart';
 import '../models/device.dart';
+
+import 'recovery.dart';
 import 'relay_trust.dart';
 import 'storage_service.dart';
 
