@@ -89,6 +89,9 @@ jobs:
           path: build/linux/**/*.tar.xz
           retention-days: 30
 
+      - name: Exercise SQLite from the packaged archive
+        run: python3 scripts/check-packaged-sqlite.py build/amt_manager-linux.tar.xz
+
   build-desktop-windows:
     name: Build Windows Desktop
     runs-on: windows-latest
@@ -125,6 +128,9 @@ jobs:
           name: amt_manager-windows
           path: build/windows/**/*.exe
           retention-days: 30
+
+      - name: Exercise SQLite from the packaged archive
+        run: python scripts/check-packaged-sqlite.py build/amt_manager-windows.zip
 
   build-android:
     name: Build Android

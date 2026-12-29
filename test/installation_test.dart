@@ -1,15 +1,54 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:amt_manager/bridge/frb_generated.dart';
 import 'package:amt_manager/main.dart';
 import 'package:amt_manager/models/credential.dart';
 import 'package:amt_manager/services/storage_service.dart';
+import 'package:amt_manager/widgets/startup_gate.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  testWidgets('storage failure is private, retryable and blocks device access',
+      (t) async {
+    t.view.physicalSize = const Size(320, 560);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    var attempts = 0;
+    final pending = Completer<void>();
+    await t.pumpWidget(StartupGate(
+      initialize: () {
+        attempts++;
+        if (attempts == 1) throw StateError('sensitive/path/sqlite3.dll');
+        if (attempts == 2) return Future.error(Exception('private database'));
+        return pending.future;
+      },
+      child: const MaterialApp(home: Text('Device list')),
+    ));
+    await t.pumpAndSettle();
+    for (var i = 1; i <= 2; i++) {
+      expect(attempts, i);
+      expect(find.text('Can’t open local storage'), findsOneWidget);
+      expect(find.textContaining('sensitive'), findsNothing);
+      expect(find.textContaining('private database'), findsNothing);
+      expect(find.text('Device list'), findsNothing);
+      await t.ensureVisible(find.text('Try again'));
+      await t.tap(find.text('Try again'));
+      await t.pump();
+      if (i == 1) await t.pumpAndSettle();
+    }
+    expect(find.text('Try again'), findsNothing);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    pending.complete();
+    await t.pumpAndSettle();
+    expect(find.text('Device list'), findsOneWidget);
+    expect(attempts, 3);
+  });
 
   test('a missing or incompatible core leaves the app in relay mode', () async {
     final root = await Directory.systemTemp.createTemp('amt-core-');

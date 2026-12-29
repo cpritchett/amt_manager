@@ -14,11 +14,19 @@ A release can build successfully while the installed client cannot reopen its da
 
 The linked builds are from [#30](https://github.com/nlistgarten/amt_manager/pull/30) at `3f411e4`. Those desktop artifacts predate the SQLite initialization fix. The local tests below exercise the Windows and Linux **code paths** with a temporary database and simulated secure storage. They cannot certify the corresponding operating systems.
 
+### Verify packaged SQLite
+
+The `sqlite3` 3.x Dart build hook provides the native library. Keep `sqlite3.dll` next to the Windows executable and `lib/libsqlite3.so` inside the Linux bundle. Each desktop CI job checks the actual archive on its own OS. The check loads the packaged file by absolute path and writes to an in-memory database. A system SQLite installation cannot satisfy a missing archive member.
+
+For a trusted build from this checkout, run `python scripts/check-packaged-sqlite.py build/amt_manager-windows.zip` on Windows or `python3 scripts/check-packaged-sqlite.py build/amt_manager-linux.tar.xz` on Linux. This executes native code. Use an isolated runner for an unfamiliar build.
+
+To check recovery, remove SQLite from a disposable copy of the bundle and launch it. Expect **Can’t open local storage** when the store fails. Device connections stay blocked until the app can read its saved settings and trust pins. Restore the complete installation, check directory permissions and choose **Try again**. Restart if the loader requires it. Keep the original database and keys.
+
 ## Repeat a clean installation
 
 1. Use a disposable OS account or test device. Record the commit, OS, architecture, install method and app version. Preserve the original installation and its matching [key backups](credential-recovery.md). Keep the network isolated from real controllers.
 2. Start from a fresh checkout and follow the [build guide](build.md). Keep `lib/bridge/` and `rust-core/src/frb_generated.rs` under version control. Exclude build reports, plugin output under ephemeral directories, Cargo targets and built libraries. Check `git status --short` after building. On macOS verify that Xcode resolves `FlutterGeneratedPluginSwiftPackage`.
-3. Launch the full bundle. Confirm the native core loads through the [loopback bridge test](testing.md#test-capability-detection). A successful relay connection alone cannot establish this. With a missing library, expect relay-only operation. Configure HTTPS and approve the independently verified relay fingerprint. Direct access and native decoding remain unavailable. Restore the matching app bundle to recover.
+3. Launch the full bundle. Confirm the native core loads through the [loopback bridge test](testing.md#test-capability-detection). A successful relay connection alone cannot establish this. With only the Rust core missing and storage working, expect relay-only operation. Configure HTTPS and approve the independently verified relay fingerprint. Direct access and native decoding remain unavailable. Restore the matching app bundle to recover.
 4. Save a fictional manual device, a view and a setting. Check the app documents directory for `amt_credentials.db`. On Linux profiles without XDG Documents, check the application support directory under `XDG_DATA_HOME` (usually `~/.local/share`). That copy remains active if Documents becomes available later. Use only sample credentials in the account's secure store. Quit, restart and repeat after upgrading the same app identity. Compare saved identities, pins and preferences privately. Check that locking the secure store blocks credential access and does not replace the original key.
 5. Run `flutter test test/installation_test.dart test/credential_recovery_test.dart`. The restore drill copies a closed database to a fresh location, checks that secrets cannot be opened without the original key, then restores simulated secure items and reopens twice. Delete the test profile when done.
 

@@ -14,6 +14,7 @@ import 'screens/terminal_screen.dart';
 import 'services/relay_trust.dart';
 import 'services/storage_service.dart';
 import 'utils/theme.dart';
+import 'widgets/startup_gate.dart';
 
 /// A broken or missing native library must not block access to relay settings.
 Future<bool> initializeNativeCore({Future<void> Function()? load}) async {
@@ -27,21 +28,16 @@ Future<bool> initializeNativeCore({Future<void> Function()? load}) async {
   }
 }
 
-Future<void> main() async {
+void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  // Initialize encrypted credential storage before the UI starts so that
-  // services (discovery, AMT, KVM) can safely use it.
-  await StorageService().init();
-  await initializeNativeCore();
-  // Wire the trust-on-first-use prompt so https/wss relay connections can
-  // ask the user to confirm an unknown certificate fingerprint.
-  RelayTrust.instance.onUnknownCertificate = _promptForRelayTrust;
-
-  runApp(
-    const ProviderScope(
-      child: AmtManagerApp(),
-    ),
-  );
+  runApp(StartupGate(
+    initialize: () async {
+      await StorageService().init();
+      await initializeNativeCore();
+      RelayTrust.instance.onUnknownCertificate = _promptForRelayTrust;
+    },
+    child: const ProviderScope(child: AmtManagerApp()),
+  ));
 }
 
 /// Show a blocking dialog asking the user to trust a relay's certificate
