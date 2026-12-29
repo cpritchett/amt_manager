@@ -13,7 +13,7 @@ The regular app tries to load the Rust core at startup. When available, it can c
 1. After [building](build.md), run `flutter run -d macos -t lib/main.dart`. Discovery starts immediately.
 2. If discovery misses a different VLAN, choose **Add device**. Enter a reachable address such as `nuc01.mgmt.home.arpa`. Keep TLS enabled. Check routing and the configured port, typically 16993 for HTTPS.
 3. Open the device. Compare the SHA-256 certificate fingerprint with an independently verified value before approving it. If it changes, pause and confirm the replacement through your management channel.
-4. Set credentials and verify the target name and address. Start with a read. Coordinate any [power action](power.md) or [console session](console.md) with the operator.
+4. Set credentials and verify the target name and address. Check the [management profile and available controls](console.md#why-a-control-is-disabled) above KVM. Coordinate any [power action](power.md) or [console session](console.md) with the operator.
 
 <br clear="right">
 

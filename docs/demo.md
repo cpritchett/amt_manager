@@ -19,3 +19,7 @@ Open **Atlas → KVM → Start KVM**. Enable **Keyboard** and **Mouse** and clic
 4. Choose **Power** to simulate a shutdown, power on or restart. Only this desktop changes.
 
 **Reconnect** starts a fresh session in view-only mode. Reconnecting, stopping or leaving discards the desktop. For a protocol test, run the separate [AMT simulator](simulator.md).
+
+## Compare machine profiles
+
+Open **Beacon** to see Standard Manageability with KVM unavailable. **Juniper** shows Intel AMT with KVM disabled, **Workshop** has an unknown profile and **Atlas** has a working simulated console. These profiles are fixtures. [Learn how live capability checks work](console.md#why-a-control-is-disabled).

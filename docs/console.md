@@ -2,6 +2,22 @@
 
 Coordinate access with the person using the machine. Check that the device supports the selected feature, that redirection is configured and that its TLS certificate is verified. The direct and relay paths use the Rust core for redirection on port 16995.
 
+## Why a control is disabled
+
+Open a device to check its capabilities. The app uses saved access for read-only requests, either directly or through the trusted relay. After a firmware change, choose **Refresh capabilities**. The app never enables a service for you.
+
+| Device reports | What to expect |
+| --- | --- |
+| **Standard Manageability** | Remote KVM is unavailable. The app checks serial and virtual media separately. |
+| **Intel AMT** | KVM can still be disabled in firmware or in the redirection settings. |
+| **Profile unknown** | Check your credentials and certificate trust. If the controller omits its profile, the app still uses any service states it can read. |
+
+An unreadable setting leaves the control available to try. A disabled redirection listener blocks KVM, Terminal and IDER. The profile alone never disables power. The [offline demo](demo.md) includes examples of each profile.
+
+![Beacon reports Standard Manageability and explains why KVM is unavailable](images/standard.png)
+
+The check uses Intel’s [registered profile and subsystem identifiers](https://software.intel.com/sites/manageability/AMT_Implementation_and_Reference_Guide/WordDocuments/supportforotherintelplatforms.htm), [KVM settings](https://software.intel.com/sites/manageability/AMT_Implementation_and_Reference_Guide/WordDocuments/managingthekvmfeature.htm), [redirection listener](https://software.intel.com/sites/manageability/AMT_Implementation_and_Reference_Guide/WordDocuments/changethelistenerenabledsetting.htm) and [serial and media states](https://software.intel.com/sites/manageability/AMT_Implementation_and_Reference_Guide/HTMLDocuments/WS-Management_Class_Reference/AMT_RedirectionService.htm).
+
 ## Keyboard, video and mouse
 
 Open **KVM → Start KVM**. Sessions begin in **View only** with local input forwarding off. The direct client can send a synthetic Ctrl press and release to wake video. Treat even an initial connection as potentially visible on the host.
