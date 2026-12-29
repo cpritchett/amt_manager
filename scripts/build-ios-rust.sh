@@ -1,51 +1,39 @@
 #!/usr/bin/env bash
-# Build Rust core for iOS and bundle into the Flutter app.
-# Requires: Xcode command line tools, iOS SDK.
-
+# Keep the device and simulator variants separate, even on ARM64 hosts.
 set -euo pipefail
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$root/rust-core"
+export IPHONEOS_DEPLOYMENT_TARGET=15.0
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
+name=amt_manager_core
+out="$root/ios/Flutter/$name.xcframework"
+stage="$(mktemp -d "$root/ios/Flutter/.rust-XXXXXX")"
+trap 'rm -r "$stage"' EXIT
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
-RUST_CORE="$PROJECT_ROOT/rust-core"
-IOS_LIBS="$PROJECT_ROOT/ios/Flutter"
+sim=x86_64-apple-ios
+if [[ "$(uname -m)" == arm64 ]]; then sim=aarch64-apple-ios-sim; fi
+frameworks=()
+for target in aarch64-apple-ios "$sim"; do
+  cargo rustc --locked --release --target "$target" --lib --crate-type cdylib -- \
+    -C "link-arg=-Wl,-install_name,@rpath/$name.framework/$name"
+  bundle="$stage/$target/$name.framework"
+  mkdir -p "$bundle"
+  cp "$CARGO_TARGET_DIR/$target/release/lib$name.dylib" "$bundle/$name"
+  cat >"$bundle/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>CFBundleExecutable</key><string>$name</string>
+  <key>CFBundleName</key><string>$name</string>
+  <key>CFBundleIdentifier</key><string>com.amt-manager.core</string>
+  <key>CFBundlePackageType</key><string>FMWK</string>
+  <key>CFBundleShortVersionString</key><string>1.0</string>
+  <key>CFBundleVersion</key><string>1</string>
+  <key>MinimumOSVersion</key><string>$IPHONEOS_DEPLOYMENT_TARGET</string>
+</dict></plist>
+PLIST
+  frameworks+=(-framework "$bundle")
+done
 
-cd "$RUST_CORE"
-
-echo "Building Rust core for iOS..."
-
-# Build for iOS device (ARM64)
-echo "  Building for iOS device (aarch64-apple-ios)..."
-cargo build --release --target aarch64-apple-ios
-
-# Build for iOS simulator (x86_64 on Intel Macs, ARM64 on Apple Silicon)
-if [[ $(uname -m) == "arm64" ]]; then
-  echo "  Building for iOS simulator (aarch64-apple-ios-sim)..."
-  cargo build --release --target aarch64-apple-ios-sim
-else
-  echo "  Building for iOS simulator (x86_64-apple-ios)..."
-  cargo build --release --target x86_64-apple-ios
-fi
-
-# Create universal library for device + simulator using lipo
-echo "  Creating universal library..."
-mkdir -p "$IOS_LIBS"
-
-if [[ $(uname -m) == "arm64" ]]; then
-  # Apple Silicon: combine device + simulator ARM64
-  lipo -create \
-    "target/aarch64-apple-ios/release/libamt_manager_core.a" \
-    "target/aarch64-apple-ios-sim/release/libamt_manager_core.a" \
-    -output "$IOS_LIBS/libamt_manager_core.a"
-else
-  # Intel: just use device library (simulator needs separate handling)
-  cp "target/aarch64-apple-ios/release/libamt_manager_core.a" \
-     "$IOS_LIBS/libamt_manager_core.a"
-fi
-
-echo "✓ iOS Rust core library bundled successfully"
-echo "Location: $IOS_LIBS/libamt_manager_core.a"
-echo ""
-echo "Next steps:"
-echo "  1. Add the static library to your Xcode project"
-echo "  2. Link it in Build Phases > Link Binary With Libraries"
-echo "  3. Add header search paths if needed"
+xcodebuild -create-xcframework "${frameworks[@]}" -output "$stage/$name.xcframework"
+if [[ -d "$out" ]]; then mv "$out" "$stage/previous"; fi
+mv "$stage/$name.xcframework" "$out"
