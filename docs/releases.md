@@ -53,7 +53,7 @@ Keep the tag, downloads, checksums and attestations together. Retain a verified 
 
 ## Portable desktop installs
 
-On Linux x64, install GTK 3, Secret Service, a working desktop keyring and the system libraries required by the plugins. Extract `amt_manager-linux.tar.xz` into a fresh, user-owned directory and launch `./amt_manager` there. Check for missing libraries on a verified copy with `ldd ./amt_manager` and `ldd lib/libamt_manager_core.so`. On Windows x64 extract the full ZIP and start `amt_manager.exe` beside the DLLs and data folder. A missing runtime or antivirus warning needs investigation before launch.
+On Linux x64, install GTK 3, Secret Service, EGL and OpenGL ES (including `libgles2` on Ubuntu), a working desktop keyring and the system libraries required by the plugins. Extract `amt_manager-linux.tar.xz` into a fresh, user-owned directory and launch `./amt_manager` there. Check for missing libraries on a verified copy with `ldd ./amt_manager` and `ldd lib/libamt_manager_core.so`. On Windows x64 extract the full ZIP and start `amt_manager.exe` beside the DLLs and data folder. A missing runtime or antivirus warning needs investigation before launch.
 
 Upgrade by extracting into a second directory, never by copying files over the running app. Verify native loading and settings before retiring the previous directory. Removing the portable directory leaves account data and keychain entries. Follow the [recovery guide](credential-recovery.md) before clearing those separately.
 
