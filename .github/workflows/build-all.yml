@@ -228,6 +228,16 @@ jobs:
       - name: Build Rust core for iOS
         run: ./scripts/build-ios-rust.sh
       
+      - name: Check that contributor projects have no default Apple team
+        run: |
+          set -eo pipefail
+          for project in ios macos; do
+            plutil -convert json -o - "$project/Runner.xcodeproj/project.pbxproj" |
+              jq -e 'all(.. | objects | to_entries[];
+                (.key | test("^(DEVELOPMENT_TEAM($|\\[)|DevelopmentTeam$)") | not) or
+                .value == "")' > /dev/null
+          done
+
       - name: Build Flutter iOS (no codesign)
         run: |
           flutter pub get
