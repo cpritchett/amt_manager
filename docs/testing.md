@@ -24,6 +24,19 @@ AMT_TEST_RELAY="$PWD/relay-server/target/debug/amt_manager-relay" \
 
 The fixture creates temporary identities on loopback, refuses an unconfirmed leaf, restarts, replaces the certificate and requires explicit reapproval. It does not read your relay settings.
 
+## Exercise credential recovery
+
+Run these checks in a disposable checkout with synthetic records. The Flutter suite uses a mock secure store with real SQLite. The native tests supply keys in memory. Relay tests use temporary directories and local peers.
+
+```sh
+flutter test test/credential_recovery_test.dart
+cargo test --locked --manifest-path rust-core/Cargo.toml db::secrets
+cargo test --locked --manifest-path relay-server/Cargo.toml rotation_rehearsal
+cargo test --locked --manifest-path relay-server/Cargo.toml --test process
+```
+
+Check that rollback and repeated migration pass. The Unix process test checks startup and failure logs for fixture values. The committed PEM is a disposable public certificate. No private key is needed. See [credential recovery](credential-recovery.md) for the restore procedure.
+
 ## Choose a test
 
 | Change | Evidence |

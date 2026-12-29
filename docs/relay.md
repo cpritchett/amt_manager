@@ -81,6 +81,6 @@ The listener tracks up to 128 connections and closes excess accepts. TLS handsha
 
 ## Back up and recover
 
-Stop the relay cleanly. Active sessions end and the service allows up to ten seconds for requests to drain. Preserve `relay-state.json` with its matching encryption key, the TLS identity and the [power journal](power.md). Protect the backup like a credential. The state file contains device records, pins and encrypted credentials. Losing the encryption key prevents recovery.
+Review the [backup inventory and restore checks](credential-recovery.md) first. Stop the relay cleanly. Active sessions end and the service allows up to ten seconds for requests to drain. Preserve `relay-state.json` with its matching encryption key, the TLS identity and the [power journal](power.md). Protect the backup like a credential. The state file contains device records, pins and encrypted credentials. Losing the encryption key prevents recovery.
 
 If startup reports a damaged snapshot or key, preserve the damaged directory for investigation. Restore a matching snapshot and key from backup before restarting. Verify the certificate and inspect the real device state before repeating a recent action. Clients need fresh session tickets after restart.

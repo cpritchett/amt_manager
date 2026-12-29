@@ -49,6 +49,6 @@ Switching views or clearing filters leaves your launch choice alone. Renaming or
 
 ## Protect local data
 
-The Flutter app stores device IDs and usernames in plaintext in `amt_credentials.db` in its documents directory. Passwords and certificate PEM fields use AES-256-GCM. The master key normally uses the OS keychain. If that fails, the fallback may store the key in the same database. Treat the entire file and backups as credentials. The relay token uses secure storage separately.
+The Flutter app stores device IDs and usernames in plaintext in `amt_credentials.db` in its documents directory. Passwords and certificate PEM fields use AES-256-GCM. The master key uses the OS keychain. Older copies may have a fallback key in the same database. If storage is locked, unlock it before retrying. See [credential recovery](credential-recovery.md) before upgrading. Treat the entire file and backups as credentials. The relay token uses secure storage separately.
 
 The native store uses `amt_secrets.db` in the platform app-data directory, with encrypted fields and a keyring key. `AMT_MANAGER_DB_PATH` overrides the file path. Restrict access to these directories and the [power journal](power.md).

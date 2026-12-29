@@ -8,6 +8,7 @@
 - [First device](homelab.md)
 - [Remote consoles](console.md)
 - [Power and recovery](power.md)
+- [Recover credentials](credential-recovery.md)
 
 # Running a relay
 
