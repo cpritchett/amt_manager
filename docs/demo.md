@@ -25,3 +25,9 @@ Open **Atlas → KVM → Start KVM**. Enable **Keyboard** and **Mouse** and clic
 In **Devices**, choose **Profile → Intel AMT** and **KVM → KVM enabled**. You’ll see **Atlas**, **Nightingale** and **Orion**. Choose **Online** to narrow the list to Atlas and Nightingale. Switch to **KVM disabled** to find **Juniper**.
 
 Choose **Clear filters** before trying **No KVM** to find **Beacon**, which has Standard Manageability. **KVM unknown** finds **Workshop**. These profiles are fixtures. [Learn how live capability checks work](console.md#why-a-control-is-disabled).
+
+## Try saved views
+
+Set **Intel AMT** and **KVM enabled**, choose **Save view** and name it **Remote consoles**. Select **Manual**, then open **Remote consoles → Save as new view** and name it **Media lab**. Use the menu to switch between three machines and just Nightingale.
+
+Demo views disappear when you close the demo. The regular app [saves views locally](homelab.md#save-a-view).

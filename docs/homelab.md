@@ -27,6 +27,20 @@ The match count updates as checks finish. **KVM unknown** includes devices whose
 
 **Online** means the controller responded. **Unverified** includes saved machines outside the most recent scan. Search by name, address, tag, model or firmware. Clear filters and search to drag a device illustration into a new position in the full inventory.
 
+## Save a view
+
+<img src="images/views.png" width="218" alt="Switching between Remote consoles and Media lab in the saved views menu" align="right">
+
+1. Set your filters and search text. For example, choose **Intel AMT** and **KVM enabled**.
+2. Select **Save view** beside **Devices**, enter a name such as **Remote consoles**, then choose **Save**.
+3. Open the view name to switch views or return to **All devices**. After you clear the filters or restart the app, open **Saved views** to get back to your list.
+
+An asterisk next to a view name means you changed a filter or the search text. Choose **Update view** to keep those changes, **Save as new view** to keep both versions, or reselect the original view to discard the changes. To rename or delete a view, select it and open its menu again.
+
+Views use the current inventory, so newly added machines can appear automatically. The app stores view names, search text and filters locally in its configuration database. Keep sensitive information out of these fields.
+
+<br clear="right">
+
 ## Protect local data
 
 The Flutter app stores device IDs and usernames in plaintext in `amt_credentials.db` in its documents directory. Passwords and certificate PEM fields use AES-256-GCM. The master key normally uses the OS keychain. If that fails, the fallback may store the key in the same database. Treat the entire file and backups as credentials. The relay token uses secure storage separately.
