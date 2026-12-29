@@ -1072,7 +1072,9 @@ impl AmtWsmanClient {
 
         // AMT firmware intermittently answers well-formed requests with
         // transient faults (e:Concurrency, e:TimedOut, SchemaValidationError).
-        // Retry a bounded number of times before giving up.
+        // Only repeat known reads. A transient fault after a write does
+        // not establish that the device did nothing.
+        let repeatable = matches!(soap.action.as_str(), "Get" | "Enumerate");
         for attempt in 0..3u8 {
             let response = self.request_once(soap).await?;
 
@@ -1081,7 +1083,7 @@ impl AmtWsmanClient {
             }
 
             let fault = response.fault.clone().unwrap_or_default();
-            if !is_transient_fault(&fault) || attempt == 2 {
+            if !repeatable || !is_transient_fault(&fault) || attempt == 2 {
                 return Ok(response);
             }
 

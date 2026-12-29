@@ -363,6 +363,9 @@ async fn exercise_api() {
                 .into_response();
         }
         log.lock().await.push(body.clone());
+        if body.contains("urn:uncertain") {
+            return (StatusCode::INTERNAL_SERVER_ERROR,"<s:Envelope><s:Body><s:Fault><s:Reason><s:Text>Timeout</s:Text></s:Reason></s:Fault></s:Body></s:Envelope>").into_response();
+        }
         if body.contains("BrokenRead") {
             return (StatusCode::INTERNAL_SERVER_ERROR,"<s:Envelope><s:Body><s:Fault><s:Reason><s:Text>Access Denied</s:Text></s:Reason></s:Fault></s:Body></s:Envelope>").into_response();
         }
@@ -430,6 +433,7 @@ async fn exercise_api() {
     for (action, status) in [
         ("Get@urn:fixture", "ok"),
         ("RequestState@urn:power", "ok"),
+        ("RequestState@urn:uncertain", "fault"),
         ("BrokenRead@urn:fixture", "fault"),
     ] {
         let result = lab
@@ -440,6 +444,16 @@ async fn exercise_api() {
             .await;
         assert_eq!(result["status"], status, "{result}");
     }
+    assert_eq!(
+        actions
+            .lock()
+            .await
+            .iter()
+            .filter(|body| body.contains("urn:uncertain"))
+            .count(),
+        1,
+        "uncertain write was replayed"
+    );
     let media = lab
         .post(
             "/api/ider/start",

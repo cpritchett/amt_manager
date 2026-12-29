@@ -1331,6 +1331,9 @@ async fn handler_wsman_proxy(
                     "fault": fault,
                 }))
                 .into_response()
+            } else if !response.is_success() {
+                Json(serde_json::json!({"status":"error","message":"Device outcome unknown"}))
+                    .into_response()
             } else {
                 Json(serde_json::json!({
                     "status": "ok",
