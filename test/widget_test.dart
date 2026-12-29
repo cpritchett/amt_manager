@@ -431,7 +431,10 @@ void main() {
     await tester.tap(find.text('Save changes'));
     await tester.pumpAndSettle();
     expect(storage.url, 'https://relay.example:3001');
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
     await tester.ensureVisible(find.byTooltip('Remove pin'));
+    await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Remove pin'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Cancel'));
@@ -442,12 +445,28 @@ void main() {
     await tester.tap(find.text('Remove pin'));
     await tester.pumpAndSettle();
     expect(storage.pins, isEmpty);
+    expect(storage.relays, isNotEmpty);
+    await tester.ensureVisible(find.byTooltip('Remove relay pin'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Remove relay pin'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Remove pin'));
+    await tester.pumpAndSettle();
+    expect(storage.relays, isEmpty);
   });
 }
 
 class _SettingsStorage extends Fake implements StorageService {
   String? url;
   final pins = {'fixture': '00:11'};
+  final relays = {'relay.example:3001': '22:33'};
+  @override
+  Future<Map<String, String>> getRelayPins() async => Map.of(relays);
+  @override
+  Future<void> deleteRelayPin(String id) async {
+    relays.remove(id);
+  }
+
   @override
   Future<String?> getRelayServerUrl() async => url;
   @override

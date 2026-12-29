@@ -18,6 +18,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   bool _saving = false;
   String? _urlError;
   bool _loadFailed = false;
+  Map<String, String> _relayPins = const {};
   Map<String, String> _devicePins = const {};
 
   @override
@@ -32,11 +33,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       final url = await storage.getRelayServerUrl();
       final token = await storage.getRelayToken();
       final pins = await storage.getDevicePins();
+      final relays = await storage.getRelayPins();
       if (!mounted) return;
       setState(() {
         _relayController.text = url ?? '';
         _tokenController.text = token ?? '';
         _devicePins = pins;
+        _relayPins = relays;
         _isLoading = false;
         _loadFailed = false;
       });
@@ -95,12 +98,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     }
   }
 
-  Future<void> _removePin(String id) async {
+  Future<void> _removePin(String id, {bool relay = false}) async {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Remove certificate pin?'),
-        content: Text('You will need to verify the fingerprint for $id again.'),
+        content: Text(relay
+            ? 'Close active sessions and verify the new fingerprint for $id with the relay operator before approving it.'
+            : 'You will need to verify the fingerprint for $id again.'),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(ctx, false),
@@ -114,6 +119,12 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     if (!mounted || confirmed != true) return;
     final storage = ref.read(storageProvider);
     try {
+      if (relay) {
+        await storage.deleteRelayPin(id);
+        final pins = await storage.getRelayPins();
+        if (mounted) setState(() => _relayPins = pins);
+        return;
+      }
       await storage.deleteDevicePin(id);
       final pins = await storage.getDevicePins();
       if (mounted) setState(() => _devicePins = pins);
@@ -231,6 +242,19 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   style: heading,
                 ),
                 const SizedBox(height: 8),
+                for (final entry in _relayPins.entries)
+                  ListTile(
+                    leading: const Icon(Icons.dns_outlined),
+                    title: Text('Relay · ${entry.key}'),
+                    subtitle: Text(entry.value,
+                        style: const TextStyle(
+                            fontFamily: 'monospace', fontSize: 12)),
+                    trailing: IconButton(
+                      tooltip: 'Remove relay pin',
+                      onPressed: () => _removePin(entry.key, relay: true),
+                      icon: const Icon(Icons.link_off),
+                    ),
+                  ),
                 if (_devicePins.isEmpty)
                   const ListTile(
                     leading: Icon(Icons.verified_user_outlined),
