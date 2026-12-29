@@ -4,7 +4,7 @@ Coordinate access with the person using the machine. Check that the device suppo
 
 ## Why a control is disabled
 
-Open a device to check its capabilities. The app uses saved access for read-only requests, either directly or through the trusted relay. After a firmware change, choose **Refresh capabilities**. The app never enables a service for you.
+The device list checks up to three controllers at a time as rows load. It uses saved access for read-only requests, either directly or through the trusted relay. Scrolling and filtering reuse the results. After a firmware change, open the device and choose **Refresh capabilities** to update both views. The app never enables a service for you.
 
 | Device reports | What to expect |
 | --- | --- |

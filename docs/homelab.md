@@ -19,6 +19,8 @@ The regular app tries to load the Rust core at startup. When available, it can c
 
 ## Find it again
 
+Look in **Management profile** on a wide screen or below the address on a phone. **KVM disabled** means a setting prevents remote access. **No KVM** means the controller lacks that feature. If the app can’t confirm the profile, it shows **Profile unknown**. [Check access and refresh the result](console.md#why-a-control-is-disabled).
+
 **Online** means the controller responded. **Unverified** includes saved machines outside the most recent scan. Search by name, address, tag, model or firmware. Clear filters and search to drag a device illustration into a new position in the full inventory.
 
 ## Protect local data

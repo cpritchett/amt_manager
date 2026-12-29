@@ -6,7 +6,7 @@ Manage a PC from your desktop or phone, even when the remote operating system wo
 
 [Try the desktop](demo.md) · [Connect a device](homelab.md) · [Set up a relay](relay.md)
 
-![Inventory with sample devices and connection status](images/inventory.png)
+![Sample inventory comparing management profiles, KVM availability and controller status](images/inventory.png)
 
 ## How AMT fits into vPro
 
