@@ -40,7 +40,7 @@ class DeviceTableHeader extends StatelessWidget {
             identity: Text('Device'),
             address: Text('Management address'),
             version: Text('Firmware'),
-            status: Text('AMT status')),
+            status: Text('Controller')),
       ),
     );
   }
@@ -105,7 +105,11 @@ class DeviceCard extends StatelessWidget {
                   fontFeatures: const [FontFeature.tabularFigures()]))),
     ]);
     final version = Text(
-        device.amtVersion.isEmpty ? 'Unknown' : 'AMT ${device.amtVersion}',
+        device.amtVersion.isEmpty
+            ? 'Unknown'
+            : wide
+                ? device.amtVersion
+                : 'Firmware ${device.amtVersion}',
         style: wide ? theme.textTheme.bodyMedium : muted);
     final status = DeviceStatus(online: device.isOnline);
     final art =

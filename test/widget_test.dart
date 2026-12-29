@@ -21,6 +21,11 @@ import 'package:amt_manager/services/discovery_service.dart';
 import 'package:amt_manager/services/relay_trust.dart';
 import 'package:amt_manager/widgets/device_card.dart';
 
+class _NoRelay extends Fake implements StorageService {
+  @override
+  Future<String?> getRelayServerUrl() async => null;
+}
+
 void main() {
   late Directory temp;
   tearDownAll(() async {
@@ -126,7 +131,7 @@ void main() {
     expect(find.byType(DeviceCard), findsOneWidget);
     expect(find.text('Test Machine'), findsOneWidget);
     expect(find.text('192.168.1.50:16993'), findsOneWidget);
-    expect(find.text('AMT 16.1'), findsOneWidget);
+    expect(find.text('Firmware 16.1'), findsOneWidget);
   });
 
   testWidgets('Tapping a device opens the detail screen with wired actions',
@@ -142,6 +147,7 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          storageProvider.overrideWithValue(_NoRelay()),
           devicesProvider.overrideWith(() => _FakeDevicesNotifier([device])),
         ],
         child: const AmtManagerApp(),
@@ -174,6 +180,7 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          storageProvider.overrideWithValue(_NoRelay()),
           devicesProvider.overrideWith(() => _FakeDevicesNotifier([device])),
         ],
         child: const AmtManagerApp(),
@@ -291,6 +298,7 @@ void main() {
         ipAddress: 'nas.rack.lab.example',
         lastSeen: DateTime.now());
     await tester.pumpWidget(ProviderScope(overrides: [
+      storageProvider.overrideWithValue(_NoRelay()),
       devicesProvider.overrideWith(() => _FakeDevicesNotifier([device]))
     ], child: const AmtManagerApp()));
     await tester.pumpAndSettle();

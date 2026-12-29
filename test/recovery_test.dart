@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'package:amt_manager/main.dart';
+import 'package:amt_manager/providers/storage_provider.dart';
 import 'package:amt_manager/services/storage_service.dart';
 import 'package:amt_manager/services/amt_service.dart';
 import 'package:amt_manager/widgets/certificate_dialog.dart';
@@ -18,6 +19,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 class _Pins extends Fake implements StorageService {
+  @override
+  Future<String?> getRelayServerUrl() async => null;
   String? pin, observed;
   @override
   Future<String?> getDevicePin(String deviceId) async => pin;
@@ -58,9 +61,10 @@ AmtDevice host(int i) => AmtDevice(
 
 Future<void> _inventory(WidgetTester t, _Inventory seed) async {
   await t.pumpWidget(const SizedBox());
-  await t.pumpWidget(ProviderScope(
-      overrides: [devicesProvider.overrideWith(() => seed)],
-      child: const AmtManagerApp()));
+  await t.pumpWidget(ProviderScope(overrides: [
+    storageProvider.overrideWithValue(_Pins()),
+    devicesProvider.overrideWith(() => seed)
+  ], child: const AmtManagerApp()));
   await t.pumpAndSettle();
 }
 

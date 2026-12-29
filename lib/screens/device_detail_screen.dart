@@ -1,7 +1,9 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../models/capabilities.dart';
 import '../models/device.dart';
+import '../providers/capability_provider.dart';
 import '../providers/device_provider.dart';
 import '../providers/kvm_provider.dart';
 import '../services/amt_service.dart';
@@ -41,8 +43,7 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
     super.didUpdateWidget(oldWidget);
     // Refresh when the route rebuilds with an updated device record (e.g.
     // after a certificate fingerprint was captured during connection).
-    if (oldWidget.device.id != widget.device.id ||
-        oldWidget.device.certFingerprint != widget.device.certFingerprint) {
+    if (oldWidget.device != widget.device) {
       setState(() => _device = widget.device);
     }
   }
@@ -60,6 +61,14 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final demo = ref.watch(demoModeProvider);
+    final check = ref.watch(capabilitiesProvider(device));
+    final caps = check.value ?? const DeviceCapabilities();
+    final checking = check.isLoading;
+    final profile = switch (caps.profile) {
+      ManagementProfile.amt => 'Intel AMT',
+      ManagementProfile.standard => 'Standard Manageability',
+      ManagementProfile.unknown => 'Profile unknown',
+    };
     final wide = MediaQuery.sizeOf(context).width >= 850 &&
         MediaQuery.textScalerOf(context).scale(14) < 19;
     final details = Card(
@@ -72,7 +81,7 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
         const SizedBox(height: 14),
         _infoRow(
             'Connection', device.useTls ? 'HTTPS (TLS)' : 'HTTP (unencrypted)'),
-        _infoRow('AMT version', device.amtVersion),
+        _infoRow('Firmware', device.amtVersion),
         _infoRow('Manufacturer', device.manufacturer),
         _infoRow('Model', device.model),
         _infoRow('Serial number', device.serialNumber),
@@ -83,17 +92,49 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
 
     final actions = Card(
         child: Column(children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(20, 8, 8, 4),
+        child: Row(children: [
+          Expanded(
+              child: Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    localized(
+                        context, checking ? 'Checking capabilities…' : profile),
+                    style: theme.textTheme.titleMedium!
+                        .copyWith(fontWeight: FontWeight.bold),
+                  ))),
+          if (!demo)
+            IconButton(
+              tooltip: localized(context, 'Refresh capabilities'),
+              onPressed: checking
+                  ? null
+                  : () => ref.invalidate(capabilitiesProvider(device)),
+              icon: const Icon(Icons.refresh_rounded, size: 21),
+            ),
+        ]),
+      ),
       _action(
           Icons.monitor_outlined,
           'KVM',
-          demo ? 'Try the offline console' : 'Remote desktop',
-          () => Navigator.pushNamed(
-              context, '/device/${Uri.encodeComponent(device.id)}/kvm')),
+          switch (caps.kvm) {
+            Availability.unsupported =>
+              localized(context, 'Unavailable on Standard Manageability'),
+            Availability.disabled =>
+              localized(context, 'KVM disabled on this device'),
+            _ => demo ? 'Try the offline console' : 'Remote desktop',
+          },
+          checking || caps.kvm.blocked
+              ? null
+              : () => Navigator.pushNamed(
+                  context, '/device/${Uri.encodeComponent(device.id)}/kvm')),
       _action(
           Icons.terminal_rounded,
           'Terminal',
-          'Serial over LAN',
-          demo
+          caps.serial.blocked
+              ? localized(context, 'Serial over LAN disabled on this device')
+              : 'Serial over LAN',
+          demo || checking || caps.serial.blocked
               ? null
               : () => Navigator.pushNamed(context,
                   '/device/${Uri.encodeComponent(device.id)}/terminal')),
@@ -117,11 +158,19 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
                   final changed =
                       await showCertificateDialog(context, device: device);
                   if (changed && mounted) {
+                    ref.invalidate(capabilitiesProvider(device));
                     _showMessage('Certificate pin updated for ${device.name}');
                   }
                 }),
-      _action(Icons.album_outlined, 'IDER', 'Attach or detach an ISO',
-          demo ? null : () => _showIderDialog(context)),
+      _action(
+          Icons.album_outlined,
+          'IDER',
+          caps.media.blocked
+              ? localized(context, 'Virtual media disabled on this device')
+              : 'Attach or detach an ISO',
+          demo || checking || caps.media.blocked
+              ? null
+              : () => _showIderDialog(context)),
     ]));
 
     return Scaffold(
@@ -201,8 +250,7 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
                             : Colors.white70),
                     const SizedBox(width: 8),
                     Flexible(
-                        child: Text(
-                            device.isOnline ? 'AMT online' : 'AMT unverified',
+                        child: Text(device.isOnline ? 'Online' : 'Unverified',
                             style: theme.textTheme.labelLarge!
                                 .copyWith(color: Colors.white))),
                   ]),
@@ -392,7 +440,10 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
     final target = device;
     final result = await showDialog<String>(
         context: context, builder: (_) => CredentialDialog(target: target));
-    if (result != null) _showMessage(result);
+    if (result != null && mounted) {
+      ref.invalidate(capabilitiesProvider(target));
+      _showMessage(result);
+    }
   }
 
   void _showEditDialog(BuildContext context) {
