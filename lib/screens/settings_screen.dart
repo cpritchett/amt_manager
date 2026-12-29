@@ -297,7 +297,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       Text('Local storage', style: heading),
                       const SizedBox(height: 8),
                       const Text(
-                          'Passwords and certificates are encrypted individually. Device metadata remains readable. If the keychain is unavailable, the app can store its encryption key in the same database.'),
+                          'Passwords and certificates are encrypted individually. Device metadata remains readable. Unlock the system keychain to access credentials. Older databases may contain a fallback key. Protect backups accordingly.'),
                     ]))),
         const SizedBox(height: 24),
         Text('AMT Manager 0.0.1  ·  Apache 2.0',

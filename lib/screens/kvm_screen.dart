@@ -9,6 +9,7 @@ import '../providers/device_provider.dart';
 import '../providers/kvm_provider.dart';
 import '../services/amt_service.dart';
 import '../services/recovery.dart';
+import '../utils/theme.dart';
 import '../widgets/certificate_dialog.dart';
 import '../widgets/flow_text.dart';
 import '../widgets/kvm_input.dart';
@@ -246,15 +247,30 @@ class _KvmScreenState extends ConsumerState<KvmScreen>
                       Text(widget.device.name, overflow: TextOverflow.ellipsis),
                       Text(demo ? 'Offline demo' : widget.device.ipAddress,
                           overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context).textTheme.bodySmall),
+                          style: Theme.of(context)
+                              .textTheme
+                              .bodySmall!
+                              .copyWith(color: AppTheme.ice)),
                     ]),
                 actions: [
                   if (connected &&
                       MediaQuery.textScalerOf(context).scale(14) < 22)
                     Padding(
                         padding: const EdgeInsets.only(right: 16),
-                        child: Text(mode,
-                            style: Theme.of(context).textTheme.labelMedium)),
+                        child: Row(mainAxisSize: MainAxisSize.min, children: [
+                          Icon(
+                              !_input.keyboard && !_input.mouse
+                                  ? Icons.visibility_outlined
+                                  : Icons.input_rounded,
+                              size: 18,
+                              color: AppTheme.mint),
+                          const SizedBox(width: 8),
+                          Text(mode,
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .labelMedium!
+                                  .copyWith(color: Colors.white)),
+                        ])),
                 ],
               ),
         body: Column(children: [
@@ -346,7 +362,7 @@ class _KvmScreenState extends ConsumerState<KvmScreen>
       ));
 
   Widget _toolbar() => Material(
-      color: Theme.of(context).colorScheme.surface,
+      color: AppTheme.navy,
       child: SafeArea(
           top: false,
           child: LayoutBuilder(builder: (context, constraints) {
@@ -354,13 +370,14 @@ class _KvmScreenState extends ConsumerState<KvmScreen>
                 MediaQuery.textScalerOf(context).scale(14) > 17;
             Widget action(IconData icon, String label, VoidCallback? tap,
                 {bool? selected, bool danger = false}) {
-              final colors = Theme.of(context).colorScheme;
               final color = danger
-                  ? colors.error
+                  ? const Color(0xFFFFAFAE)
                   : selected == true
-                      ? colors.onPrimaryContainer
-                      : colors.onSurface;
-              final fill = selected == true ? colors.primaryContainer : null;
+                      ? AppTheme.navy
+                      : Colors.white;
+              final fill = selected == true ? AppTheme.mint : null;
+              final shape = RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10));
               return Semantics(
                   toggled: selected,
                   child: compact
@@ -369,13 +386,21 @@ class _KvmScreenState extends ConsumerState<KvmScreen>
                           icon: Icon(icon),
                           onPressed: tap,
                           style: IconButton.styleFrom(
-                              foregroundColor: color, backgroundColor: fill))
+                              minimumSize: const Size(48, 48),
+                              shape: shape,
+                              disabledForegroundColor: const Color(0xFF94A8C2),
+                              foregroundColor: color,
+                              backgroundColor: fill))
                       : TextButton.icon(
                           onPressed: tap,
                           icon: Icon(icon, size: 19),
                           label: Text(label),
                           style: TextButton.styleFrom(
-                              foregroundColor: color, backgroundColor: fill)));
+                              minimumSize: const Size(48, 48),
+                              shape: shape,
+                              disabledForegroundColor: const Color(0xFF94A8C2),
+                              foregroundColor: color,
+                              backgroundColor: fill)));
             }
 
             return Padding(

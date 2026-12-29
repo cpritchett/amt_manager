@@ -10,6 +10,8 @@ import '../services/amt_service.dart';
 import '../services/manual_device_service.dart';
 import '../services/recovery.dart';
 import '../services/storage_service.dart';
+import '../utils/theme.dart';
+import '../widgets/circuit_board.dart';
 import '../widgets/certificate_dialog.dart';
 import '../widgets/credential_dialog.dart';
 import '../widgets/flow_text.dart';
@@ -71,10 +73,18 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
         child: Padding(
       padding: const EdgeInsets.all(22),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text('Device information',
-            style: theme.textTheme.titleMedium!
-                .copyWith(fontWeight: FontWeight.bold)),
-        const SizedBox(height: 14),
+        Row(children: [
+          Icon(Icons.memory_rounded, size: 22, color: colors.primary),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text('Device information',
+                style: theme.textTheme.titleMedium!
+                    .copyWith(fontWeight: FontWeight.bold)),
+          )
+        ]),
+        const SizedBox(height: 16),
+        const Divider(),
+        const SizedBox(height: 6),
         _infoRow(
             'Connection', device.useTls ? 'HTTPS (TLS)' : 'HTTP (unencrypted)'),
         _infoRow('Firmware', device.amtVersion),
@@ -89,8 +99,10 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
     final actions = Card(
         child: Column(children: [
       Padding(
-        padding: const EdgeInsets.fromLTRB(20, 8, 8, 4),
+        padding: EdgeInsets.fromLTRB(20, demo ? 20 : 8, 8, demo ? 16 : 8),
         child: Row(children: [
+          Icon(Icons.hub_outlined, size: 21, color: colors.primary),
+          const SizedBox(width: 10),
           Expanded(
               child: Semantics(
                   liveRegion: true,
@@ -110,6 +122,7 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
             ),
         ]),
       ),
+      const Divider(),
       _action(
           Icons.monitor_outlined,
           'KVM',
@@ -129,7 +142,9 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
           'Terminal',
           caps.serial.blocked
               ? localized(context, 'Serial over LAN disabled on this device')
-              : 'Serial over LAN',
+              : demo
+                  ? 'Serial over LAN · Live devices only'
+                  : 'Serial over LAN',
           demo || checking || caps.serial.blocked
               ? null
               : () => Navigator.pushNamed(context,
@@ -147,7 +162,9 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
       _action(
           Icons.verified_user_outlined,
           'Certificate',
-          'Review the TLS fingerprint',
+          demo
+              ? 'TLS fingerprint · Live devices only'
+              : 'Review the TLS fingerprint',
           demo
               ? null
               : () async {
@@ -163,7 +180,9 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
           'IDER',
           caps.media.blocked
               ? localized(context, 'Virtual media disabled on this device')
-              : 'Attach or detach an ISO',
+              : demo
+                  ? 'Virtual media · Live devices only'
+                  : 'Attach or detach an ISO',
           demo || checking || caps.media.blocked
               ? null
               : () => _showIderDialog(context)),
@@ -171,9 +190,13 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
 
     return Scaffold(
       appBar: AppBar(
-          toolbarHeight: 68,
-          title: Text(demo ? 'Offline demo' : 'Devices'),
+          toolbarHeight:
+              MediaQuery.textScalerOf(context).scale(36).clamp(68.0, 144.0),
+          title: const Text('Devices', overflow: TextOverflow.ellipsis),
           actions: [
+            if (demo)
+              const Padding(
+                  padding: EdgeInsets.only(right: 20), child: OfflineLabel()),
             if (!demo) ...[
               IconButton(
                   icon: const Icon(Icons.edit_outlined),
@@ -196,7 +219,7 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 1120),
                 child: ListView(
-                    padding: EdgeInsets.all(wide ? 32 : 16),
+                    padding: EdgeInsets.all(wide ? 24 : 16),
                     children: [
                       _identityBanner(wide),
                       const SizedBox(height: 20),
@@ -223,53 +246,55 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
 
   Widget _identityBanner(bool wide) {
     final theme = Theme.of(context);
-    return DecoratedBox(
-      decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(20),
-          gradient: const LinearGradient(
-              colors: [Color(0xFF142849), Color(0xFF20448D), Color(0xFF3264CB)],
-              begin: Alignment.centerLeft,
-              end: Alignment.topRight)),
-      child: Padding(
-          padding:
-              EdgeInsets.symmetric(horizontal: wide ? 32 : 20, vertical: 22),
-          child: Row(children: [
-            Expanded(
-                child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                  Row(mainAxisSize: MainAxisSize.min, children: [
-                    Icon(device.isOnline ? Icons.circle : Icons.circle_outlined,
-                        size: 10,
-                        color: device.isOnline
-                            ? const Color(0xFF6FEAD1)
-                            : Colors.white70),
-                    const SizedBox(width: 8),
-                    Flexible(
-                        child: Text(device.isOnline ? 'Online' : 'Unverified',
-                            style: theme.textTheme.labelLarge!
-                                .copyWith(color: Colors.white))),
-                  ]),
-                  const SizedBox(height: 12),
-                  Text(device.name,
-                      style: (wide
-                              ? theme.textTheme.headlineLarge
-                              : theme.textTheme.headlineSmall)!
-                          .copyWith(
-                              color: Colors.white,
-                              fontWeight: FontWeight.w700,
-                              letterSpacing: -0.7)),
-                  const SizedBox(height: 4),
-                  SelectableText('${device.ipAddress}:${device.managementPort}',
-                      style: theme.textTheme.bodyMedium!
-                          .copyWith(color: const Color(0xFFDCE9FF))),
-                ])),
-            const SizedBox(width: 12),
-            HardwareArt(
-                model: device.model,
-                online: device.isOnline,
-                size: wide ? 136 : 78),
-          ])),
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(16),
+      child: Stack(children: [
+        const Positioned.fill(child: CircuitBoard()),
+        Padding(
+            padding:
+                EdgeInsets.symmetric(horizontal: wide ? 32 : 20, vertical: 22),
+            child: Row(children: [
+              Expanded(
+                  child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                    Row(mainAxisSize: MainAxisSize.min, children: [
+                      Icon(
+                          device.isOnline
+                              ? Icons.circle
+                              : Icons.circle_outlined,
+                          size: 10,
+                          color:
+                              device.isOnline ? AppTheme.mint : Colors.white70),
+                      const SizedBox(width: 8),
+                      Flexible(
+                          child: Text(device.isOnline ? 'Online' : 'Unverified',
+                              style: theme.textTheme.labelLarge!
+                                  .copyWith(color: Colors.white))),
+                    ]),
+                    const SizedBox(height: 12),
+                    Text(device.name,
+                        style: (wide
+                                ? theme.textTheme.headlineLarge
+                                : theme.textTheme.headlineSmall)!
+                            .copyWith(
+                                color: Colors.white,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: -0.7)),
+                    const SizedBox(height: 4),
+                    SelectableText(
+                        '${device.ipAddress}:${device.managementPort}',
+                        style: theme.textTheme.bodyMedium!.copyWith(
+                            color: AppTheme.ice,
+                            fontFamily: AppTheme.addressFont(context))),
+                  ])),
+              const SizedBox(width: 12),
+              HardwareArt(
+                  model: device.model,
+                  online: device.isOnline,
+                  size: wide ? 108 : 78),
+            ])),
+      ]),
     );
   }
 
@@ -295,14 +320,27 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
   Widget _action(
       IconData icon, String label, String help, VoidCallback? onTap) {
     final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final active = onTap != null;
+    final accent = active ? colors.primary : colors.onSurfaceVariant;
     return ListTile(
       enabled: onTap != null,
       onTap: onTap,
       contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 3),
-      leading:
-          Icon(icon, color: onTap == null ? null : theme.colorScheme.primary),
-      title: Text(label, style: const TextStyle(fontWeight: FontWeight.w600)),
-      subtitle: Text(help),
+      leading: DecoratedBox(
+          decoration: BoxDecoration(
+              color: accent.withValues(alpha: active ? .11 : .055),
+              borderRadius: BorderRadius.circular(10)),
+          child: Padding(
+              padding: const EdgeInsets.all(9),
+              child: Icon(icon, size: 21, color: accent))),
+      title: Text(label,
+          style: TextStyle(
+              fontWeight: FontWeight.w600,
+              color: active ? colors.onSurface : colors.onSurfaceVariant)),
+      subtitle: Text(help,
+          style: theme.textTheme.bodySmall!
+              .copyWith(color: colors.onSurfaceVariant)),
       trailing:
           onTap == null ? null : const Icon(Icons.chevron_right, size: 20),
     );

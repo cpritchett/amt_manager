@@ -25,7 +25,7 @@ To find reachable controllers with remote video enabled, select **Online**, then
 
 The match count updates as checks finish. **KVM unknown** includes devices whose KVM state the app couldn’t verify, even if it identified their management profile. Devices still being checked appear in the pending count.
 
-**Online** means the controller responded. **Unverified** includes saved machines outside the most recent scan. Search by name, address, tag, model or firmware. Clear filters and search to drag a device illustration into a new position in the full inventory.
+**Online** means the controller responded. **Unverified** includes saved machines outside the most recent scan. Search by name, address, tag, model or firmware. Press **⌘ F** on macOS or **Ctrl F** on Windows and Linux to focus search and select the current query. Clear filters and search to drag a device illustration into a new position in the full inventory.
 
 ## Save a view
 
