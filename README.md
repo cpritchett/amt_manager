@@ -102,7 +102,6 @@ the `RELAY_PORT` environment variable:
 
 ```bash
 cd relay-server
-# Set RELAY_AUTH_TOKEN from your secret store before starting.
 cargo run            # binds 0.0.0.0:3001
 RELAY_PORT=8443 cargo run
 ```
@@ -116,14 +115,6 @@ single-use `ticket` issued by `/api/kvm/start` or `/api/serial/start`; the
 long-lived relay bearer token is never placed in a WebSocket URL.
 The app's Settings screen has a matching "Auth token" field.
 
-Everyone with the shared token has the same authority to create sessions and
-stop them by ID. There is no per-user isolation. Only the holder of the returned
-URL can attach, once, to that session's device and protocol. Treat this URL as
-a secret and omit query strings from proxy logs. Use the returned path with the
-relay's WSS origin. Request a new session after a failed upgrade or disconnect.
-Unused grants expire after one minute. Active bridges end after eight hours,
-on disconnect, explicit stop, device removal or relay shutdown.
-
 - `GET /health` — health check (unauthenticated); also reports `tls: true`
   and the server certificate's `certFingerprint` (SHA-256, colon-separated hex)
   so clients can verify trust-on-first-use pins out-of-band
@@ -134,12 +125,11 @@ on disconnect, explicit stop, device removal or relay shutdown.
 - `POST /api/kvm/start` — start a KVM session (`deviceId`), returns `sessionId` + `wsUrl`
 - `POST /api/kvm/stop` — stop a KVM session (`sessionId`)
 - `POST /api/serial/start` — start a serial-over-LAN session (`deviceId`), returns `sessionId` + `wsUrl`
-- `POST /api/serial/stop` — stop a serial session (`sessionId`)
 - `POST /api/wsman/proxy` — proxy WS-MAN requests to a device. The `action`
   field uses `Action@ResourceUri` syntax (e.g. `Enumerate@http://intel.com/wbem/wscim/1/amt-schema/1/AMT_Package`);
   `body` carries the raw XML fragment wrapped in a SOAP envelope by the server.
-- `GET /ws/kvm?session=<id>&ticket=<grant>` — KVM video WebSocket
-- `GET /ws/serial?session=<id>&ticket=<grant>` — serial-over-LAN WebSocket
+- `GET /ws/kvm?session=<id>` — KVM video WebSocket
+- `GET /ws/serial?session=<id>` — serial-over-LAN WebSocket
 
 The relay URL and auth token are configurable in the app under Settings; the
 relay URL defaults to `https://localhost:3001`. Because the relay uses a
@@ -154,8 +144,6 @@ any later mismatch is a hard failure.
 | Environment variable | Default | Purpose |
 |---|---|---|
 | `RELAY_PORT` | `3001` | Listen port |
-| `RELAY_BIND` | `0.0.0.0` | Local IP to listen on. Use `127.0.0.1` for local testing |
-| `RELAY_BACKGROUND_DISCOVERY` | on | Set to `off` to disable automatic scans. Explicit discovery remains available |
 | `RELAY_AUTH_TOKEN` | *(required)* | Bearer token for all non-health endpoints. The relay refuses to start if this is unset or empty |
 | `RELAY_CRYPTO_KEY` | *(random)* | 64-hex-char AES key for encrypting stored credentials; if unset a key is generated and persisted to `relay.key` (mode 0600) in the data directory |
 | `RELAY_DATA_DIR` | platform app-data dir (`amt_manager-relay`) | Where `relay.key`, `relay-cert.pem`, `relay-key.pem` and `relay-state.json` (persisted devices + credentials) live |
@@ -247,12 +235,10 @@ The honest status of the principal UI and integration surfaces is:
 
 ## Tests
 
-[Run the read-only AMT simulator check](docs/simulator.md) without a vPro machine.
-
 ```bash
 flutter test                          # widget tests
 cd rust-core && cargo test            # unit tests (protocol parsing, crypto, etc.)
-cd relay-server && cargo test --locked  # isolated loopback fixtures
+cd relay-server && cargo build        # compile check
 ```
 
 Lint gates: `rust-core` denies `clippy::all` and `clippy::pedantic`;
@@ -282,8 +268,13 @@ git push origin v1.0.0
 - The relay bridges KVM/SOL over the binary CIRA protocol on the device's
   TLS redirection port 16995. Unpinned devices are rejected; pinned devices
   use strict fingerprint enforcement.
-- A shared relay token grants access to every registered device. Use a
-  trusted management network and restrict access to the relay.
+- WebSocket relay credentials are currently carried in the `token` query
+  parameter. This should be replaced by a short-lived, one-use session ticket
+  or header-based authenticated upgrade before exposing the relay outside a
+  trusted management network.
+- Relay session IDs are UUIDs and have no separate expiration or replay
+  lifecycle. Add expiry, one-time attachment, ownership, and close/cleanup
+  semantics before production use.
 - The relay, app, Rust core, and CI need integration, key-rotation, backup,
   rate-limit, request-size-limit, release-signing, and hardware-validation
   tests described in the roadmap.

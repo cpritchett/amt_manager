@@ -9,6 +9,7 @@
 
 mod sessions;
 use amt_manager_core::cira::{self, Protocol, ServerMessage};
+use amt_manager_core::power::{self, Caller};
 use amt_manager_core::wsman::{self, AmtWsmanClient, SoapRequest};
 use axum::{
     extract::{
@@ -802,6 +803,7 @@ fn router(state: RelayState) -> Router {
             "/api/credentials/validate",
             post(handler_validate_credentials),
         )
+        .route("/api/power", post(handler_power))
         .route("/api/wsman/proxy", post(handler_wsman_proxy))
         .route("/api/kvm/start", post(handler_start_kvm))
         .route("/api/kvm/stop", post(handler_stop_kvm))
@@ -1294,19 +1296,35 @@ async fn handler_stop_ider(
     }
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PowerRequest {
+    device_id: String,
+    #[serde(flatten)]
+    operation: power::Request,
+}
+
+/// Only a token-authenticated, registered target may reach the device.
+async fn handler_power(State(state): State<RelayState>, Json(req): Json<PowerRequest>) -> Response {
+    let Some(dir) = state.data_dir.as_deref() else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let result = match device_client(&state, &req.device_id).await {
+        Ok((_, mut client)) => power::execute(dir, Caller::Relay, &mut client, req.operation).await,
+        Err(_) => power::reject(dir, Caller::Relay, &req.device_id, req.operation).await,
+    };
+    match result {
+        Ok(reply) => Json(reply).into_response(),
+        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+}
+
 /// WSMAN proxy (POST /api/wsman/proxy) — forwards SOAP actions to the
 /// target AMT device using stored credentials with Digest authentication.
 async fn handler_wsman_proxy(
     state: axum::extract::State<RelayState>,
     Json(req): Json<WsmanProxyRequest>,
 ) -> axum::response::Response {
-    tracing::info!("WSMAN {} for device {}", req.action, req.device_id);
-
-    let (host, mut client) = match device_client(&state, &req.device_id).await {
-        Ok(pair) => pair,
-        Err(response) => return response,
-    };
-
     // The client sends the action name and a raw XML body; wrap it in a
     // SOAP envelope targeting the RedirectionService by default. Clients may
     // embed a full resource URI in the action field as "Action@ResourceUri".
@@ -1316,6 +1334,28 @@ async fn handler_wsman_proxy(
             req.action.clone(),
             wsman::REDIRECTION_SERVICE_URI.to_string(),
         ),
+    };
+
+    if wsman::is_power_action(&action, &resource_uri, &req.body) {
+        if let Some(dir) = state.data_dir.as_deref() {
+            let request = power::Request {
+                request_id: uuid::Uuid::new_v4().to_string(),
+                command: "invalid".into(),
+                retry_of: None,
+            };
+            if power::reject(dir, Caller::Relay, &req.device_id, request)
+                .await
+                .is_err()
+            {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+        }
+        return StatusCode::FORBIDDEN.into_response();
+    }
+
+    let (host, mut client) = match device_client(&state, &req.device_id).await {
+        Ok(pair) => pair,
+        Err(response) => return response,
     };
 
     let soap = SoapRequest::new(action, resource_uri)

@@ -659,3 +659,179 @@ async fn exercise_trust() {
     drop(ws);
     lab.empty().await;
 }
+
+#[derive(Clone, Default)]
+struct PowerFixture {
+    writes: Arc<std::sync::atomic::AtomicUsize>,
+    started: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+}
+
+async fn power_device(
+    State(fake): State<PowerFixture>,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
+    use std::sync::atomic::Ordering::SeqCst;
+    if !headers.contains_key("authorization") {
+        assert!(!body.contains("RequestState"));
+        return (
+            StatusCode::UNAUTHORIZED,
+            [(
+                "www-authenticate",
+                r#"Digest realm="lab", nonce="fixture", qop="auth", algorithm=MD5"#,
+            )],
+        )
+            .into_response();
+    }
+    if body.contains("CIM_AssociatedPowerManagementService") {
+        return "<s:Envelope><s:Body><PowerState>2</PowerState></s:Body></s:Envelope>"
+            .into_response();
+    }
+    assert!(body.contains("RequestState"));
+    match fake.writes.fetch_add(1, SeqCst) {
+        0 => {
+            fake.started.notify_one();
+            fake.release.notified().await;
+            // Drop the reply body after the write has already taken effect.
+            let broken = futures_util::stream::once(async {
+                Err::<String, _>(std::io::Error::other("fixture disconnected"))
+            });
+            axum::body::Body::from_stream(broken).into_response()
+        }
+        1 => {
+            "<s:Envelope><s:Body><ReturnValue>0</ReturnValue></s:Body></s:Envelope>".into_response()
+        }
+        _ => {
+            "<s:Envelope><s:Body><ReturnValue>2</ReturnValue></s:Body></s:Envelope>".into_response()
+        }
+    }
+}
+
+#[tokio::test]
+async fn power_delivery_and_audit() {
+    for direct in [false, true] {
+        timeout(LIMIT, exercise_power(direct)).await.unwrap();
+    }
+}
+
+async fn exercise_power(direct: bool) {
+    use std::sync::atomic::Ordering::SeqCst;
+    let lab = Lab::new(LIMIT, LIMIT).await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    lab.state.devices.lock().await[0].http_port = port;
+    let fake = PowerFixture::default();
+    let app = Router::new()
+        .route("/wsman", post(power_device))
+        .with_state(fake.clone());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let dir = lab._dir.path();
+    let call = |body: Value| {
+        let lab = &lab;
+        async move {
+            if direct {
+                let mut client =
+                    AmtWsmanClient::new("127.0.0.1", port, "admin", "synthetic", false);
+                let op = serde_json::from_value(body).unwrap();
+                serde_json::to_value(
+                    power::execute(dir, Caller::Local, &mut client, op)
+                        .await
+                        .unwrap(),
+                )
+                .unwrap()
+            } else {
+                lab.post("/api/power", body).await
+            }
+        }
+    };
+    let input = |command: &str| json!({"requestId":uuid::Uuid::new_v4().to_string(),"deviceId":"test","command":command});
+    let first = input("ForceRestart");
+    let (lost, ()) = tokio::join!(call(first.clone()), async {
+        fake.started.notified().await;
+        let duplicate = call(first.clone()).await;
+        assert_eq!(duplicate["outcome"], "pending");
+        assert_eq!(duplicate["replayed"], true);
+        assert_eq!(call(input("ForceRestart")).await["outcome"], "busy");
+        assert_eq!(fake.writes.load(SeqCst), 1);
+        fake.release.notify_one();
+    });
+    assert_eq!(lost["outcome"], "unknown");
+    assert_eq!(call(first.clone()).await["replayed"], true);
+    assert_eq!(
+        call(input("ForceRestart")).await["outcome"],
+        "checkRequired"
+    );
+    let retry = || {
+        let mut req = input("ForceRestart");
+        req["retryOf"] = first["requestId"].clone();
+        req
+    };
+    assert_eq!(call(retry()).await["outcome"], "conflict");
+    let status = call(input("Status")).await;
+    assert_eq!(status["powerState"], 2);
+    assert_eq!(status["retryOf"], first["requestId"]);
+    assert_eq!(fake.writes.load(SeqCst), 1);
+    let second = retry();
+    assert_eq!(call(second.clone()).await["outcome"], "accepted");
+    assert_eq!(call(second).await["replayed"], true);
+    assert_eq!(
+        call(input("ForceRestart")).await["outcome"],
+        "checkRequired"
+    );
+    assert_eq!(call(input("ForceOff")).await["outcome"], "rejected");
+    assert_eq!(call(input("secret xml")).await["outcome"], "invalid");
+    if !direct {
+        let mut missing = input("On");
+        missing["deviceId"] = json!("missing");
+        assert_eq!(call(missing).await["outcome"], "denied");
+        let bypass = lab.client.post(lab.url("/api/wsman/proxy")).header("X-Relay-Token", TOKEN)
+            .json(&json!({"deviceId":"test","action":"RequestState@urn:AMT_PowerService","body":"<PowerState/>"}))
+            .send().await.unwrap();
+        assert_eq!(bypass.status(), 403);
+        assert_eq!(
+            lab.client
+                .post(lab.url("/api/power"))
+                .json(&input("On"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            401
+        );
+    }
+    assert_eq!(fake.writes.load(SeqCst), 3);
+    let path = dir.join("power-audit.sqlite3");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let mut query = db
+        .prepare("SELECT outcome FROM audit ORDER BY seq")
+        .unwrap();
+    let rows: Vec<String> = query
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let mut expected = vec![
+        "unknown",
+        "replayed",
+        "busy",
+        "replayed",
+        "checkRequired",
+        "conflict",
+        "observed",
+        "accepted",
+        "replayed",
+        "checkRequired",
+        "rejected",
+        "invalid",
+    ];
+    if !direct {
+        expected.extend(["denied", "denied"]);
+    }
+    assert_eq!(rows, expected);
+    let bytes = std::fs::read(path).unwrap();
+    for secret in [TOKEN, "synthetic", "secret xml", "127.0.0.1", "Envelope"] {
+        assert!(!String::from_utf8_lossy(&bytes).contains(secret));
+    }
+    server.abort();
+}
