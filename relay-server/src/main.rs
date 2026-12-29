@@ -7,6 +7,9 @@
 //! - KVM/SOL WebSocket relay for video and serial streams
 //! - Credential storage (encrypted at rest with AES-256-GCM)
 
+mod sessions;
+use amt_manager_core::cira::{self, Protocol, ServerMessage};
+use amt_manager_core::wsman::{self, AmtWsmanClient, SoapRequest};
 use axum::{
     extract::{
         ws::{Message, WebSocket},
@@ -19,9 +22,8 @@ use axum::{
     Json, Router,
 };
 use futures_util::{SinkExt, StreamExt};
-use amt_manager_core::cira::{self, Protocol, ServerMessage};
-use amt_manager_core::wsman::{self, AmtWsmanClient, SoapRequest};
 use serde::{Deserialize, Serialize};
+use sessions::Sessions;
 use std::collections::HashMap;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -250,8 +252,10 @@ impl rustls::client::danger::ServerCertVerifier for PinVerifier {
 #[derive(Clone)]
 struct RelayState {
     devices: Arc<Mutex<Vec<DeviceInfo>>>,
-    kvm_sessions: Arc<Mutex<HashMap<String, KvmSessionState>>>,
-    websocket_tickets: Arc<Mutex<HashMap<String, WebSocketTicket>>>,
+    sessions: Sessions,
+    pending_ttl: Duration,
+    active_ttl: Duration,
+    redirect_port: u16,
     credentials: Arc<Mutex<HashMap<String, CredentialEntry>>>,
     /// AES-256-GCM key for credential encryption, loaded at startup.
     crypto_key: Arc<[u8; 32]>,
@@ -268,55 +272,12 @@ struct RelayState {
 }
 
 impl RelayState {
-    fn is_authenticated(&self, headers: &HeaderMap, query: &HashMap<String, String>) -> bool {
-        match &self.auth_token {
-            None => false,
-            Some(token) => {
-                let ticket_ok = headers
-                    .get("x-relay-ticket-validated")
-                    .and_then(|v| v.to_str().ok())
-                    .is_some_and(|v| v == "1");
-                let header_ok = headers
-                    .get("x-relay-token")
-                    .and_then(|v| v.to_str().ok())
-                    .is_some_and(|v| v == &**token);
-                let _ = query;
-                ticket_ok || header_ok
-            }
-        }
+    fn is_authenticated(&self, headers: &HeaderMap) -> bool {
+        self.auth_token.as_deref().is_some_and(|token| {
+            !token.is_empty()
+                && headers.get("x-relay-token").and_then(|v| v.to_str().ok()) == Some(token)
+        })
     }
-
-    async fn issue_websocket_ticket(&self, session_id: &str) -> String {
-        let ticket = Uuid::new_v4().to_string();
-        let mut tickets = self.websocket_tickets.lock().await;
-        let now = std::time::Instant::now();
-        tickets.retain(|_, entry| entry.expires_at > now);
-        tickets.insert(
-            ticket.clone(),
-            WebSocketTicket {
-                session_id: session_id.to_string(),
-                expires_at: now + Duration::from_secs(60),
-            },
-        );
-        ticket
-    }
-
-    async fn consume_websocket_ticket(&self, ticket: &str, session_id: &str) -> bool {
-        if ticket.is_empty() || session_id.is_empty() {
-            return false;
-        }
-        let mut tickets = self.websocket_tickets.lock().await;
-        let Some(entry) = tickets.remove(ticket) else {
-            return false;
-        };
-        entry.expires_at > std::time::Instant::now() && entry.session_id == session_id
-    }
-}
-
-#[derive(Debug, Clone)]
-struct WebSocketTicket {
-    session_id: String,
-    expires_at: std::time::Instant,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -754,8 +715,10 @@ async fn main() -> anyhow::Result<()> {
 
     let state = RelayState {
         devices: Arc::new(Mutex::new(Vec::new())),
-        kvm_sessions: Arc::new(Mutex::new(HashMap::new())),
-        websocket_tickets: Arc::new(Mutex::new(HashMap::new())),
+        sessions: Sessions::default(),
+        pending_ttl: Duration::from_secs(60),
+        active_ttl: Duration::from_secs(8 * 3600),
+        redirect_port: cira::REDIRECT_TLS_PORT,
         credentials: Arc::new(Mutex::new(HashMap::new())),
         crypto_key: Arc::new(load_crypto_key(data_dir.as_deref())),
         auth_token: Some(auth_token),
@@ -777,33 +740,7 @@ async fn main() -> anyhow::Result<()> {
         }
     });
 
-    // Build router
-    let app = Router::new()
-        // API endpoints (paths and methods match the Flutter client services)
-        .route("/api/discover", post(handler_discover))
-        .route("/api/devices", get(handler_list_devices))
-        .route("/api/devices", post(handler_add_device))
-        .route("/api/devices", axum::routing::delete(handler_delete_device))
-        .route("/api/credentials", post(handler_save_credentials))
-        .route(
-            "/api/credentials/validate",
-            post(handler_validate_credentials),
-        )
-        .route("/api/wsman/proxy", post(handler_wsman_proxy))
-        .route("/api/kvm/start", post(handler_start_kvm))
-        .route("/api/kvm/stop", post(handler_stop_kvm))
-        .route("/api/ider/start", post(handler_start_ider))
-        .route("/api/ider/stop", post(handler_stop_ider))
-        .route("/api/serial/start", post(handler_start_serial))
-        // WebSocket endpoints
-        .route("/ws/kvm", get(handler_ws_kvm))
-        .route("/ws/serial", get(handler_ws_serial))
-        // Health check
-        .route("/health", get(handler_health))
-        // State
-        .with_state(state.clone())
-        .layer(middleware::from_fn_with_state(state, relay_auth_middleware));
-
+    let app = router(state.clone());
     // Port defaults to 3001 to match the Flutter client's default relay URL;
     // override with the RELAY_PORT environment variable.
     let port = std::env::var("RELAY_PORT").unwrap_or_else(|_| "3001".to_string());
@@ -829,8 +766,14 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!("AMT Manager Relay Server starting on https://{addr} (TLS)");
     let listener = tokio::net::TcpListener::bind(&addr).await?;
 
+    let shutdown = shutdown_signal();
+    tokio::pin!(shutdown);
     loop {
-        let (stream, peer) = match listener.accept().await {
+        let accepted = tokio::select! {
+            _ = &mut shutdown => break,
+            accepted = listener.accept() => accepted,
+        };
+        let (stream, peer) = match accepted {
             Ok(pair) => pair,
             Err(e) => {
                 tracing::error!("accept failed: {e}");
@@ -858,6 +801,19 @@ async fn main() -> anyhow::Result<()> {
             }
         });
     }
+    state.sessions.shutdown();
+    Ok(())
+}
+
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("SIGTERM");
+        tokio::select! { _ = term.recv() => {}, _ = tokio::signal::ctrl_c() => {} }
+    }
+    #[cfg(not(unix))]
+    let _ = tokio::signal::ctrl_c().await;
 }
 
 // ============================================================================
@@ -891,51 +847,47 @@ async fn run_discovery_scan(state: &RelayState, range: Option<&str>) {
 // ============================================================================
 
 /// Reject unauthenticated requests with 401 unless a token is configured.
-fn ensure_authenticated(
-    state: &RelayState,
-    headers: &HeaderMap,
-    query: &HashMap<String, String>,
-) -> Result<(), StatusCode> {
-    if state.is_authenticated(headers, query) {
-        Ok(())
-    } else {
-        Err(StatusCode::UNAUTHORIZED)
-    }
+fn router(state: RelayState) -> Router {
+    Router::new()
+        // API endpoints (paths and methods match the Flutter client services)
+        .route("/api/discover", post(handler_discover))
+        .route("/api/devices", get(handler_list_devices))
+        .route("/api/devices", post(handler_add_device))
+        .route("/api/devices", axum::routing::delete(handler_delete_device))
+        .route("/api/credentials", post(handler_save_credentials))
+        .route(
+            "/api/credentials/validate",
+            post(handler_validate_credentials),
+        )
+        .route("/api/wsman/proxy", post(handler_wsman_proxy))
+        .route("/api/kvm/start", post(handler_start_kvm))
+        .route("/api/kvm/stop", post(handler_stop_kvm))
+        .route("/api/ider/start", post(handler_start_ider))
+        .route("/api/ider/stop", post(handler_stop_ider))
+        .route("/api/serial/start", post(handler_start_serial))
+        .route("/api/serial/stop", post(handler_stop_serial))
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            relay_auth_middleware,
+        ))
+        // WebSocket endpoints use only the per-session ticket.
+        .route("/ws/kvm", get(handler_ws_kvm))
+        .route("/ws/serial", get(handler_ws_serial))
+        // Health check
+        .route("/health", get(handler_health))
+        // State
+        .with_state(state)
 }
 
 async fn relay_auth_middleware(
     State(state): State<RelayState>,
-    mut request: Request<axum::body::Body>,
+    request: Request<axum::body::Body>,
     next: Next,
 ) -> Response {
-    if request.uri().path() == "/health" {
-        return next.run(request).await;
+    if !state.is_authenticated(request.headers()) {
+        return StatusCode::UNAUTHORIZED.into_response();
     }
-
-    let mut query = HashMap::new();
-    if let Some(raw_query) = request.uri().query() {
-        for pair in raw_query.split('&') {
-            if let Some((key, value)) = pair.split_once('=') {
-                let key = key.replace('+', " ");
-                let value = value.replace('+', " ");
-                query.insert(key, value);
-            }
-        }
-    }
-
-    if let (Some(ticket), Some(session)) = (query.get("ticket"), query.get("session")) {
-        if state.consume_websocket_ticket(ticket, session).await {
-            request.headers_mut().insert(
-                "x-relay-ticket-validated",
-                "1".parse().expect("valid header"),
-            );
-        }
-    }
-
-    match ensure_authenticated(&state, request.headers(), &query) {
-        Ok(()) => next.run(request).await,
-        Err(status) => status.into_response(),
-    }
+    next.run(request).await
 }
 
 async fn handler_health(State(state): State<RelayState>) -> impl IntoResponse {
@@ -950,13 +902,8 @@ async fn handler_health(State(state): State<RelayState>) -> impl IntoResponse {
 /// Trigger an immediate discovery scan (POST /api/discover).
 async fn handler_discover(
     state: axum::extract::State<RelayState>,
-    headers: HeaderMap,
     body: Option<Json<DiscoveryRequest>>,
 ) -> axum::response::Response {
-    let query = HashMap::new();
-    if let Err(status) = ensure_authenticated(&state, &headers, &query) {
-        return status.into_response();
-    }
     let range = body
         .and_then(|Json(request)| request.range)
         .map(|value| value.trim().to_string())
@@ -989,14 +936,7 @@ async fn handler_discover(
 
 /// List discovered devices (GET /api/devices) — response shape matches
 /// what the Flutter DiscoveryService expects: `{"devices": [...]}`.
-async fn handler_list_devices(
-    state: axum::extract::State<RelayState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
-) -> axum::response::Response {
-    if let Err(status) = ensure_authenticated(&state, &headers, &query) {
-        return status.into_response();
-    }
+async fn handler_list_devices(state: axum::extract::State<RelayState>) -> axum::response::Response {
     let devices = state.devices.lock().await;
     Json(serde_json::json!({
         "devices": devices.clone(),
@@ -1007,13 +947,8 @@ async fn handler_list_devices(
 /// Register a device manually and store its credentials (POST /api/devices).
 async fn handler_add_device(
     state: axum::extract::State<RelayState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
     Json(req): Json<AddDeviceRequest>,
 ) -> axum::response::Response {
-    if let Err(status) = ensure_authenticated(&state, &headers, &query) {
-        return status.into_response();
-    }
     tracing::info!("Adding device: {}:{}", req.host, req.port);
 
     // Verify the device actually speaks AMT WS-MAN before listing it.
@@ -1074,13 +1009,9 @@ async fn handler_add_device(
 
 /// Remove a device and its stored credentials (DELETE /api/devices?deviceId=...).
 async fn handler_delete_device(
-    state: axum::extract::State<RelayState>,
-    headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
+    state: axum::extract::State<RelayState>,
 ) -> axum::response::Response {
-    if let Err(status) = ensure_authenticated(&state, &headers, &query) {
-        return status.into_response();
-    }
     let Some(device_id) = query.get("deviceId").cloned() else {
         return (
             StatusCode::BAD_REQUEST,
@@ -1093,6 +1024,7 @@ async fn handler_delete_device(
     state.devices.lock().await.retain(|d| d.id != device_id);
     let removed = state.devices.lock().await.len() < before;
 
+    state.sessions.revoke(&device_id);
     state.credentials.lock().await.remove(&device_id);
     save_persisted_state(&state).await;
 
@@ -1109,15 +1041,8 @@ async fn handler_delete_device(
 
 /// Test credentials against an AMT device without storing a device or credentials.
 async fn handler_validate_credentials(
-    state: axum::extract::State<RelayState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
     Json(req): Json<AddDeviceRequest>,
 ) -> axum::response::Response {
-    if let Err(status) = ensure_authenticated(&state, &headers, &query) {
-        return status.into_response();
-    }
-
     let use_tls = req.use_tls.unwrap_or(req.port == 16993);
     // AMT devices ship factory self-signed certificates; skip chain validation
     // here (the add-device flow captures and pins the fingerprint instead).
@@ -1149,13 +1074,8 @@ async fn handler_validate_credentials(
 /// Save (or replace) credentials for an existing device (POST /api/credentials).
 async fn handler_save_credentials(
     state: axum::extract::State<RelayState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
     Json(req): Json<AddDeviceRequest>,
 ) -> axum::response::Response {
-    if let Err(status) = ensure_authenticated(&state, &headers, &query) {
-        return status.into_response();
-    }
     // Key credentials by host:port so they survive device re-registration.
     let cred_key = format!("{}:{}", req.host, req.port);
 
@@ -1206,26 +1126,32 @@ async fn lookup_credentials(state: &RelayState, device: &DeviceInfo) -> Option<(
     }
 }
 
-/// Start a KVM session (POST /api/kvm/start).
-///
-/// Registers the session; the CIRA redirection handshake on port 16994 runs
-/// when the client attaches to `/ws/kvm`. Returns a session id plus the
-/// WebSocket URL the client connects to for the video stream.
 async fn handler_start_kvm(
-    state: axum::extract::State<RelayState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    State(state): State<RelayState>,
     Json(req): Json<KvmStartRequest>,
-) -> axum::response::Response {
-    if let Err(status) = ensure_authenticated(&state, &headers, &query) {
-        return status.into_response();
-    }
+) -> Response {
+    start_session(&state, req, Protocol::Kvm, "kvm").await
+}
+
+async fn handler_start_serial(
+    State(state): State<RelayState>,
+    Json(req): Json<KvmStartRequest>,
+) -> Response {
+    start_session(&state, req, Protocol::Sol, "serial").await
+}
+
+async fn start_session(
+    state: &RelayState,
+    req: KvmStartRequest,
+    protocol: Protocol,
+    route: &str,
+) -> Response {
     // Resolve the target device and its credentials.
+    let devices = state.devices.lock().await;
     let (host, username, password, cert_pin) = {
-        let devices = state.devices.lock().await;
         match devices.iter().find(|d| d.id == req.device_id) {
             Some(device) => {
-                let creds = match lookup_credentials(&state, device).await {
+                let creds = match lookup_credentials(state, device).await {
                     Some(c) => c,
                     None => {
                         return Json(serde_json::json!({
@@ -1253,43 +1179,40 @@ async fn handler_start_kvm(
         }
     };
 
-    let session_id = Uuid::new_v4().to_string();
-    state.kvm_sessions.lock().await.insert(
-        session_id.clone(),
-        KvmSessionState {
-            device_host: host,
-            username,
-            password,
-            protocol: Protocol::Kvm,
-            cert_pin,
-        },
-    );
-    let ticket = state.issue_websocket_ticket(&session_id).await;
-
-    // Response shape matches what the Flutter KvmService expects.
+    let target = KvmSessionState {
+        device_host: host,
+        username,
+        password,
+        protocol,
+        cert_pin,
+    };
+    let Some((session_id, ticket)) = state
+        .sessions
+        .issue(req.device_id, target, state.pending_ttl)
+    else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
     Json(serde_json::json!({
         "sessionId": session_id,
-        "wsUrl": format!("/ws/kvm?session={session_id}&ticket={ticket}"),
+        "wsUrl": format!("/ws/{route}?session={session_id}&ticket={ticket}"),
     }))
     .into_response()
 }
 
-/// Stop a KVM session (POST /api/kvm/stop).
-///
-/// Dropping the registry entry is sufficient: the WebSocket bridge owns the
-/// device connection and tears it down when the client disconnects or the
-/// session is removed.
 async fn handler_stop_kvm(
-    state: axum::extract::State<RelayState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    State(state): State<RelayState>,
     Json(req): Json<KvmStopRequest>,
-) -> axum::response::Response {
-    if let Err(status) = ensure_authenticated(&state, &headers, &query) {
-        return status.into_response();
-    }
-    state.kvm_sessions.lock().await.remove(&req.session_id);
-    Json(serde_json::json!({"status": "ok"})).into_response()
+) -> impl IntoResponse {
+    state.sessions.stop(&req.session_id, Protocol::Kvm);
+    Json(serde_json::json!({"status":"ok"}))
+}
+
+async fn handler_stop_serial(
+    State(state): State<RelayState>,
+    Json(req): Json<KvmStopRequest>,
+) -> impl IntoResponse {
+    state.sessions.stop(&req.session_id, Protocol::Sol);
+    Json(serde_json::json!({"status":"ok"}))
 }
 
 /// Start an IDER session (POST /api/ider/start).
@@ -1298,13 +1221,8 @@ async fn handler_stop_kvm(
 /// so mobile clients get IDER without needing the native FFI library.
 async fn handler_start_ider(
     state: axum::extract::State<RelayState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
     Json(req): Json<IderStartRequest>,
 ) -> axum::response::Response {
-    if let Err(status) = ensure_authenticated(&state, &headers, &query) {
-        return status.into_response();
-    }
     // Resolve the target device and its credentials.
     let (host, port, username, password) = {
         let devices = state.devices.lock().await;
@@ -1371,15 +1289,10 @@ async fn handler_start_ider(
 /// was started; falls back to a device-id lookup if the client only knows
 /// the AMT-side session id.
 async fn handler_stop_ider(
-    state: axum::extract::State<RelayState>,
-    headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
+    state: axum::extract::State<RelayState>,
     Json(req): Json<IderStopRequest>,
 ) -> axum::response::Response {
-    if let Err(status) = ensure_authenticated(&state, &headers, &query) {
-        return status.into_response();
-    }
-
     // Find which device this session belongs to by scanning known devices'
     // sessions is not needed — IDER sessions are stateless on the relay, so
     // resolve via the request's optional deviceId hint or reject.
@@ -1440,13 +1353,8 @@ async fn handler_stop_ider(
 /// target AMT device using stored credentials with Digest authentication.
 async fn handler_wsman_proxy(
     state: axum::extract::State<RelayState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
     Json(req): Json<WsmanProxyRequest>,
 ) -> axum::response::Response {
-    if let Err(status) = ensure_authenticated(&state, &headers, &query) {
-        return status.into_response();
-    }
     tracing::info!("WSMAN {} for device {}", req.action, req.device_id);
 
     // Resolve device address, credentials, and certificate pin.
@@ -1548,77 +1456,6 @@ async fn handler_wsman_proxy(
     }
 }
 
-/// Start a serial (SOL) session (POST /api/serial/start).
-///
-/// Registers the session; the CIRA redirection handshake on port 16994 runs
-/// when the client attaches to `/ws/serial`. Returns the WebSocket URL the
-/// client connects to for the serial-over-LAN stream.
-async fn handler_start_serial(
-    state: axum::extract::State<RelayState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
-    Json(req): Json<KvmStartRequest>,
-) -> axum::response::Response {
-    if let Err(status) = ensure_authenticated(&state, &headers, &query) {
-        return status.into_response();
-    }
-
-    let (host, username, password, cert_pin) = {
-        let devices = state.devices.lock().await;
-        match devices.iter().find(|d| d.id == req.device_id) {
-            Some(device) => {
-                let creds = match lookup_credentials(&state, device).await {
-                    Some(c) => c,
-                    None => {
-                        return Json(serde_json::json!({
-                            "status": "error",
-                            "message": "No credentials stored for device",
-                        }))
-                        .into_response();
-                    }
-                };
-                let pin = normalize_fingerprint(&device.cert_fingerprint);
-                (
-                    device.ip_address.clone(),
-                    creds.0,
-                    creds.1,
-                    if pin.is_empty() { None } else { Some(pin) },
-                )
-            }
-            None => {
-                return Json(serde_json::json!({
-                    "status": "error",
-                    "message": format!("Unknown device {}", req.device_id),
-                }))
-                .into_response();
-            }
-        }
-    };
-
-    let session_id = Uuid::new_v4().to_string();
-    state.kvm_sessions.lock().await.insert(
-        session_id.clone(),
-        KvmSessionState {
-            device_host: host,
-            username,
-            password,
-            protocol: Protocol::Sol,
-            cert_pin,
-        },
-    );
-    let ticket = state.issue_websocket_ticket(&session_id).await;
-
-    Json(serde_json::json!({
-        "sessionId": session_id,
-        "wsUrl": format!("/ws/serial?session={session_id}&ticket={ticket}"),
-    }))
-    .into_response()
-}
-
-// ============================================================================
-// CIRA Redirection Connection (plaintext or pinned TLS)
-// ============================================================================
-
 /// A redirection transport plus its post-handshake state. The stream is
 /// type-erased so the bridge code works identically for plaintext TCP and
 /// pinned-TLS connections.
@@ -1635,74 +1472,111 @@ struct RedirectionConn {
 /// the pin. Unpinned sessions are rejected.
 async fn open_redirection(
     session: &KvmSessionState,
+    port: u16,
     label: &str,
     session_id: &str,
 ) -> anyhow::Result<RedirectionConn> {
-    match &session.cert_pin {
-        Some(pin) => {
-            let addr = format!("{}:{}", session.device_host, cira::REDIRECT_TLS_PORT);
-            let tcp = TcpStream::connect(&addr).await?;
-            let server_name = rustls::pki_types::ServerName::try_from(session.device_host.clone())
+    tokio::time::timeout(Duration::from_secs(15), async {
+        match &session.cert_pin {
+            Some(pin) => {
+                let addr = format!("{}:{}", session.device_host, port);
+                let tcp = TcpStream::connect(&addr).await?;
+                let server_name = rustls::pki_types::ServerName::try_from(
+                    session.device_host.clone(),
+                )
                 .map_err(|_| anyhow::anyhow!("invalid server name {}", session.device_host))?;
-            let config = build_pinned_client_config(hex::decode(pin)?);
-            let connector = tokio_rustls::TlsConnector::from(config);
-            let mut tls = connector.connect(server_name, tcp).await.map_err(|err| {
-                anyhow::anyhow!("TLS handshake failed (certificate pin mismatch?): {err}")
-            })?;
-            let redir = cira::handshake_with(
-                &mut tls,
-                session.protocol,
-                &session.username,
-                &session.password,
-            )
-            .await?;
-            tracing::info!("{label} session {session_id} connected via pinned TLS");
-            Ok(RedirectionConn {
-                stream: Box::pin(tls),
-                session: redir,
-            })
+                let config = build_pinned_client_config(hex::decode(pin)?);
+                let connector = tokio_rustls::TlsConnector::from(config);
+                let mut tls = connector.connect(server_name, tcp).await.map_err(|err| {
+                    anyhow::anyhow!("TLS handshake failed (certificate pin mismatch?): {err}")
+                })?;
+                let redir = cira::handshake_with(
+                    &mut tls,
+                    session.protocol,
+                    &session.username,
+                    &session.password,
+                )
+                .await?;
+                tracing::info!("{label} session {session_id} connected via pinned TLS");
+                Ok(RedirectionConn {
+                    stream: Box::pin(tls),
+                    session: redir,
+                })
+            }
+            None => Err(anyhow::anyhow!(
+                "Device certificate is not pinned; plaintext CIRA is disabled"
+            )),
         }
-        None => Err(anyhow::anyhow!(
-            "Device certificate is not pinned; plaintext CIRA is disabled"
-        )),
-    }
+    })
+    .await?
 }
 
 // ============================================================================
 // WebSocket Handlers
 // ============================================================================
 
-async fn handler_ws_kvm(
-    ws: WebSocketUpgrade,
-    Query(params): Query<HashMap<String, String>>,
-    state: axum::extract::State<RelayState>,
-) -> axum::response::Response {
-    if !state.is_authenticated(&HeaderMap::new(), &params) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    ws.on_upgrade(move |socket| handle_kvm_ws(socket, state, params))
-        .into_response()
+type Upgrade = Result<WebSocketUpgrade, axum::extract::ws::rejection::WebSocketUpgradeRejection>;
+#[derive(Deserialize)]
+struct Attach {
+    session: String,
+    ticket: String,
 }
 
-async fn handle_kvm_ws(
-    socket: WebSocket,
-    state: axum::extract::State<RelayState>,
-    params: HashMap<String, String>,
-) {
-    let session_id = params.get("session").cloned().unwrap_or_default();
-    tracing::info!("KVM WebSocket connected for session: {session_id}");
+async fn handler_ws_kvm(
+    State(state): State<RelayState>,
+    Query(params): Query<Attach>,
+    ws: Upgrade,
+) -> Response {
+    attach(state, params, ws, Protocol::Kvm)
+}
 
-    let session = state.kvm_sessions.lock().await.get(&session_id).cloned();
-    let Some(session) = session else {
-        tracing::warn!("KVM WebSocket for unknown session {session_id}");
-        return;
+async fn handler_ws_serial(
+    State(state): State<RelayState>,
+    Query(params): Query<Attach>,
+    ws: Upgrade,
+) -> Response {
+    attach(state, params, ws, Protocol::Sol)
+}
+
+fn attach(state: RelayState, params: Attach, ws: Upgrade, protocol: Protocol) -> Response {
+    let Some((mut lease, target)) = state
+        .sessions
+        .claim(params.session, &params.ticket, protocol)
+    else {
+        return StatusCode::UNAUTHORIZED.into_response();
     };
+    let ws = match ws {
+        Ok(ws) => ws,
+        Err(e) => return e.into_response(),
+    };
+    // The upgrade callback owns the lease. Even a failed upgrade drops it.
+    ws.on_upgrade(move |socket| async move {
+        let bridge = async {
+            match protocol {
+                Protocol::Ider => unreachable!(),
+                Protocol::Kvm => {
+                    handle_kvm_ws(socket, target, &lease.id, state.redirect_port).await
+                }
+                Protocol::Sol => {
+                    handle_serial_ws(socket, target, &lease.id, state.redirect_port).await
+                }
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = &mut lease.stopped => {},
+            _ = tokio::time::timeout(state.active_ttl, bridge) => {},
+        }
+    })
+    .into_response()
+}
 
+async fn handle_kvm_ws(socket: WebSocket, session: KvmSessionState, session_id: &str, port: u16) {
     // Open the CIRA redirection connection and run the handshake. After the
     // 0x41 data-transfer-start reply, KVM traffic is raw in both directions.
     // Pinned devices use TLS on port 16995 with strict fingerprint
     // enforcement; unpinned devices are rejected.
-    let conn = match open_redirection(&session, "KVM", &session_id).await {
+    let conn = match open_redirection(&session, port, "KVM", session_id).await {
         Ok(c) => c,
         Err(err) => {
             tracing::error!("Redirection connect failed for KVM session {session_id}: {err}");
@@ -1766,36 +1640,15 @@ async fn handle_kvm_ws(
     tracing::info!("KVM WebSocket disconnected for session {session_id}");
 }
 
-async fn handler_ws_serial(
-    ws: WebSocketUpgrade,
-    Query(params): Query<HashMap<String, String>>,
-    state: axum::extract::State<RelayState>,
-) -> axum::response::Response {
-    if !state.is_authenticated(&HeaderMap::new(), &params) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    ws.on_upgrade(move |socket| handle_serial_ws(socket, state, params))
-        .into_response()
-}
-
 async fn handle_serial_ws(
     socket: WebSocket,
-    state: axum::extract::State<RelayState>,
-    params: HashMap<String, String>,
+    session: KvmSessionState,
+    session_id: &str,
+    port: u16,
 ) {
-    let session_id = params.get("session").cloned().unwrap_or_default();
-    tracing::info!("Serial WebSocket connected for session: {session_id}");
-
-    // SOL rides the CIRA redirection port; reuse the session registry.
-    let session = state.kvm_sessions.lock().await.get(&session_id).cloned();
-    let Some(session) = session else {
-        tracing::warn!("Serial WebSocket for unknown session {session_id}");
-        return;
-    };
-
     // Pinned devices use TLS on port 16995 with strict fingerprint
     // enforcement; unpinned devices are rejected.
-    let conn = match open_redirection(&session, "SOL", &session_id).await {
+    let conn = match open_redirection(&session, port, "SOL", session_id).await {
         Ok(c) => c,
         Err(err) => {
             tracing::error!("Redirection connect failed for SOL session {session_id}: {err}");
@@ -1905,50 +1758,4 @@ fn sol_payload(msg: Option<ServerMessage>) -> Option<Vec<u8>> {
 }
 
 #[cfg(test)]
-mod relay_auth_tests {
-    use super::*;
-
-    fn relay_state(auth_token: Option<Arc<str>>) -> RelayState {
-        RelayState {
-            devices: Arc::new(Mutex::new(Vec::new())),
-            kvm_sessions: Arc::new(Mutex::new(HashMap::new())),
-            websocket_tickets: Arc::new(Mutex::new(HashMap::new())),
-            credentials: Arc::new(Mutex::new(HashMap::new())),
-            crypto_key: Arc::new([7u8; 32]),
-            auth_token,
-            tls_fingerprint: Arc::from("test-fingerprint"),
-            data_dir: None,
-        }
-    }
-
-    #[test]
-    fn relay_without_configured_token_rejects_requests() {
-        let state = relay_state(None);
-        assert!(!state.is_authenticated(&HeaderMap::new(), &HashMap::new()));
-    }
-
-    #[test]
-    fn relay_accepts_matching_header_token() {
-        let state = relay_state(Some(Arc::from("secret")));
-        let mut headers = HeaderMap::new();
-        headers.insert("x-relay-token", "secret".parse().unwrap());
-        assert!(state.is_authenticated(&headers, &HashMap::new()));
-    }
-
-    #[tokio::test]
-    async fn websocket_ticket_is_bound_and_single_use() {
-        let state = relay_state(Some(Arc::from("secret")));
-        let ticket = state.issue_websocket_ticket("session-1").await;
-        assert!(state.consume_websocket_ticket(&ticket, "session-1").await);
-        assert!(!state.consume_websocket_ticket(&ticket, "session-1").await);
-        assert!(!state.consume_websocket_ticket(&ticket, "session-2").await);
-    }
-
-    #[test]
-    fn relay_rejects_wrong_header_token() {
-        let state = relay_state(Some(Arc::from("secret")));
-        let mut headers = HeaderMap::new();
-        headers.insert("x-relay-token", "wrong".parse().unwrap());
-        assert!(!state.is_authenticated(&headers, &HashMap::new()));
-    }
-}
+mod tests;

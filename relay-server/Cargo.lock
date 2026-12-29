@@ -98,6 +98,64 @@ dependencies = [
 ]
 
 [[package]]
+name = "amt_manager-core"
+version = "0.0.1"
+dependencies = [
+ "aes-gcm",
+ "base64 0.22.1",
+ "bytes",
+ "env_logger",
+ "flate2",
+ "flutter_rust_bridge",
+ "hex",
+ "keyring",
+ "log",
+ "md-5",
+ "once_cell",
+ "openh264",
+ "rand 0.9.5",
+ "reqwest",
+ "rusqlite",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.24",
+ "tokio",
+ "tokio-rustls",
+ "uuid",
+]
+
+[[package]]
+name = "amt_manager-relay"
+version = "0.0.1"
+dependencies = [
+ "aes-gcm",
+ "amt_manager-core",
+ "anyhow",
+ "axum",
+ "base64 0.22.1",
+ "futures-util",
+ "hex",
+ "hyper-util",
+ "rand 0.9.5",
+ "rcgen",
+ "reqwest",
+ "rustls",
+ "rustls-pemfile",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
 name = "android_log-sys"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1630,61 +1688,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5aa361d4faea93603064a027415f07bd8e1d5c88c9fbf68bf56a285428fd79ce"
 dependencies = [
  "autocfg",
-]
-
-[[package]]
-name = "amt_manager-core"
-version = "0.0.1"
-dependencies = [
- "aes-gcm",
- "base64 0.22.1",
- "bytes",
- "env_logger",
- "flate2",
- "flutter_rust_bridge",
- "hex",
- "keyring",
- "log",
- "md-5",
- "once_cell",
- "openh264",
- "rand 0.9.5",
- "reqwest",
- "rusqlite",
- "rustls",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "thiserror 2.0.24",
- "tokio",
- "tokio-rustls",
- "uuid",
-]
-
-[[package]]
-name = "amt_manager-relay"
-version = "0.0.1"
-dependencies = [
- "aes-gcm",
- "anyhow",
- "axum",
- "base64 0.22.1",
- "futures-util",
- "hex",
- "hyper-util",
- "amt_manager-core",
- "rand 0.9.5",
- "rcgen",
- "rustls",
- "rustls-pemfile",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tokio",
- "tokio-rustls",
- "tracing",
- "tracing-subscriber",
- "uuid",
 ]
 
 [[package]]
