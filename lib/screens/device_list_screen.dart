@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../models/capabilities.dart';
 import '../models/credential.dart';
 import '../models/device.dart';
+import '../models/inventory_view.dart';
 import '../providers/capability_provider.dart';
 import '../providers/device_provider.dart';
 import '../services/amt_service.dart';
@@ -19,6 +20,7 @@ import '../widgets/device_card.dart';
 import '../widgets/empty_state.dart';
 import '../widgets/flow_text.dart';
 import '../widgets/hardware.dart';
+import '../widgets/saved_views.dart';
 
 /// Main device list screen — shows discovered AMT devices
 class DeviceListScreen extends ConsumerStatefulWidget {
@@ -91,17 +93,26 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
     return pin != null && pin.isNotEmpty;
   }
 
-  _View _view = _View.all;
+  DeviceScope _view = DeviceScope.all;
   ManagementProfile? _profile;
   Availability? _kvm;
 
-  void _reset() {
-    _searchController.clear();
-    ref.read(searchQueryProvider.notifier).setQuery('');
+  String? _selectedView;
+
+  void _reset() => _applyView(null, allDevices);
+
+  void _applyView(String? name, InventoryFilters filters) {
+    if (_searchController.text != filters.query) {
+      _searchController.value = TextEditingValue(
+          text: filters.query,
+          selection: TextSelection.collapsed(offset: filters.query.length));
+      ref.read(searchQueryProvider.notifier).setQuery(filters.query);
+    }
     setState(() {
-      _view = _View.all;
-      _profile = null;
-      _kvm = null;
+      _selectedView = name;
+      _view = filters.scope;
+      _profile = filters.profile;
+      _kvm = filters.kvm;
     });
   }
 
@@ -142,7 +153,8 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
     final state = ref.watch(devicesProvider);
     final demo = ref.watch(demoModeProvider);
     final query = ref.watch(searchQueryProvider);
-    final filtered = _byCapability || query.isNotEmpty || _view != _View.all;
+    final filtered =
+        _byCapability || query.isNotEmpty || _view != DeviceScope.all;
     final (devices, pending) = _matchingDevices();
     final reorder =
         !filtered && !demo && !state.isLoading && devices.length > 1;
@@ -153,7 +165,7 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
     final gutter = width < 600 ? 16.0 : 36.0;
 
     final views = Wrap(spacing: 6, runSpacing: 4, children: [
-      for (final view in _View.values)
+      for (final view in DeviceScope.values)
         TextButton(
           style: TextButton.styleFrom(
             padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -246,9 +258,26 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
                 spacing: 16,
                 runSpacing: 14,
                 children: [
-                  Text('Devices',
-                      style: theme.textTheme.headlineMedium!.copyWith(
-                          fontWeight: FontWeight.w700, letterSpacing: -1.1)),
+                  Wrap(
+                    spacing: 12,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text('Devices',
+                          style: theme.textTheme.headlineMedium!.copyWith(
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: -1.1)),
+                      SavedViewsButton(
+                        filters: (
+                          scope: _view,
+                          query: query,
+                          profile: _profile,
+                          kvm: _kvm
+                        ),
+                        selected: _selectedView,
+                        onApply: _applyView,
+                      ),
+                    ],
+                  ),
                   if (!demo && state.devices.isNotEmpty) actions,
                 ]),
             if (state.devices.isNotEmpty || filtered) ...[
@@ -973,18 +1002,4 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
       ],
     );
   }
-}
-
-enum _View {
-  all('All'),
-  online('Online'),
-  manual('Manual');
-
-  const _View(this.label);
-  final String label;
-  bool matches(AmtDevice device) => switch (this) {
-        _View.all => true,
-        _View.online => device.isOnline,
-        _View.manual => device.isManual,
-      };
 }

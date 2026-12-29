@@ -23,6 +23,8 @@ import 'package:material_ui/material_ui.dart';
 
 class _Pins extends Fake implements StorageService {
   @override
+  Future<String?> getConfig(String key) async => null;
+  @override
   Future<String?> getRelayServerUrl() async => null;
   String? pin, observed;
   @override
@@ -234,6 +236,7 @@ void main() {
     final last = Completer<DeviceCapabilities>();
     final checked = <String>{};
     await t.pumpWidget(ProviderScope(overrides: [
+      storageProvider.overrideWithValue(_Pins()),
       devicesProvider.overrideWith(() => seed),
       capabilitiesProvider.overrideWith((ref, target) async {
         checked.add(target.id);
@@ -260,6 +263,8 @@ void main() {
     seed.replace([host(59)]);
     await t.pumpAndSettle();
     expect(find.text('No matching devices'), findsOneWidget);
+    await t.ensureVisible(find.text('Clear filters'));
+    await t.pumpAndSettle();
     await t.tap(find.text('Clear filters'));
     await t.pumpAndSettle();
     expect(find.text('Node 59'), findsOneWidget);

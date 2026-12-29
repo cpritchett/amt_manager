@@ -14,6 +14,7 @@ import 'package:amt_manager/screens/settings_screen.dart';
 import 'package:amt_manager/services/manual_device_service.dart';
 import 'package:amt_manager/services/storage_service.dart';
 import 'package:amt_manager/models/device.dart';
+import 'package:amt_manager/models/inventory_view.dart';
 import 'package:amt_manager/providers/device_provider.dart';
 import 'package:amt_manager/screens/device_detail_screen.dart';
 import 'package:amt_manager/screens/device_list_screen.dart';
@@ -22,6 +23,8 @@ import 'package:amt_manager/services/relay_trust.dart';
 import 'package:amt_manager/widgets/device_card.dart';
 
 class _NoRelay extends Fake implements StorageService {
+  @override
+  Future<String?> getConfig(String key) async => null;
   @override
   Future<String?> getRelayServerUrl() async => null;
 }
@@ -67,9 +70,28 @@ void main() {
     );
   });
 
+  test('named views round-trip through local SQLite configuration', () async {
+    final store = StorageService();
+    const key = 'inventory_views_v1';
+    const views = {
+      'Lab • NAS': (
+        scope: DeviceScope.manual,
+        query: 'nas, "west"',
+        profile: null,
+        kvm: null
+      ),
+      'Every host': allDevices,
+    };
+    await store.setConfig(key, encodeViews(views));
+    expect(decodeViews(await store.getConfig(key)), views);
+    await store.deleteConfig(key);
+    expect(decodeViews(await store.getConfig(key)), isEmpty);
+  });
+
   testWidgets('App boots and shows the device list screen', (tester) async {
     await tester.pumpWidget(
       ProviderScope(
+        overrides: [storageProvider.overrideWithValue(_NoRelay())],
         child: const AmtManagerApp(),
       ),
     );
@@ -85,6 +107,7 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          storageProvider.overrideWithValue(_NoRelay()),
           devicesProvider.overrideWith(() => _FakeDevicesNotifier([])),
         ],
         child: const AmtManagerApp(),

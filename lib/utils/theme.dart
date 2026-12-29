@@ -45,6 +45,15 @@ class AppTheme {
             letterSpacing: -0.4),
         shape: Border(bottom: BorderSide(color: colors.outlineVariant)),
       ),
+      menuTheme: MenuThemeData(
+          style: MenuStyle(
+        backgroundColor: WidgetStatePropertyAll(colors.surface),
+        side: WidgetStatePropertyAll(BorderSide(color: colors.outlineVariant)),
+        shadowColor:
+            WidgetStatePropertyAll(colors.shadow.withValues(alpha: 0.22)),
+        shape: WidgetStatePropertyAll(
+            RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
+      )),
       cardTheme: CardThemeData(
         margin: EdgeInsets.zero,
         color: colors.surface,

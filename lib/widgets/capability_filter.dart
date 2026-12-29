@@ -26,15 +26,8 @@ class CapabilityFilter<T extends Enum> extends StatelessWidget {
     final colors = Theme.of(context).colorScheme;
     final current = value;
     return MenuAnchor(
+      crossAxisUnconstrained: false,
       alignmentOffset: const Offset(0, 4),
-      style: MenuStyle(
-        backgroundColor: WidgetStatePropertyAll(colors.surface),
-        side: WidgetStatePropertyAll(BorderSide(color: colors.outlineVariant)),
-        shadowColor:
-            WidgetStatePropertyAll(colors.shadow.withValues(alpha: 0.22)),
-        shape: WidgetStatePropertyAll(
-            RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
-      ),
       menuChildren: [
         for (final option in <T?>[null, ...options])
           MenuItemButton(
