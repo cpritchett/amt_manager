@@ -23,23 +23,30 @@ Reserve distribution signing for the project owner’s Apple Developer team. Kee
 
 Run **Build All Platforms → Run workflow** on a branch. Even a manual dispatch on a tag cannot publish. The read-only rehearsal inspects the archives without executing their contents, checks expected files and stages an explicit list. The `release-candidate` artifact lasts seven days. Android, iOS and macOS verification builds stay in Actions. Never distribute them as signed apps.
 
-To repeat locally, download all six application artifacts from one run into separate directories named after the artifacts. Use Python 3.11 or later. Choose a new output directory each time.
+To repeat locally, download all six application artifacts from one run into separate directories named after the artifacts. Check out that exact revision with clean lockfiles. Use Python 3.11 or later and [Syft 1.58.0](https://github.com/anchore/syft/releases/tag/v1.58.0) on your path. Choose a new output directory each time.
 
 ```sh
 gh run download RUN_ID --repo nlistgarten/amt_manager --pattern 'amt_manager-*' --dir downloads
-python3 scripts/test-release.py
+python3 -B scripts/test-release.py
 python3 scripts/verify-release.py downloads candidate
+python3 scripts/release_sbom.py candidate
 (cd candidate && shasum -a 256 -c SHA256SUMS)
 ```
 
 The file checks establish package layout. Test actual native loading, settings and restart separately. Check [installation status](https://github.com/nlistgarten/amt_manager/issues/18) and [desktop qualification](https://github.com/nlistgarten/amt_manager/issues/20).
+
+### What the inventory covers
+
+`amt_manager.cdx.json` is a CycloneDX software bill of materials (SBOM) for the source revision. It inventories the Dart lockfile and both Rust lockfiles, including development, optional and platform-specific packages. It does not determine which dependencies made it into each binary or inventory system libraries and SDKs. Match its project version to the commit and verify its checksum alongside the three downloads.
+
+GitHub generates release notes from merged PRs using `.github/release.yml`. Review the preview before tagging. Use `bug` for fixes, `enhancement` for features, `dependencies` for updates and `documentation` for guides. Uncategorized PRs appear in Other changes.
 
 ## Before a release
 
 1. The project owner or delegated release maintainer selects a reviewed commit on `main`. Follow the [contribution guide](https://github.com/nlistgarten/amt_manager/blob/main/CONTRIBUTING.md), reconcile the version and build number in `pubspec.yaml` with native metadata, and review the [license](https://github.com/nlistgarten/amt_manager/blob/main/LICENSE), third-party notices and distribution rights.
 2. Rehearse from that commit. Check all build records, test clean installs and upgrades and rehearse a rollback with backed-up state. The Windows ZIP is portable and has no installer signing claim. Hold public versions until the owner accepts the outstanding platform checks.
 3. Restrict creation of `v*` tags to release maintainers and protect the workflow on the default branch. Enable immutable releases in repository settings. Only push a new version tag such as `v1.2.3` when ready to publish. CI requires a tag push, validates all packages and uses GitHub's workflow identity to attest `SHA256SUMS` before creating a public release. No signing keys are required on PRs.
-4. Verify the published manifest and all three files in an empty directory. Replace `v1.2.3` with the actual tag. A GitHub attestation identifies the build workflow. Platform code signing requires a separate identity.
+4. Verify the published manifest, source inventory and all three downloads in an empty directory. Replace `v1.2.3` with the actual tag. A GitHub attestation identifies the build workflow. Platform code signing requires a separate identity.
 
 ```sh
 gh release download v1.2.3 --repo nlistgarten/amt_manager

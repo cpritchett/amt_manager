@@ -1,12 +1,17 @@
 """Synthetic archive checks. No signing credentials or publication calls."""
 from contextlib import redirect_stdout
+from hashlib import sha256
 from io import BytesIO, StringIO
+import json
 from pathlib import Path
 import runpy
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
+
+import release_sbom
 
 verify = runpy.run_path(str(Path(__file__).with_name("verify-release.py")))
 prepare = verify["prepare"]
@@ -48,6 +53,26 @@ class CandidateTests(unittest.TestCase):
                           "amt_manager-relay", "SHA256SUMS"})
         with self.assertRaises(FileExistsError):
             prepare(self.root, self.out)
+
+    def test_sbom_is_checked_and_covered_by_the_manifest(self):
+        prepare(self.root, self.out)
+        bom = {"bomFormat": "CycloneDX", "metadata": {"component": {
+            "name": "amt_manager", "version": "abc"}}, "components": [
+                {"properties": [{"name": "syft:location:0:path", "value": "/" + name}]}
+                for name in release_sbom.LOCKS]}
+        data = json.dumps(bom).encode()
+        with self.assertRaises(ValueError):
+            release_sbom.check(data, "other")
+        with patch.object(release_sbom.subprocess, "check_output", return_value=data):
+            release_sbom.stage(self.out, "abc")
+            with self.assertRaises(FileExistsError):
+                release_sbom.stage(self.out, "abc")
+        self.assertEqual((self.out / release_sbom.NAME).read_bytes(), data)
+        self.assertIn(f"{sha256(data).hexdigest()}  {release_sbom.NAME}",
+                      (self.out / "SHA256SUMS").read_text().splitlines())
+        bom["components"].pop()
+        with self.assertRaises(ValueError):
+            release_sbom.check(json.dumps(bom), "abc")
 
     def test_missing_android_runtime(self):
         for kind in ("android", "android-bundle"):
