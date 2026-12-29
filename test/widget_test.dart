@@ -121,6 +121,7 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          storageProvider.overrideWithValue(_NoRelay()),
           devicesProvider.overrideWith(() => _FakeDevicesNotifier([device])),
         ],
         child: const AmtManagerApp(),
@@ -337,6 +338,7 @@ void main() {
             lastSeen: DateTime.now())
     ];
     await tester.pumpWidget(ProviderScope(overrides: [
+      storageProvider.overrideWithValue(_NoRelay()),
       devicesProvider.overrideWith(() => _FakeDevicesNotifier(devices))
     ], child: const AmtManagerApp()));
     await tester.pumpAndSettle();
@@ -358,6 +360,7 @@ void main() {
         ipAddress: host,
         lastSeen: DateTime.now());
     await tester.pumpWidget(ProviderScope(overrides: [
+      storageProvider.overrideWithValue(_NoRelay()),
       devicesProvider.overrideWith(() => _FakeDevicesNotifier([device]))
     ], child: const AmtManagerApp()));
     await tester.pumpAndSettle();

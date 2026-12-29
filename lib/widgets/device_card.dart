@@ -1,5 +1,9 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import '../models/capabilities.dart';
 import '../models/device.dart';
+import '../providers/capability_provider.dart';
+import 'flow_text.dart';
 import 'hardware.dart';
 
 /// Keep the labels and rows on the same grid. On phones each device stacks
@@ -9,14 +13,16 @@ class DeviceColumns extends StatelessWidget {
       {super.key,
       required this.identity,
       required this.address,
+      required this.profile,
       required this.version,
       required this.status});
-  final Widget identity, address, version, status;
+  final Widget identity, address, profile, version, status;
 
   @override
   Widget build(BuildContext context) => Row(children: [
         Expanded(flex: 4, child: identity),
         Expanded(flex: 4, child: address),
+        Expanded(flex: 4, child: profile),
         Expanded(flex: 2, child: version),
         SizedBox(width: 114, child: status),
         const SizedBox(width: 24),
@@ -39,6 +45,7 @@ class DeviceTableHeader extends StatelessWidget {
         child: const DeviceColumns(
             identity: Text('Device'),
             address: Text('Management address'),
+            profile: Text('Management profile'),
             version: Text('Firmware'),
             status: Text('Controller')),
       ),
@@ -70,7 +77,7 @@ class DeviceStatus extends StatelessWidget {
   }
 }
 
-class DeviceCard extends StatelessWidget {
+class DeviceCard extends ConsumerWidget {
   final AmtDevice device;
   final int? dragIndex;
   final bool wide;
@@ -79,11 +86,29 @@ class DeviceCard extends StatelessWidget {
       {super.key, required this.device, this.dragIndex, this.wide = false});
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final muted =
         theme.textTheme.bodySmall!.copyWith(color: colors.onSurfaceVariant);
+    final check = ref.watch(capabilitiesProvider(device));
+    final caps = check.value ?? const DeviceCapabilities();
+    final profileName = localized(context,
+        check.isLoading && !check.hasValue ? 'Checking…' : caps.profile.label);
+    final kvm = switch (caps.kvm) {
+      Availability.enabled => 'KVM enabled',
+      Availability.disabled => 'KVM disabled',
+      Availability.unsupported => 'No KVM',
+      Availability.unknown => null,
+    };
+    final kvmLabel = kvm == null ? null : localized(context, kvm);
+    final profile = Text(profileName,
+        style: (wide ? theme.textTheme.bodyMedium : theme.textTheme.bodySmall)!
+            .copyWith(
+                fontWeight: FontWeight.w600,
+                color: caps.profile == ManagementProfile.unknown
+                    ? colors.onSurfaceVariant
+                    : colors.onSurface));
     final name = Text(device.name,
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
@@ -134,6 +159,7 @@ class DeviceCard extends StatelessWidget {
       ])),
       const SizedBox(width: 8),
     ]);
+    final summary = [profileName, if (kvmLabel != null) kvmLabel].join(', ');
     void open() => Navigator.pushNamed(
         context, '/device/${Uri.encodeComponent(device.id)}');
     return Semantics(
@@ -141,7 +167,7 @@ class DeviceCard extends StatelessWidget {
         excludeSemantics: true,
         onTap: open,
         label:
-            '${device.name}, ${device.ipAddress}:${device.managementPort}, ${device.isOnline ? 'Online' : 'Unverified'}, ${device.useTls ? 'TLS' : 'Unencrypted HTTP'}, ${device.amtVersion}',
+            '${device.name}, ${device.ipAddress}:${device.managementPort}, ${device.isOnline ? 'Online' : 'Unverified'}, ${device.useTls ? 'TLS' : 'Unencrypted HTTP'}, ${device.amtVersion}, $summary',
         child: Material(
             color: colors.surface,
             child: InkWell(
@@ -158,6 +184,19 @@ class DeviceCard extends StatelessWidget {
                     DeviceColumns(
                         identity: identity,
                         address: address,
+                        profile: Padding(
+                          padding: const EdgeInsets.only(right: 8),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              profile,
+                              if (kvmLabel != null) ...[
+                                const SizedBox(height: 3),
+                                Text(kvmLabel, style: muted),
+                              ],
+                            ],
+                          ),
+                        ),
                         version: version,
                         status: status)
                   else
@@ -173,7 +212,13 @@ class DeviceCard extends StatelessWidget {
                                 identity,
                                 const SizedBox(height: 5),
                                 address,
-                                const SizedBox(height: 7),
+                                const SizedBox(height: 6),
+                                Wrap(spacing: 10, runSpacing: 3, children: [
+                                  profile,
+                                  if (kvmLabel != null)
+                                    Text(kvmLabel, style: muted),
+                                ]),
+                                const SizedBox(height: 6),
                                 Wrap(
                                     spacing: 14,
                                     runSpacing: 5,

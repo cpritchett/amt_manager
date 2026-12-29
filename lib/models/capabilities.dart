@@ -1,5 +1,12 @@
 /// A management profile is distinct from provisioning mode and reachability.
-enum ManagementProfile { amt, standard, unknown }
+enum ManagementProfile {
+  amt('Intel AMT'),
+  standard('Standard Manageability'),
+  unknown('Profile unknown');
+
+  const ManagementProfile(this.label);
+  final String label;
+}
 
 /// Unknown features remain usable. Only positive evidence blocks a control.
 enum Availability { enabled, disabled, unsupported, unknown }

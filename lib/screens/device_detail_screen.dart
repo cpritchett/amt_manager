@@ -64,11 +64,7 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
     final check = ref.watch(capabilitiesProvider(device));
     final caps = check.value ?? const DeviceCapabilities();
     final checking = check.isLoading;
-    final profile = switch (caps.profile) {
-      ManagementProfile.amt => 'Intel AMT',
-      ManagementProfile.standard => 'Standard Manageability',
-      ManagementProfile.unknown => 'Profile unknown',
-    };
+    final profile = caps.profile.label;
     final wide = MediaQuery.sizeOf(context).width >= 850 &&
         MediaQuery.textScalerOf(context).scale(14) < 19;
     final details = Card(

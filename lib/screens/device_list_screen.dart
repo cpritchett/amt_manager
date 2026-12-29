@@ -639,7 +639,6 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
                 useTls: useTls,
               );
         }
-        ref.read(devicesProvider.notifier).markOnline(device.id);
         final now = DateTime.now();
         try {
           await storage.saveCredential(AmtCredential(
@@ -683,6 +682,8 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
         }
 
         if (isCancelled() || !context.mounted) return;
+        // Publish the online record once the profile check can use saved access.
+        ref.read(devicesProvider.notifier).markOnline(device.id);
         Navigator.pop(context);
         _reset();
         ScaffoldMessenger.of(context).showSnackBar(

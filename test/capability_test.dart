@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:amt_manager/demo.dart';
+import 'package:amt_manager/widgets/device_card.dart';
 import 'package:amt_manager/models/capabilities.dart';
 import 'package:amt_manager/models/device.dart';
 import 'package:amt_manager/providers/capability_provider.dart';
@@ -83,6 +84,109 @@ bool enabled(WidgetTester t, String title) => t
     .enabled;
 
 void main() {
+  for (final width in [390.0, 900.0, 1180.0]) {
+    testWidgets(
+        'inventory shows profiles and KVM without opening a device at $width',
+        (t) async {
+      t.view.physicalSize = Size(width, 1240);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      await t.pumpWidget(const OfflineDemo());
+      await t.pumpAndSettle();
+      expect(find.text('Management profile'),
+          width >= 900 ? findsOneWidget : findsNothing);
+      void check(String name, String profile, String? kvm) {
+        final row = find.ancestor(
+            of: find.text(name), matching: find.byType(DeviceCard));
+        expect(find.descendant(of: row, matching: find.text(profile)),
+            findsOneWidget);
+        if (kvm != null) {
+          expect(find.descendant(of: row, matching: find.text(kvm)),
+              findsOneWidget);
+        }
+      }
+
+      check('Atlas', 'Intel AMT', 'KVM enabled');
+      check('Juniper', 'Intel AMT', 'KVM disabled');
+      check('Beacon', 'Standard Manageability', 'No KVM');
+      check('Workshop', 'Profile unknown', null);
+      expect(
+          find.semantics
+              .byLabel(RegExp('Beacon.*Standard Manageability, No KVM')),
+          findsOneWidget);
+      expect(t.takeException(), isNull);
+    });
+  }
+
+  testWidgets(
+      'row shares a check with details and picks up refresh after recycling',
+      (t) async {
+    var standardProfile = true;
+    final relay = _Relay((action) async {
+      if (action.endsWith('CIM_RegisteredProfile')) {
+        return standardProfile ? standard : full;
+      }
+      if (action.endsWith('AMT_RedirectionService')) return redirect(32771);
+      return '';
+    });
+    final store = _Storage();
+    Widget wrap(Widget child) => ProviderScope(overrides: [
+          capabilityRelayProvider.overrideWithValue(relay),
+          storageProvider.overrideWithValue(store),
+        ], child: MaterialApp(home: Scaffold(body: child)));
+    final row = DeviceCard(device: device);
+    await t.pumpWidget(wrap(row));
+    await t.pumpAndSettle();
+    expect(find.text('Standard Manageability'), findsOneWidget);
+    expect(relay.actions, hasLength(2));
+    await t.pumpWidget(wrap(const SizedBox()));
+    await t.pumpAndSettle();
+    await t.pumpWidget(wrap(row));
+    await t.pumpAndSettle();
+    expect(find.text('Standard Manageability'), findsOneWidget);
+    expect(relay.actions, hasLength(2));
+    await t.pumpWidget(wrap(DeviceDetailScreen(device: device)));
+    await t.pumpAndSettle();
+    expect(relay.actions, hasLength(2));
+    standardProfile = false;
+    await t.tap(find.byTooltip('Refresh capabilities'));
+    await t.pumpAndSettle();
+    await t.pumpWidget(wrap(row));
+    await t.pumpAndSettle();
+    expect(find.text('Intel AMT'), findsOneWidget);
+    standardProfile = true;
+    await t.pumpWidget(
+        wrap(DeviceCard(device: device.copyWith(ipAddress: 'other.invalid'))));
+    await t.pumpAndSettle();
+    expect(find.text('Standard Manageability'), findsOneWidget);
+  });
+
+  testWidgets(
+      'large inventory limits simultaneous reads and drops queued rows on disposal',
+      (t) async {
+    final pending = Completer<String>();
+    final relay = _Relay((_) => pending.future);
+    await t.pumpWidget(ProviderScope(
+        overrides: [
+          capabilityRelayProvider.overrideWithValue(relay),
+          storageProvider.overrideWithValue(_Storage()),
+        ],
+        child: MaterialApp(
+            home: Scaffold(
+                body: SingleChildScrollView(
+                    child: Column(children: [
+          for (var i = 0; i < 15; i++)
+            DeviceCard(device: device.copyWith(name: 'Lab $i')),
+        ]))))));
+    await t.pump();
+    expect(relay.actions, hasLength(3));
+    await t.pumpWidget(const SizedBox());
+    pending.complete(full);
+    await t.pumpAndSettle();
+    expect(relay.actions, hasLength(3));
+    expect(t.takeException(), isNull);
+  });
+
   test('Standard Manageability on a later page prevents all KVM requests',
       () async {
     final requests = <String>[];

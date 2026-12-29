@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
+import 'package:pool/pool.dart';
 
 import '../bridge/api.dart';
 import '../bridge/frb_generated.dart';
@@ -17,14 +18,28 @@ import 'storage_provider.dart';
 
 final capabilityRelayProvider = Provider((ref) => RelayTrust.instance);
 
-/// Scope observations to the selected device, never to a subnet scan.
-/// A new endpoint or a new visit gets fresh observations.
+// Cards and details share a request. Keep the result across row recycling
+// without retaining removed records or reusing it for a new scan or edit.
+final _observations = Provider((ref) => Expando<DeviceCapabilities>());
+final _checks = Provider((ref) => Pool(3));
+
 final capabilitiesProvider = FutureProvider.autoDispose
     .family<DeviceCapabilities, AmtDevice>((ref, target) async {
   if (ref.watch(demoModeProvider)) return const DeviceCapabilities();
 
   final store = ref.watch(storageProvider);
   final trust = ref.watch(capabilityRelayProvider);
+  final observations = ref.watch(_observations);
+  final previous = observations[target];
+  if (ref.isFirstBuild && previous != null) return previous;
+
+  // Start the timeout only after admission. A fast scroll may have already
+  // disposed the row by the time its slot becomes available.
+  final slot = await ref.watch(_checks).request();
+  if (!ref.mounted) {
+    slot.release();
+    return const DeviceCapabilities();
+  }
   CapabilityProbe? probe;
   final cancelled = Completer<DeviceCapabilities>();
   final timer = Timer(const Duration(seconds: 12), () {
@@ -36,6 +51,7 @@ final capabilitiesProvider = FutureProvider.autoDispose
     if (!active) return;
     active = false;
     timer.cancel();
+    slot.release();
     if (!cancelled.isCompleted) cancelled.complete(const DeviceCapabilities());
     client?.close();
     client = null;
@@ -110,12 +126,15 @@ final capabilitiesProvider = FutureProvider.autoDispose
     return scan.run();
   }
 
+  DeviceCapabilities result;
   try {
-    return await Future.any([check(), cancelled.future]);
+    result = await Future.any([check(), cancelled.future]);
   } catch (_) {
     // Never display a raw transport error or treat it as proof of absence.
-    return probe?.observed ?? const DeviceCapabilities();
+    result = probe?.observed ?? const DeviceCapabilities();
   } finally {
     stop();
   }
+  if (ref.mounted) observations[target] = result;
+  return result;
 });
