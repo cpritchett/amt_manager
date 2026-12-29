@@ -8,6 +8,8 @@
 - [Credential recovery](https://github.com/nlistgarten/amt_manager/issues/12), [safe power changes](https://github.com/nlistgarten/amt_manager/issues/13) and [build integrity](https://github.com/nlistgarten/amt_manager/issues/15)
 - [Hardware validation](https://github.com/nlistgarten/amt_manager/issues/16) and [KVM](https://github.com/nlistgarten/amt_manager/issues/9). Screen sharing and file transfer are deferred.
 
+For screen sharing, define who can invite viewers, how read-only access works and how to revoke it. For file transfer, decide whether mounting an ISO through IDER meets the need or whether a running guest needs a separate copy mechanism.
+
 ## Platform and release work
 
 Follow the builds for [Windows](https://github.com/nlistgarten/amt_manager/issues/1), [Linux](https://github.com/nlistgarten/amt_manager/issues/2), [iOS](https://github.com/nlistgarten/amt_manager/issues/3) and [Android](https://github.com/nlistgarten/amt_manager/issues/4). The next checks cover [stream tests](https://github.com/nlistgarten/amt_manager/issues/17), [clean installs](https://github.com/nlistgarten/amt_manager/issues/18), [accessibility](https://github.com/nlistgarten/amt_manager/issues/21), [signing](https://github.com/nlistgarten/amt_manager/issues/19) and [packaging](https://github.com/nlistgarten/amt_manager/issues/20).
