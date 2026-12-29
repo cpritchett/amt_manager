@@ -22,4 +22,6 @@ Open **Atlas → KVM → Start KVM**. Enable **Keyboard** and **Mouse** and clic
 
 ## Compare machine profiles
 
-Compare the rows in **Devices**. **Atlas** has KVM enabled. **Juniper** also runs Intel AMT, but KVM is disabled. **Beacon** shows Standard Manageability and **No KVM**. **Workshop** shows **Profile unknown**. These profiles are fixtures. [Learn how live capability checks work](console.md#why-a-control-is-disabled).
+In **Devices**, choose **Profile → Intel AMT** and **KVM → KVM enabled**. You’ll see **Atlas**, **Nightingale** and **Orion**. Choose **Online** to narrow the list to Atlas and Nightingale. Switch to **KVM disabled** to find **Juniper**.
+
+Choose **Clear filters** before trying **No KVM** to find **Beacon**, which has Standard Manageability. **KVM unknown** finds **Workshop**. These profiles are fixtures. [Learn how live capability checks work](console.md#why-a-control-is-disabled).
