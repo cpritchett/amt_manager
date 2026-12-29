@@ -13,6 +13,24 @@
 
 These are the workflow's expected paths. A green compile step alone does not verify packaging. If an artifact is missing, compare the job's output directory with its upload pattern. Reproduce failures using the [platform build guide](build.md).
 
+## When Apple jobs run
+
+**Plan Apple builds** compares the PR merge with its base, or the branch tip with the previous push. Each new PR revision cancels the previous build run for that PR. Branch pushes, tags and manual runs have independent queues.
+
+| Changed files | Pull request | Push to `main` or `develop` |
+| --- | --- | --- |
+| Only documentation, tests, relay or non-Apple platform files covered by the rules | Neither | Neither |
+| Only `ios/` or its Rust build script | iOS | iOS |
+| Only `macos/` or the desktop Rust build script | macOS | macOS |
+| Dart files under `screens`, `widgets`, `models`, `providers`, `services` or `utils` inside `lib/` | Neither | Both |
+| Shared Rust sources, bridge, app entry point, dependencies, assets, platform workflow or unknown files | Both | Both |
+
+Mixed changes run the union of the affected jobs. Missing history requests both builds. Linux, Windows, Android and relay jobs still run. The Linux job also runs Flutter tests on PRs. Run `python3 -B scripts/test-apple-builds.py` locally to check the rules.
+
+To require both Apple jobs on a PR, have a maintainer apply the `ci:apple` label **before the next push**. Adding a label alone does not start a run. For a full rehearsal, open **Actions → Build All Platforms → Run workflow** and select a branch in that repository. Manual runs and version tags always request all platforms.
+
+A skipped Apple job produces no artifact. If a current job fails to acquire a hosted runner, check the annotations for a capacity message. Once capacity returns, a maintainer can choose **Re-run failed jobs** on that revision. Ignore superseded runs. Verify a complete candidate from one commit before tagging and never combine artifacts from different revisions.
+
 ## Apple signing
 
 Local and pull request builds need no Apple account. macOS uses an ad hoc signature (`CODE_SIGN_IDENTITY = "-"`). The iOS job builds the device app with `--no-codesign` and tests the simulator build separately.

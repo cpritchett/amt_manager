@@ -1,5 +1,11 @@
 name: Build All Platforms
 
+# Supersede only older runs of the same PR. Pushes, tags and dispatches
+# have independent groups so a later revision cannot cancel a release.
+concurrency:
+  group: build-all-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 on:
   push:
     branches: [main, develop]
@@ -13,6 +19,8 @@ env:
 
 jobs:
   build-desktop-macos:
+    needs: apple-plan
+    if: needs.apple-plan.outputs.macos != 'false'
     name: Build macOS Desktop
     runs-on: macos-latest
     steps:
@@ -48,6 +56,28 @@ jobs:
           path: build/macos/**/*.app
           retention-days: 30
 
+  apple-plan:
+    name: Plan Apple builds
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      macos: ${{ steps.plan.outputs.macos }}
+      ios: ${{ steps.plan.outputs.ios }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Test scheduling rules
+        run: python3 -B scripts/test-apple-builds.py
+      - name: Select Apple platforms
+        id: plan
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          FULL_APPLE: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:apple') }}
+        run: python3 scripts/apple_builds.py
+
   build-desktop-linux:
     name: Build Linux Desktop
     runs-on: ubuntu-latest
@@ -82,6 +112,10 @@ jobs:
           flutter pub get
           flutter build linux --release
       
+      - name: Test Flutter on pull requests
+        if: github.event_name == 'pull_request'
+        run: flutter test --no-pub
+
       - name: Verify and archive Linux bundle
         run: |
           bundle=build/linux/x64/release/bundle
@@ -204,6 +238,8 @@ jobs:
           retention-days: 30
 
   build-ios:
+    needs: apple-plan
+    if: needs.apple-plan.outputs.ios != 'false'
     name: Build iOS
     runs-on: macos-latest
     steps:
