@@ -916,6 +916,21 @@ pub struct AmtWsmanClient {
     captured_fingerprint: Arc<Mutex<Option<String>>>,
 }
 
+/// Keep raw FFI and proxy requests from bypassing power admission. IDER
+/// also uses `RequestState`, with a different selector and resource.
+#[must_use]
+pub fn is_power_action(action: &str, resource: &str, body: &str) -> bool {
+    let action = action.trim().to_ascii_lowercase();
+    let resource = resource.to_ascii_lowercase();
+    let body = body.to_ascii_lowercase();
+    action.ends_with("requestpowerstatechange")
+        || body.contains("requestpowerstatechange")
+        || ((action.ends_with("requeststate") || body.contains("requeststate"))
+            && (resource.contains("powerservice")
+                || resource.contains("powermanagementservice")
+                || body.contains("powerstate")))
+}
+
 impl AmtWsmanClient {
     /// Create a client for `host:port` that accepts any certificate.
     ///
@@ -1052,6 +1067,9 @@ impl AmtWsmanClient {
     /// and [`AmtError::NotAmt`] when the endpoint does not present a Digest challenge.
     pub async fn request(&mut self, soap: &SoapRequest) -> Result<SoapResponse, AmtError> {
         let mut last_fault = String::new();
+        if is_power_action(&soap.action, &soap.resource_uri, &soap.body_xml) {
+            return Err(AmtError::Auth("Use the journaled power API".into()));
+        }
 
         // AMT firmware intermittently answers well-formed requests with
         // transient faults (e:Concurrency, e:TimedOut, SchemaValidationError).
@@ -1081,12 +1099,25 @@ impl AmtWsmanClient {
     }
 
     /// Single WS-MAN round trip including the digest challenge handshake.
-    async fn request_once(&mut self, soap: &SoapRequest) -> Result<SoapResponse, AmtError> {
+    pub(crate) async fn request_once(
+        &mut self,
+        soap: &SoapRequest,
+    ) -> Result<SoapResponse, AmtError> {
         let url = format!("{}{WSMAN_PATH}", self.base_url());
         let envelope = soap.to_envelope();
 
-        // First attempt without credentials to obtain the challenge.
-        let mut response = self.post_raw(&url, &envelope, None).await?;
+        // Challenge with a read so a power write goes on the wire once.
+        let power = is_power_action(&soap.action, &soap.resource_uri, &soap.body_xml);
+        let mut response = if power {
+            let probe = SoapRequest::new("Get", &soap.resource_uri).to_envelope();
+            let challenge = self.post_raw(&url, &probe, None).await?;
+            if challenge.status().as_u16() != 401 {
+                return Err(AmtError::NotAmt("Expected a Digest challenge".into()));
+            }
+            challenge
+        } else {
+            self.post_raw(&url, &envelope, None).await?
+        };
 
         if response.status().as_u16() == 401 {
             let header = response
@@ -1111,7 +1142,7 @@ impl AmtWsmanClient {
             response = self.post_raw(&url, &envelope, Some(auth.as_str())).await?;
 
             // Retry once more if the nonce went stale between attempts.
-            if response.status().as_u16() == 401 {
+            if !power && response.status().as_u16() == 401 {
                 if let Some(header) = response
                     .headers()
                     .get(WWW_AUTHENTICATE)
