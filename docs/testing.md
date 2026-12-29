@@ -16,7 +16,11 @@ cargo clippy --locked --manifest-path relay-server/Cargo.toml --all-targets -- -
 
 The [quality workflow](https://github.com/nlistgarten/amt_manager/blob/main/.github/workflows/quality.yml) runs on Ubuntu for PRs to `main`, pushes to `main` and manual runs. It checks workflow syntax, runs Flutter analysis, checks both Rust crates with Clippy, and runs the Rust core suite. It also runs the three tests that need a simulator or a live relay. The platform workflow runs the relay suite.
 
-On PRs, **Review dependency changes** checks for new high or critical advisories in dependencies GitHub recognizes, including development tools. Inspect the job summary and update the affected package or its parent. If the graph is unavailable, ask the maintainer to check the repository’s dependency graph settings. Keep full lockfile scans for vulnerabilities disclosed after a merge.
+### Activate dependency review
+
+The owner must verify access to the dependency graph in repository security settings, then set the repository variable `DEPENDENCY_REVIEW_ENABLED` to `true` under **Settings → Secrets and variables → Actions → Variables**. Open a PR or push another revision to test it. Confirm **Review dependency changes** runs successfully before requiring it in a ruleset.
+
+Without that setting the job is skipped. Once enabled, an unavailable API or a new high or critical advisory in a dependency GitHub recognizes fails the PR check. This includes development tools. Inspect the job summary and update the affected package or its parent. Keep full lockfile scans for vulnerabilities disclosed after a merge.
 
 ### Reproduce the loopback checks
 
