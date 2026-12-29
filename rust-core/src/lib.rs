@@ -20,6 +20,7 @@ pub mod h264;
 mod kvm;
 /// KVM live streaming over the CIRA redirection port.
 pub mod kvm_stream;
+pub mod power;
 /// RFB (VNC 3.8) client for the Intel AMT KVM video channel.
 pub mod rfb;
 /// Serial-over-LAN live streaming over the CIRA redirection port.
