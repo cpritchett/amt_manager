@@ -25,6 +25,35 @@ void main() {
     }
   });
 
+  test('Linux profiles without XDG Documents keep their original database',
+      () async {
+    final dir = await Directory.systemTemp.createTemp('amt-xdg-');
+    final documents = await Directory('${dir.path}/documents').create();
+    final mock =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    const path = MethodChannel('plugins.flutter.io/path_provider');
+    var configured = false;
+    mock.setMockMethodCallHandler(path, (call) async {
+      if (call.method == 'getApplicationSupportDirectory') return dir.path;
+      if (call.method == 'getApplicationDocumentsDirectory' && configured) {
+        return documents.path;
+      }
+      return null;
+    });
+    addTearDown(() async {
+      mock.setMockMethodCallHandler(path, null);
+      await dir.delete(recursive: true);
+    });
+    final first = StorageService.forPlatform('linux');
+    await first.setConfig('theme', 'dark');
+    await (await first.database).close();
+    configured = true;
+    final next = StorageService.forPlatform('linux');
+    expect(await next.getConfig('theme'), 'dark');
+    expect(await documents.list().isEmpty, isTrue);
+    await (await next.database).close();
+  });
+
   for (final platform in ['windows', 'linux']) {
     test('$platform FFI opens a clean database and restores a closed copy',
         () async {

@@ -50,8 +50,20 @@ class StorageService {
   }
 
   Future<String> _getDbPath() async {
-    final directory = await getApplicationDocumentsDirectory();
-    return '${directory.path}/amt_credentials.db';
+    String path(Directory directory) => '${directory.path}/amt_credentials.db';
+    if (_platform != 'linux') {
+      return path(await getApplicationDocumentsDirectory());
+    }
+
+    // Minimal Linux profiles often have no XDG Documents directory. Keep
+    // using a fallback database even if Documents is configured later.
+    final support = path(await getApplicationSupportDirectory());
+    if (await File(support).exists()) return support;
+    try {
+      return path(await getApplicationDocumentsDirectory());
+    } on MissingPlatformDirectoryException {
+      return support;
+    }
   }
 
   Future<void> _createDatabase(Database db, int version) async {

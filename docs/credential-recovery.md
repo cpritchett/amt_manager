@@ -8,7 +8,7 @@ Close the app and stop the relay before copying data. Take a consistent SQLite b
 
 | Store | Data backup | Key or identity backup |
 | --- | --- | --- |
-| Flutter client | `amt_credentials.db` in the app documents directory, including device IDs, usernames, pins, settings and the active key slot | OS secure storage entry `master_key` or the entry named by `credential_key_slot`. Keep `relay_auth_token` separately. |
+| Flutter client | `amt_credentials.db` in the app documents directory (Linux can use [application support](qualification.md#repeat-a-clean-installation) when Documents is unavailable), including device IDs, usernames, pins, settings and the active key slot | OS secure storage entry `master_key` or the entry named by `credential_key_slot`. Keep `relay_auth_token` separately. |
 | Native Rust client | `amt_secrets.db` in the platform app-data directory or the file selected by `AMT_MANAGER_DB_PATH` | OS keyring service `amt_manager`, account `master-key` |
 | Relay | `relay-state.json` in `RELAY_DATA_DIR` and the [power journal](power.md) | Matching `relay.key` or the supplied `RELAY_CRYPTO_KEY`, the TLS certificate chain and private key, and access to the shared `RELAY_AUTH_TOKEN` |
 
