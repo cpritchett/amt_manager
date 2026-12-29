@@ -1,0 +1,54 @@
+# Connect your first device
+
+First, [check that the machine supports AMT](index.md#how-amt-fits-into-vpro). Enable and configure AMT on a management network you administer before connecting. For a trial without network traffic, use the [demo](demo.md).
+
+## Choose a path
+
+The regular app tries to load the Rust core at startup. When available, it can contact devices directly, including serial and KVM over TLS redirection. If loading fails, the app falls back to the [relay](relay.md). A relay needs network access to the controller. On a phone, `localhost` points to the phone itself.
+
+## Add and verify a machine
+
+<img src="images/device.png" width="230" alt="Phone showing the controller address and management actions" align="right">
+
+1. After [building](build.md), run `flutter run -d macos -t lib/main.dart`. Discovery starts immediately.
+2. If discovery misses a different VLAN, choose **Add device**. Enter a reachable address such as `nuc01.mgmt.home.arpa`. Keep TLS enabled. Check routing and the configured port, typically 16993 for HTTPS.
+3. Open the device. Compare the SHA-256 certificate fingerprint with an independently verified value before approving it. If it changes, pause and confirm the replacement through your management channel.
+4. Set credentials and verify the target name and address. Check the [management profile and available controls](console.md#why-a-control-is-disabled) above KVM. Coordinate any [power action](power.md) or [console session](console.md) with the operator.
+
+<br clear="right">
+
+## Find it again
+
+Look in **Management profile** on a wide screen or below the address on a phone. **KVM disabled** means a setting prevents remote access. **No KVM** means the controller lacks that feature. If the app can’t confirm the profile, it shows **Profile unknown**. [Check access and refresh the result](console.md#why-a-control-is-disabled).
+
+To find reachable controllers with remote video enabled, select **Online**, then **KVM → KVM enabled**. Use **Profile** to narrow the list further. Search applies alongside these filters. Choose **All profiles** or **Any KVM status** to remove one condition, or **Clear filters** to start over.
+
+The match count updates as checks finish. **KVM unknown** includes devices whose KVM state the app couldn’t verify, even if it identified their management profile. Devices still being checked appear in the pending count.
+
+**Online** means the controller responded. **Unverified** includes saved machines outside the most recent scan. Search by name, address, tag, model or firmware. Clear filters and search to drag a device illustration into a new position in the full inventory.
+
+## Save a view
+
+<img src="images/views.png" width="218" alt="Media lab is selected and the home icon marks Remote consoles as the launch default" align="right">
+
+1. Set your filters and search text. For example, choose **Intel AMT** and **KVM enabled**.
+2. Select **Save view** beside **Devices**, enter a name such as **Remote consoles**, then choose **Save**.
+3. Open the view name to switch views or return to **All devices**. After you clear the filters, open **Saved views** to get back to your list.
+
+An asterisk next to a view name means you changed a filter or the search text. Choose **Update view** to keep those changes, **Save as new view** to keep both versions, or reselect the original view to discard the changes. To rename or delete a view, select it and open its menu again.
+
+Views use the current inventory, so newly added machines can appear automatically. The app stores view names, search text and filters locally in its configuration database. Keep sensitive information out of these fields.
+
+<br clear="right">
+
+## Choose a launch view
+
+Select a saved view, open its menu again and choose **Make default**. A home icon marks the view that opens at launch. The checkmark shows which view you’re using now. If the name has an asterisk, update the view or reselect it before making it the default.
+
+Switching views or clearing filters leaves your launch choice alone. Renaming or updating the default keeps it as your launch view. To start with **All devices** again, select the default and choose **Clear default**. Deleting the default has the same effect at the next launch.
+
+## Protect local data
+
+The Flutter app stores device IDs and usernames in plaintext in `amt_credentials.db` in its documents directory. Passwords and certificate PEM fields use AES-256-GCM. The master key uses the OS keychain. Older copies may have a fallback key in the same database. If storage is locked, unlock it before retrying. See [credential recovery](credential-recovery.md) before upgrading. Treat the entire file and backups as credentials. The relay token uses secure storage separately.
+
+The native store uses `amt_secrets.db` in the platform app-data directory, with encrypted fields and a keyring key. `AMT_MANAGER_DB_PATH` overrides the file path. Restrict access to these directories and the [power journal](power.md).

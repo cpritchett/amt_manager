@@ -1,0 +1,35 @@
+# Try the offline desktop
+
+Use the [build guide](build.md) to prepare your machine. From the repository root, run
+
+```sh
+flutter pub get
+flutter run -d macos -t lib/demo.dart
+```
+
+Substitute a configured target from `flutter devices` if needed. The demo skips discovery, saved credentials and Rust initialization. The platform build may still compile the Rust library.
+
+Open **Atlas → KVM → Start KVM**. Enable **Keyboard** and **Mouse** and click inside the display. Use sample text because anyone watching can see what you type.
+
+![Offline desktop with Notes, Sketch and Terminal](images/kvm.png)
+
+1. Write a line in **Notes**. Click **Terminal** in the dock and enter `cat notes.txt`. Try `help` or `hostname`. The built-in commands cannot access your shell or files.
+2. Open **Sketch**. Choose a color with keys 1–5, drag to draw and press Backspace to undo a stroke.
+3. Drag a title bar to move a window. Use Tab to switch apps and the square button to resize a window.
+4. Choose **Power** to simulate a shutdown, power on or restart. Only this desktop changes.
+
+**Reconnect** starts a fresh session in view-only mode. Reconnecting, stopping or leaving discards the desktop. For a protocol test, run the separate [AMT simulator](simulator.md).
+
+## Compare machine profiles
+
+In **Devices**, choose **Profile → Intel AMT** and **KVM → KVM enabled**. You’ll see **Atlas**, **Nightingale** and **Orion**. Choose **Online** to narrow the list to Atlas and Nightingale. Switch to **KVM disabled** to find **Juniper**.
+
+Choose **Clear filters** before trying **No KVM** to find **Beacon**, which has Standard Manageability. **KVM unknown** finds **Workshop**. These profiles are fixtures. [Learn how live capability checks work](console.md#why-a-control-is-disabled).
+
+## Try saved views
+
+Set **Intel AMT** and **KVM enabled**, choose **Save view** and name it **Remote consoles**. Select **Manual**, then open **Remote consoles → Save as new view** and name it **Media lab**. Use the menu to switch between three machines and just Nightingale.
+
+Select **Remote consoles**, open its menu again and choose **Make default**. Switch to **Media lab**, then choose **Preview launch**. The demo returns to the three remote consoles.
+
+Demo views and the launch choice disappear when you close the demo. The regular app [remembers your launch view](homelab.md#choose-a-launch-view) on this device.

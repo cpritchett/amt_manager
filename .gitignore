@@ -57,3 +57,6 @@ app.*.map.json
 
 # Local diagnostic tests (contain test endpoints/credentials; never commit)
 local-tests/
+
+# Generated handbook
+/book/

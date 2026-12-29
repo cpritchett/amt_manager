@@ -1,0 +1,17 @@
+[book]
+title = "AMT Manager"
+description = "A practical guide to Intel AMT in a homelab, from the offline demo to relay setup and recovery."
+language = "en"
+src = "docs"
+
+[output.html]
+site-url = "/amt_manager/"
+default-theme = "light"
+preferred-dark-theme = "navy"
+additional-css = ["theme/handbook.css"]
+git-repository-url = "https://github.com/nlistgarten/amt_manager"
+edit-url-template = "https://github.com/nlistgarten/amt_manager/edit/main/{path}"
+no-section-label = true
+
+[output.html.print]
+enable = false
