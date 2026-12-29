@@ -251,6 +251,15 @@ void main() {
     expect(t.takeException(), isNull);
   });
 
+  test('ambiguous device replies never report a confirmed power result', () {
+    expect(powerAcknowledged(200, null), isTrue);
+    expect(powerAcknowledged(500, 'Not supported'), isFalse);
+    expect(() => powerAcknowledged(503, null), throwsA(Failure.unknown));
+    expect(
+        () => powerAcknowledged(200, 'e:TimedOut'), throwsA(Failure.timeout));
+    expect(() => powerAcknowledged(500, 'Timeout'), throwsA(Failure.timeout));
+  });
+
   testWidgets('uncertain power result never triggers an automatic retry',
       (t) async {
     var sends = 0;

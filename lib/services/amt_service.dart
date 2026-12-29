@@ -58,6 +58,22 @@ Future<String> _readLeaf(AmtDevice device) async {
   }
 }
 
+/// Only a definite SOAP rejection or a successful transport response can
+/// resolve a request. An acknowledgement does not verify final power state.
+bool powerAcknowledged(int status, String? fault) {
+  if (status == 401 || status == 403) throw Failure.denied;
+  if (status == 408 ||
+      status == 504 ||
+      (fault != null &&
+          RegExp(r'time[ -]?d?[ -]?out', caseSensitive: false)
+              .hasMatch(fault))) {
+    throw Failure.timeout;
+  }
+  if (fault != null && fault.trim().isNotEmpty) return false;
+  if (status < 200 || status >= 300) throw Failure.unknown;
+  return true;
+}
+
 /// Service for WSMAN communication with AMT devices
 class AmtService {
   final StorageService _storage = StorageService();
@@ -432,7 +448,7 @@ class AmtService {
         resourceUri: powerUri,
         bodyXml: body,
       );
-      return response.fault == null;
+      return powerAcknowledged(response.status, response.fault);
     }
 
     final relayUrl = await _storage.getRelayServerUrl();
@@ -456,8 +472,12 @@ class AmtService {
       Failure.checkRelay(response.statusCode);
 
       final decoded = jsonDecode(response.body) as Map<String, dynamic>;
-      if (decoded['status'] == 'error') throw Failure.relay;
-      return decoded['status'] == 'ok';
+      if (decoded['status'] == 'ok') return true;
+      if (decoded['status'] == 'fault' && decoded['fault'] is String) {
+        return powerAcknowledged(
+            response.statusCode, decoded['fault'] as String);
+      }
+      throw Failure.relay;
     } finally {
       client.close();
     }
