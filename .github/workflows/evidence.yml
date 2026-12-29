@@ -1,0 +1,60 @@
+name: Linux baseline rehearsal
+on:
+  push:
+    branches: [review/linux-evidence]
+permissions:
+  contents: read
+jobs:
+  render:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
+        with:
+          flutter-version: '3.50.4'
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: '1.101.0'
+      - name: Restore public packages
+        id: packages
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: quality-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pubspec.lock', 'rust-core/Cargo.lock', 'relay-server/Cargo.lock') }}
+          path: |
+            ~/.pub-cache/hosted/pub.dev
+            ~/.pub-cache/hosted-hashes/pub.dev
+            ~/.cargo/registry/cache
+      - name: Load locked packages
+        run: |
+          test "$(git -C "$FLUTTER_ROOT" rev-parse HEAD)" = fd84ba6db81a704a5cc59ea539c3ecc244c930b3
+          flutter pub get --enforce-lockfile
+          for crate in rust-core relay-server; do
+            cargo fetch --locked --target x86_64-unknown-linux-gnu --manifest-path "$crate/Cargo.toml"
+          done
+      - name: Save public packages
+        if: steps.packages.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ${{ steps.packages.outputs.cache-primary-key }}
+          path: |
+            ~/.pub-cache/hosted/pub.dev
+            ~/.pub-cache/hosted-hashes/pub.dev
+            ~/.cargo/registry/cache
+      - name: Render and compare twice
+        run: |
+          flutter test --no-pub --update-goldens tool/visual/console_test.dart
+          flutter test --no-pub tool/visual/console_test.dart
+          flutter test --no-pub --coverage
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        if: always()
+        with:
+          name: linux-evidence
+          path: |
+            tool/visual/goldens/
+            tool/visual/failures/
+            coverage/lcov.info
+          if-no-files-found: error
+          retention-days: 3
