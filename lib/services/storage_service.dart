@@ -34,7 +34,7 @@ class StorageService {
 
   /// Initialize secure storage and database (idempotent)
   Future<void> init() async {
-    if (_db != null) return;
+    if (_db?.isOpen == true) return;
     _secureStorage = const FlutterSecureStorage();
     final dbPath = await _getDbPath();
     _db = await _factory.openDatabase(
@@ -45,7 +45,7 @@ class StorageService {
 
   /// Ensure the database is initialized before use.
   Future<Database> get database async {
-    if (_db == null) await init();
+    if (_db?.isOpen != true) await init();
     return _db!;
   }
 
@@ -100,7 +100,7 @@ class StorageService {
     }
   }
 
-  Future<List<encrypt.Key>> _keys() async {
+  Future<List<encrypt.Key>> _keys({bool rotate = false}) async {
     final slot = await getConfig(_active);
     if (slot != null &&
         !RegExp(r'^master_key_[0-9a-fA-F]{32}$').hasMatch(slot)) {
@@ -120,14 +120,11 @@ class StorageService {
       }
     }
     if (keys.isNotEmpty) {
-      if (secure == null) {
-        // Do not promote a stale fallback when the original key is missing.
-        for (final row in await (await database).query('credentials')) {
-          _decrypt(row['password_encrypted'] as String, keys);
-          final cert = row['cert_pem_encrypted'] as String?;
-          if (cert != null && !_legacyCertificate(cert)) _decrypt(cert, keys);
-        }
-        await _writeVerified('master_key', fallback!);
+      if (fallback != null || rotate) {
+        // A read may already hold a snapshot of a pre-migration row. Keep
+        // both source keys for this call only. All new writes use the new key.
+        final next = await _replaceKey(keys);
+        return [next, ...keys];
       }
       return keys;
     }
@@ -246,33 +243,41 @@ class StorageService {
   /// Stage and verify a new OS key before atomically switching rows and the
   /// active slot. The previous OS key remains available for backup recovery.
   Future<void> rotateCredentialKey() => _credentials.withResource(() async {
-        final db = await database;
-        final old = await _keys();
-        final next = encrypt.Key.fromSecureRandom(32);
-        final slot = 'master_key_${encrypt.IV.fromSecureRandom(16).base16}';
-        await _writeVerified(slot, next.base64);
-        await db.transaction((txn) async {
-          for (final row in await txn.query('credentials')) {
-            final password = _decrypt(row['password_encrypted'] as String, old);
-            final cert = row['cert_pem_encrypted'] as String?;
-            await txn.update(
-                'credentials',
-                {
-                  'password_encrypted': _encrypt(password, next),
-                  if (cert != null)
-                    'cert_pem_encrypted': _encrypt(
-                        _legacyCertificate(cert) ? cert : _decrypt(cert, old),
-                        next),
-                },
-                where: 'id = ?',
-                whereArgs: [row['id']]);
-          }
-          await txn.insert('app_config', {'key': _active, 'value': slot},
-              conflictAlgorithm: ConflictAlgorithm.replace);
-          await txn.delete('app_config',
-              where: 'key = ?', whereArgs: ['master_key_fallback']);
-        });
+        await _keys(rotate: true);
       });
+
+  // Called only under _credentials. Fail the transaction on any unreadable
+  // password or certificate, including those belonging to another device.
+  Future<encrypt.Key> _replaceKey(List<encrypt.Key> old) async {
+    final db = await database;
+    final next = encrypt.Key.fromSecureRandom(32);
+    final slot = 'master_key_${encrypt.IV.fromSecureRandom(16).base16}';
+    await db.transaction((txn) async {
+      for (final row in await txn.query('credentials')) {
+        final password = _decrypt(row['password_encrypted'] as String, old);
+        final cert = row['cert_pem_encrypted'] as String?;
+        await txn.update(
+            'credentials',
+            {
+              'password_encrypted': _encrypt(password, next),
+              if (cert != null)
+                'cert_pem_encrypted': _encrypt(
+                    _legacyCertificate(cert) ? cert : _decrypt(cert, old),
+                    next),
+            },
+            where: 'id = ?',
+            whereArgs: [row['id']]);
+      }
+      // Don't leave a new OS entry for an unreadable store. A failure
+      // to confirm this write rolls back every staged SQLite update.
+      await _writeVerified(slot, next.base64);
+      await txn.insert('app_config', {'key': _active, 'value': slot},
+          conflictAlgorithm: ConflictAlgorithm.replace);
+      await txn.delete('app_config',
+          where: 'key = ?', whereArgs: ['master_key_fallback']);
+    });
+    return next;
+  }
 
   /// List all stored device IDs
   Future<List<String>> listDeviceIds() async {
