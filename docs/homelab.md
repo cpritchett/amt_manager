@@ -27,6 +27,8 @@ The match count updates as checks finish. **KVM unknown** includes devices whose
 
 **Online** means the controller responded. **Unverified** includes saved machines outside the most recent scan. Search by name, address, tag, model or firmware. Press **⌘ F** on macOS or **Ctrl F** on Windows and Linux to focus search and select the current query. Clear filters and search to drag a device illustration into a new position in the full inventory.
 
+Removing a manually saved device deletes its saved entry. A future scan can find it again. Removing a discovered device hides that device ID from later scans, including after a restart. You can still add its address manually.
+
 ## Check a group
 
 Choose **Check devices** to see saved machines in the current filtered view. The offline demo includes all matching samples. Select up to 32 and review their addresses, ports and transport before choosing **Check selected**. Further filter changes cannot add targets. The app skips removed or replaced records, including edits made while a read is running.
