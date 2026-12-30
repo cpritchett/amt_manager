@@ -5,6 +5,7 @@ import 'dart:math';
 
 import 'package:amt_manager/main.dart' show initializeNativeCore;
 import 'package:amt_manager/services/storage_service.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
@@ -45,13 +46,17 @@ Future<void> main() async {
     } else {
       try {
         final saved = await secure.read(key: _key);
-        status = saved == null
-            ? 'unavailable'
-            : saved == marker
-                ? 'retained'
-                : 'mismatch';
-      } on Exception {
-        status = 'unavailable';
+        status = saved == marker ? 'retained' : 'mismatch';
+      } on PlatformException catch (error) {
+        if (error.code != 'SessionBusUnavailable') rethrow;
+        // A failed read must never turn into an empty store or permit writes.
+        try {
+          await secure.write(key: _key, value: 'unexpected');
+          status = 'failed-write-accepted';
+        } on PlatformException catch (writeError) {
+          if (writeError.code != 'SessionBusUnavailable') rethrow;
+          status = 'unavailable';
+        }
       }
     }
     await (await store.database).close();
