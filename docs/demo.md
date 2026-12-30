@@ -44,3 +44,30 @@ Clear filters, then select **Rehearse boot**. At large text sizes, use the tunin
 4. Repeat with **BIOS setup**. This time Nightingale applied the setting before losing the reply. Read-back confirms it and skips a second attempt.
 
 All changes disappear when you leave the page. The demo has no connection to a management controller. Its fixture behavior does not establish capabilities or recovery behavior for real firmware.
+
+## Practice a recovery
+
+Open **Rehearse boot → Device lab** with filters cleared. These exercises are independent of the boot plan. Each confirmation identifies the target and effect. No real credentials, keys or network addresses are requested.
+
+- On Atlas, **Switch subnet** changes both the sample IP and DNS. The route drops. Verify the new route or restore DHCP before making another change.
+- Add and verify a recovery administrator. Only then can you retire the original. Restore it to keep two working administrators.
+- Stage a replacement device root, rotate the leaf and restore the old chain. This leaves the app's local pin store alone.
+- Choose Juniper to grant simulated console consent before applying the audit policy. Compare the unavailable controls on Beacon and Orion. The fixture rules are examples, not firmware claims.
+
+## Review a larger fleet
+
+Choose **Add 24 sample devices** in the boot rehearsal. Seventeen additional
+machines qualify. Review the exact targets, start the run, interrupt it and check
+the per-device outcomes before retrying. The sample fleet is separate from discovery.
+
+**Activity** shows the latest 100 demo events, including changes, lost replies,
+read-back and cancellations. Choose **Copy JSON** to put the simulated report on
+the clipboard. History stays in memory unless you start the offline entrypoint with
+
+```sh
+flutter run -t lib/demo.dart --dart-define=DEMO_HISTORY=true
+```
+
+That option keeps only the report in `amt-demo-history.json` under application
+support. It never restores or replays commands. **Clear history** removes the
+events. A damaged report is preserved and the demo falls back to session history.
