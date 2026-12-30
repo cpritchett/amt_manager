@@ -64,4 +64,9 @@ device install -t "$apk"
 probe created 'First launch'
 probe retained 'Cold restart'
 device install -t -r "$replacement"
-probe retained 'Replacement'
+if [[ ${3:-} == --upgrade ]]; then
+  probe upgraded 'Upgrade and key rotation'
+  probe reopened 'Cold restart after upgrade'
+else
+  probe retained 'Replacement'
+fi

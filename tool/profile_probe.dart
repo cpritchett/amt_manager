@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:amt_manager/models/credential.dart';
 import 'package:amt_manager/main.dart' show initializeNativeCore;
 import 'package:amt_manager/services/storage_service.dart';
 import 'package:flutter/services.dart';
@@ -59,6 +60,10 @@ Future<void> main() async {
         }
       }
     }
+    if ((Platform.isAndroid || Platform.isIOS) &&
+        const bool.fromEnvironment('PROFILE_UPGRADE')) {
+      status = await checkUpgrade(store, status, marker);
+    }
     await (await store.database).close();
   } catch (_) {
     // Keep plugin diagnostics and paths out of reports.
@@ -68,4 +73,40 @@ Future<void> main() async {
   await tmp.writeAsString(status, flush: true);
   await tmp.rename(report.path);
   if (Platform.isLinux) exit(status.startsWith('failed') ? 1 : 0);
+}
+
+// Only the disposable two-build test seeds a synthetic credential. Never
+// rotate a profile containing other rows, even when the marker is present.
+Future<String> checkUpgrade(
+    StorageService store, String status, String? marker) async {
+  const id = 'profile-probe.invalid';
+  const upgrade = bool.fromEnvironment('ROTATE_PROFILE');
+  final ids = await store.listDeviceIds();
+  if (status == 'created' && !upgrade && ids.isEmpty) {
+    final now = DateTime.now().toUtc();
+    final sample = (await store.getConfig(_profileSlot))!;
+    await store.saveCredential(AmtCredential(
+        deviceId: id,
+        username: 'fixture',
+        passwordEncrypted: sample,
+        createdAt: now,
+        updatedAt: now));
+    return await store.getPassword(id) == sample ? 'created' : 'failed-seed';
+  }
+  if (status != 'retained' ||
+      marker == null ||
+      ids.length != 1 ||
+      ids.single != id ||
+      await store.getPassword(id) != marker) {
+    return 'failed-restore';
+  }
+  final slot = await store.getConfig('credential_key_slot');
+  if (!upgrade) return slot == null ? 'retained' : 'failed-version';
+  if (slot != null) return 'reopened';
+  await store.rotateCredentialKey();
+  if (await store.getConfig('credential_key_slot') == null ||
+      await store.getPassword(id) != marker) {
+    return 'failed-rotation';
+  }
+  return 'upgraded';
 }

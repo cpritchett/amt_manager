@@ -111,3 +111,23 @@ Start with one manually added machine on a network you administer. Read identity
 | Disruptive tests | Only on an expendable machine with explicit permission and local recovery. Test each supported power operation separately. Check target confirmation, cancellation and independent state after On, GracefulShutdown, ForceRestart, ForceOff, Sleep, Hibernate or NMI. Leave unsafe cases untested. |
 
 A response acknowledging a power command does not prove the transition occurred. Stop after an ambiguous result and check the machine before trying anything else.
+
+### Upgrade an encrypted mobile profile
+
+After preparing the native artifacts and SDK as above, run
+`bash scripts/test-mobile-upgrade.sh android` or
+`bash scripts/test-mobile-upgrade.sh ios`. On Android use an ARM64 emulator,
+or set `ANDROID_TARGET=android-x64` with the matching x86_64 system image and
+native library. Run from a clean disposable checkout.
+
+This builds the same sources twice with test build numbers 41 and 42 and
+distinct probe behavior. Build 41 saves a fictional credential through the
+real storage service and reopens it after a cold restart. Build 42 must
+decrypt it before rotating the credential key, verify the result, then
+reopen it on the next launch. A missing marker, unexpected row or missing
+key fails the drill. Only the probe opts in. Production launches never
+trigger a rotation through this path.
+
+This exercises replacement and the transition to a new key slot on schema
+version 1. It does not establish compatibility with historical application
+schemas, hardware key prompts or production distribution signatures.
