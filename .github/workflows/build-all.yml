@@ -23,8 +23,6 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   RUST_VERSION: '1.101.0'
-  FLUTTER_VERSION: '3.50.4'
-  FLUTTER_REVISION: fd84ba6db81a704a5cc59ea539c3ecc244c930b3
 
 jobs:
   inputs:
@@ -57,9 +55,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
+      - name: Set up pinned Flutter SDK
+        shell: bash
+        run: bash scripts/setup-flutter.sh
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_VERSION }}
@@ -86,10 +84,9 @@ jobs:
         with:
           persist-credentials: false
       
-      - name: Setup Flutter
-        uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
+      - name: Set up pinned Flutter SDK
+        shell: bash
+        run: bash scripts/setup-flutter.sh
       - name: Resolve locked Dart dependencies
         shell: bash
         run: |
@@ -188,10 +185,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libsecret-1-dev libdbus-1-dev
       
-      - name: Setup Flutter
-        uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
+      - name: Set up pinned Flutter SDK
+        shell: bash
+        run: bash scripts/setup-flutter.sh
       - name: Resolve locked Dart dependencies
         shell: bash
         run: |
@@ -283,10 +279,9 @@ jobs:
         with:
           persist-credentials: false
       
-      - name: Setup Flutter
-        uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
+      - name: Set up pinned Flutter SDK
+        shell: bash
+        run: bash scripts/setup-flutter.sh
       - name: Resolve locked Dart dependencies
         shell: bash
         run: |
@@ -372,10 +367,9 @@ jobs:
           distribution: 'zulu'
           java-version: '17.0.21+1.2'
       
-      - name: Setup Flutter
-        uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
+      - name: Set up pinned Flutter SDK
+        shell: bash
+        run: bash scripts/setup-flutter.sh
       - name: Resolve locked Dart dependencies
         shell: bash
         run: |
@@ -456,10 +450,9 @@ jobs:
         with:
           persist-credentials: false
       
-      - name: Setup Flutter
-        uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
+      - name: Set up pinned Flutter SDK
+        shell: bash
+        run: bash scripts/setup-flutter.sh
       - name: Resolve locked Dart dependencies
         shell: bash
         run: |

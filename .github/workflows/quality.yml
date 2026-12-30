@@ -58,9 +58,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
-        with:
-          flutter-version: '3.50.4'
+      - name: Set up pinned Flutter SDK
+        shell: bash
+        run: bash scripts/setup-flutter.sh
       - name: Restore public packages
         id: packages
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -72,7 +72,7 @@ jobs:
             ~/.cargo/registry/cache
       - name: Analyze Flutter
         run: |
-          test "$(git -C "$FLUTTER_ROOT" rev-parse HEAD)" = fd84ba6db81a704a5cc59ea539c3ecc244c930b3
+          test "$(git -C "$FLUTTER_ROOT" rev-parse HEAD)" = "$FLUTTER_REVISION"
           flutter pub get --enforce-lockfile
           flutter analyze --no-pub
       - name: Measure Flutter line coverage
