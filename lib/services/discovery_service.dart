@@ -15,35 +15,22 @@ class DiscoveryService {
   DiscoveryService._internal();
 
   final StorageService _storage = StorageService();
-  List<AmtDevice> _cachedDevices = [];
-  DateTime? _lastDiscovery;
+  static bool get direct => RustLib.instance.initialized;
 
-  /// Discover AMT devices.
-  ///
-  /// Uses the Rust core (RMCP presence ping + SSDP) when the native library
-  /// is available; otherwise falls back to the relay server's discovery API.
-  Future<List<AmtDevice>> discover({String? range}) async {
-    if (RustLib.instance.initialized) {
-      return _discoverViaRust(range: range);
+  /// Bind this request to the reviewed path. A native error must never
+  /// trigger discovery from a different network.
+  Future<List<AmtDevice>> discover(
+      {String? range, required String? relay}) async {
+    if (direct) {
+      if (relay != null) throw Failure.relay;
+      final devices =
+          await discoverDevices(timeoutSecs: BigInt.from(5), range: range);
+      return devices.map(_fromRustDeviceInfo).toList();
     }
-    return _discoverViaRelay(range: range);
-  }
-
-  /// Discover devices through the Rust core FFI (desktop mode).
-  Future<List<AmtDevice>> _discoverViaRust({String? range}) async {
-    try {
-      final devices = await discoverDevices(
-        timeoutSecs: BigInt.from(5),
-        range: range,
-      );
-      final mapped = devices.map(_fromRustDeviceInfo).toList();
-      _cachedDevices = mapped;
-      _lastDiscovery = DateTime.now();
-      return mapped;
-    } catch (e) {
-      // Fall through to the relay path if the native call fails.
-      return _discoverViaRelay(range: range);
+    if (relay == null || relay != await _storage.getRelayServerUrl()) {
+      throw Failure.relay;
     }
+    return _discoverViaRelay(relay, range: range);
   }
 
   /// Map a Rust [`DeviceInfo`] onto the client's [`AmtDevice`] model.
@@ -69,12 +56,8 @@ class DiscoveryService {
   }
 
   /// Discover AMT devices via the relay server (mobile / fallback mode).
-  Future<List<AmtDevice>> _discoverViaRelay({String? range}) async {
-    final relayUrl = await _storage.getRelayServerUrl();
-    if (relayUrl == null) {
-      throw Exception('Relay server URL not configured');
-    }
-
+  Future<List<AmtDevice>> _discoverViaRelay(String relayUrl,
+      {String? range}) async {
     final client = await RelayTrust.instance.clientFor(relayUrl);
     try {
       final scan = await client
@@ -91,25 +74,15 @@ class DiscoveryService {
           .timeout(const Duration(seconds: 15));
       Failure.checkRelay(response.statusCode);
       final data = jsonDecode(response.body) as Map<String, dynamic>;
-      _cachedDevices = (data['devices'] as List)
+      return (data['devices'] as List)
           .map((d) => AmtDevice.fromJson(d as Map<String, dynamic>))
           .toList();
-      _lastDiscovery = DateTime.now();
-      return _cachedDevices;
     } catch (e) {
       throw Failure.from(e, viaRelay: true);
     } finally {
       client.close();
     }
   }
-
-  /// Get cached devices without triggering discovery
-  List<AmtDevice> get cachedDevices => List.unmodifiable(_cachedDevices);
-
-  /// Check if cache is fresh (within 5 minutes)
-  bool get isCacheFresh =>
-      _lastDiscovery != null &&
-      DateTime.now().difference(_lastDiscovery!).inMinutes < 5;
 
   /// Validate a scan target accepted by the native discovery scanner.
   /// Returns an error message, or null when [range] is valid.
@@ -157,11 +130,5 @@ class DiscoveryService {
       result = (result << 8) | number;
     }
     return result;
-  }
-
-  /// Clear the device cache
-  void clearCache() {
-    _cachedDevices = [];
-    _lastDiscovery = null;
   }
 }

@@ -22,10 +22,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 class _Pins extends Fake implements StorageService {
+  _Pins({this.relayUrl});
+  final String? relayUrl;
   @override
   Future<String?> getConfig(String key) async => null;
   @override
-  Future<String?> getRelayServerUrl() async => null;
+  Future<String?> getRelayServerUrl() async => relayUrl;
   String? pin, observed;
   @override
   Future<String?> getDevicePin(String deviceId) async => pin;
@@ -49,7 +51,7 @@ class _Inventory extends DevicesNotifier {
   void replace(List<AmtDevice> devices) =>
       state = DevicesState(devices: devices);
   @override
-  Future<void> refresh({String? range}) async {
+  Future<void> refresh({String? range, String? relay}) async {
     retry = range;
     replace(initial.devices);
   }
@@ -64,10 +66,11 @@ AmtDevice host(int i) => AmtDevice(
     amtVersion: '16.1',
     lastSeen: DateTime(2026));
 
-Future<void> _inventory(WidgetTester t, _Inventory seed) async {
+Future<void> _inventory(WidgetTester t, _Inventory seed,
+    {String? relayUrl}) async {
   await t.pumpWidget(const SizedBox());
   await t.pumpWidget(ProviderScope(overrides: [
-    storageProvider.overrideWithValue(_Pins()),
+    storageProvider.overrideWithValue(_Pins(relayUrl: relayUrl)),
     devicesProvider.overrideWith(() => seed)
   ], child: const AmtManagerApp()));
   await t.pumpAndSettle();
@@ -160,6 +163,35 @@ void main() {
     await t.tap(find.widgetWithText(MenuItemButton, option));
     await t.pumpAndSettle();
   }
+
+  testWidgets(
+      'inventory find shortcuts focus search and select the previous query',
+      (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1140, 520);
+    addTearDown(t.view.reset);
+    await t.pumpWidget(const OfflineDemo());
+    await t.pumpAndSettle();
+    final field = find.byType(TextField);
+    Future<void> findDevice(LogicalKeyboardKey modifier) async {
+      await t.sendKeyDownEvent(modifier);
+      await press(t, LogicalKeyboardKey.keyF);
+      await t.sendKeyUpEvent(modifier);
+      await t.pumpAndSettle();
+      expect(t.widget<TextField>(field).focusNode!.hasFocus, isTrue);
+      expect(field.hitTestable(), findsOneWidget);
+    }
+
+    await t.drag(find.text('Atlas'), const Offset(0, -240));
+    await t.pumpAndSettle();
+    await findDevice(LogicalKeyboardKey.controlLeft);
+    await t.enterText(field, 'Atlas');
+    await t.pumpAndSettle();
+    await findDevice(LogicalKeyboardKey.metaLeft);
+    expect(t.widget<TextField>(field).controller!.selection,
+        const TextSelection(baseOffset: 0, extentOffset: 5));
+    expect(find.text('Nightingale'), findsNothing);
+  });
 
   for (final width in [390.0, 1140.0]) {
     testWidgets(
@@ -340,10 +372,15 @@ void main() {
         devices: [host(2)],
         error: Failure.denied.message,
         failedScan: '192.0.2.0/24'));
-    await _inventory(t, seed);
+    await _inventory(t, seed, relayUrl: 'https://relay.example:3001');
     expect(find.textContaining('192.0.2.0/24'), findsOneWidget);
     expect(find.text('Node 2'), findsOneWidget);
     await t.tap(find.text('Retry scan'));
+    await t.pumpAndSettle();
+    expect(seed.retry, isNull);
+    expect(find.text('Review network scope'), findsOneWidget);
+    expect(find.text('192.0.2.0/24'), findsOneWidget);
+    await t.tap(find.text('Start scan'));
     await t.pumpAndSettle();
     expect(seed.retry, '192.0.2.0/24');
     expect(find.text('Retry scan'), findsNothing);
@@ -477,6 +514,20 @@ void main() {
     await activate('^Cancel');
     await activate('^KVM');
     expect(find.semantics.byLabel('Start KVM'), findsOneWidget);
+  });
+
+  testWidgets('offline label stays visible on a narrow phone with large type',
+      (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(390, 844);
+    t.platformDispatcher.textScaleFactorTestValue = 1.8;
+    addTearDown(t.view.reset);
+    addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+    await t.pumpWidget(const OfflineDemo());
+    await t.pumpAndSettle();
+    expect(find.text('Offline demo').hitTestable(), findsOneWidget);
+    expect(find.bySemanticsLabel('AMT Manager'), findsOneWidget);
+    expect(t.takeException(), isNull);
   });
 
   testWidgets('expanded locale on a narrow phone with large text', (t) async {
