@@ -105,3 +105,28 @@ On a disposable Windows x64 machine with Inno Setup 6, build the release directo
 Extract two trusted archives into separate empty directories. Run `bash scripts/test-portable.sh old-bundle new-bundle` on Linux. The drill uses a temporary prefix, rejects a copy with the native core missing, activates the candidate, switches back and removes the copies. It leaves the original directories alone. A single argument rehearses same-build replacement.
 
 For real installations, stop the app and back up the database and matching secure store together before replacement. Keep the previous bundle available. If the new version fails, close it, restore the old bundle and its matching state, then confirm a read before resuming management. A binary rollback alone cannot undo a database migration.
+
+## Inspect desktop previews
+
+Use trusted CI artifacts only, on a disposable test machine. The separate
+`preview-linux` and `preview-macos` artifacts expire after seven days. Neither
+matches the `amt_manager-*` release input pattern. Both lack distribution
+signatures. Do not bypass Gatekeeper or install a PR build on an operator workstation.
+
+- **Ubuntu 24.04 amd64** — Inspect `dpkg-deb --info preview.deb` and
+  `dpkg-deb --contents preview.deb`. CI unpacks twice and removes the package in
+  a temporary dpkg root. A desktop shortcut launches `/opt/amt-manager-preview/amt_manager`.
+  On a throwaway VM use `sudo apt install ./preview.deb`, launch from the desktop,
+  then `sudo apt remove amt-manager-preview`. Keep the previous package for
+  rollback. Back up the matching profile before changing builds. Package removal
+  leaves personal files untouched. The private-root check does not resolve system
+  dependencies or test a graphical session.
+- **macOS** — Run `hdiutil verify preview.dmg`. CI mounts it read-only without
+  Finder, copies the app to a temporary location and checks the ad hoc signature.
+  This exercises packaging only. Distribution still requires the owner's signing,
+  notarization and a clean download test.
+- **Native credential storage** — On disposable GitHub-hosted macOS and Windows
+  runners a separate ignored Rust test writes a random public marker in a unique
+  test account, reads it from a second process and checks removal. This tests the
+  native Keychain or Credential Manager provider. It never opens the app's store.
+  Interactive unlock prompts and the Flutter plugin require separate checks.
