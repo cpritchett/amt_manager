@@ -89,3 +89,28 @@ The owner must choose stable package IDs, distribution channels, signing team an
 - **Android** — Protect the upload keystore, alias and passwords in an owner-controlled release environment. Keep an independent encrypted recovery copy with a tested restore. Record the expected signing certificate fingerprint outside the build. Verify the release APK with `apksigner verify --print-certs` and check the App Bundle with `jarsigner -verify -strict` and the intended distribution service. Distinguish the upload identity from a store-managed app signing key. Rehearse key rotation or upload key reset with the chosen distributor.
 - **iOS** — Use the project owner’s team and a provisioning profile matching the bundle ID, entitlements and channel. Verify the exported app’s team, certificate chain and profile. Track profile expiration and rehearse certificate reissuance with a second authorized maintainer.
 - **Both** — Require owner approval, a trusted tag, credentials and matching identities. Fail closed on any missing value. Never expose these credentials to branch builds. Test install, upgrade, restart and removal on disposable devices and record results in [#19](https://github.com/nlistgarten/amt_manager/issues/19) before enabling a channel. Do not attach private keys, tokens or profiles to test reports.
+
+## Inspect desktop previews
+
+Use trusted CI artifacts only, on a disposable test machine. The separate
+`preview-linux` and `preview-macos` artifacts expire after seven days. Neither
+matches the `amt_manager-*` release input pattern. Both lack distribution
+signatures. Do not bypass Gatekeeper or install a PR build on an operator workstation.
+
+- **Ubuntu 24.04 amd64** — Inspect `dpkg-deb --info preview.deb` and
+  `dpkg-deb --contents preview.deb`. CI unpacks twice and removes the package in
+  a temporary dpkg root. A desktop shortcut launches `/opt/amt-manager-preview/amt_manager`.
+  On a throwaway VM use `sudo apt install ./preview.deb`, launch from the desktop,
+  then `sudo apt remove amt-manager-preview`. Keep the previous package for
+  rollback. Back up the matching profile before changing builds. Package removal
+  leaves personal files untouched. The private-root check does not resolve system
+  dependencies or test a graphical session.
+- **macOS** — Run `hdiutil verify preview.dmg`. CI mounts it read-only without
+  Finder, copies the app to a temporary location and checks the ad hoc signature.
+  This exercises packaging only. Distribution still requires the owner's signing,
+  notarization and a clean download test.
+- **Native credential storage** — On disposable GitHub-hosted macOS and Windows
+  runners a separate ignored Rust test writes a random public marker in a unique
+  test account, reads it from a second process and checks removal. This tests the
+  native Keychain or Credential Manager provider. It never opens the app's store.
+  Interactive unlock prompts and the Flutter plugin require separate checks.
