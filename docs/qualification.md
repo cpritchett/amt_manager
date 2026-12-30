@@ -22,6 +22,52 @@ For a trusted build from this checkout, run `python scripts/check-packaged-sqlit
 
 To check recovery, remove SQLite from a disposable copy of the bundle and launch it. Expect **Can’t open local storage** when the store fails. Device connections stay blocked until the app can read its saved settings and trust pins. Restore the complete installation, check directory permissions and choose **Try again**. Restart if the loader requires it. Keep the original database and keys.
 
+### Test a desktop upgrade
+
+Use trusted, extracted Linux packages under a disposable non-root account with Python 3.11+, Xvfb, xauth and libgles2 installed. Run `xvfb-run -a python3 scripts/check-desktop-launch.py old-bundle new-bundle`. Omit the second path to test reinstalling the same version. The probe runs the applications, so isolate the account from personal data and use only your own builds.
+
+The probe copies each bundle, starts with an empty profile, checks the database schema and the path of the loaded Rust library, then writes a synthetic preference while the app is stopped. The Linux run also removes the core from the disposable copy and checks the relay fallback message before restoring it. Both replacement and another cold start must preserve the preference and pass SQLite's integrity check. This exercises process termination and restart. It does not test a platform installer, keychain access or a signed upgrade.
+
+The Windows check runs only on a disposable GitHub-hosted runner. Windows uses the account's real Documents folder. The probe refuses pre-existing databases and relies on runner disposal to remove the synthetic profile. Never spoof runner variables on a workstation. No devices, credentials or tokens are required.
+
+## Test secure storage with a temporary profile
+
+Use only the separate `tool/profile_probe.dart` entrypoint on an empty test account or a fresh simulator. It opens the native bridge and the real application database, writes a random **synthetic marker** to SQLite and the secure storage plugin, then compares both copies on later launches. This marker is deliberately public test data. No passwords, pins or real hosts are needed. Never install a probe over your own app. Do not distribute probe builds.
+
+Run `flutter pub get` and follow the [platform build instructions](build.md) for native prerequisites. Pass one trusted debug build to test a reinstall. To test an upgrade, pass a second test build with the same application ID and compatible signing. Both scripts create and remove their own device.
+
+### Android emulator
+
+Put the Android SDK's `emulator` and `platform-tools` directories on PATH and set `ANDROID_HOME`. The default image is `android-36.1/google_apis_playstore/arm64-v8a`. On x64, set `AMT_SYSTEM_IMAGE` to an installed x86_64 image relative to `system-images/`. The script checks the emulator name and refuses a busy port. Override `AMT_EMULATOR_PORT` if needed.
+
+```sh
+./scripts/build-android-rust.sh
+flutter build apk --debug --dart-define=DISPOSABLE_PROFILE=true -t tool/profile_probe.dart
+bash scripts/test-android-profile.sh build/app/outputs/flutter-apk/app-debug.apk
+```
+
+### iOS simulator
+
+Run on macOS with the iPhone 16 device type and iOS 26.5 runtime installed, or set `SIM_DEVICE_TYPE` and `SIM_RUNTIME` to identifiers from `xcrun simctl list`. The test does not open Simulator windows. Keep Xcode's ad hoc simulator signing for Keychain access. Do not select a development team.
+
+```sh
+./scripts/build-ios-rust.sh
+XCODE_XCCONFIG_FILE="$PWD/tool/simulator.xcconfig" flutter build ios --simulator --debug --dart-define=DISPOSABLE_PROFILE=true -t tool/profile_probe.dart
+bash scripts/test-ios-profile.sh build/ios/iphonesimulator/Runner.app
+```
+
+### Linux Secret Service
+
+Use a disposable desktop account with D-Bus, gnome-keyring, libsecret-tools, xdg-user-dirs, Xvfb and xauth. The script creates temporary home and XDG directories and a private session bus. It checks Secret Service directly before exercising the Flutter plugin. On a launch without a session bus, the Linux runner blocks secure storage reads and writes before calling libsecret. The plugin can otherwise abort the process. Restore the desktop session and restart the app. The probe requires a specific unavailable error on read and write and confirms the original marker survives on the next launch. This check covers startup, not a bus failure during an active session. Use `bash scripts/test-linux-profile.sh --service-only` for a provider-only check.
+
+```sh
+(cd rust-core && cargo build --release)
+flutter build linux --release --dart-define=DISPOSABLE_PROFILE=true -t tool/profile_probe.dart
+xvfb-run -a bash scripts/test-linux-profile.sh build/linux/x64/release/bundle/amt_manager
+```
+
+A simulated replacement and a service outage do not qualify a signed device upgrade, an interactive keyring unlock or AMT firmware. The production entrypoint and uploaded desktop archive do not include the probe.
+
 ## Repeat a clean installation
 
 1. Use a disposable OS account or test device. Record the commit, OS, architecture, install method and app version. Preserve the original installation and its matching [key backups](credential-recovery.md). Keep the network isolated from real controllers.
@@ -65,3 +111,23 @@ Start with one manually added machine on a network you administer. Read identity
 | Disruptive tests | Only on an expendable machine with explicit permission and local recovery. Test each supported power operation separately. Check target confirmation, cancellation and independent state after On, GracefulShutdown, ForceRestart, ForceOff, Sleep, Hibernate or NMI. Leave unsafe cases untested. |
 
 A response acknowledging a power command does not prove the transition occurred. Stop after an ambiguous result and check the machine before trying anything else.
+
+### Upgrade an encrypted mobile profile
+
+After preparing the native artifacts and SDK as above, run
+`bash scripts/test-mobile-upgrade.sh android` or
+`bash scripts/test-mobile-upgrade.sh ios`. On Android use an ARM64 emulator,
+or set `ANDROID_TARGET=android-x64` with the matching x86_64 system image and
+native library. Run from a clean disposable checkout.
+
+This builds the same sources twice with test build numbers 41 and 42 and
+distinct probe behavior. Build 41 saves a fictional credential through the
+real storage service and reopens it after a cold restart. Build 42 must
+decrypt it before rotating the credential key, verify the result, then
+reopen it on the next launch. A missing marker, unexpected row or missing
+key fails the drill. Only the probe opts in. Production launches never
+trigger a rotation through this path.
+
+This exercises replacement and the transition to a new key slot on schema
+version 1. It does not establish compatibility with historical application
+schemas, hardware key prompts or production distribution signatures.

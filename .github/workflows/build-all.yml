@@ -251,6 +251,19 @@ jobs:
       - name: Exercise SQLite from the packaged archive
         run: python3 scripts/check-packaged-sqlite.py build/amt_manager-linux.tar.xz
 
+      - name: Cold-launch the Linux package with an empty profile
+        run: |
+          sudo apt-get install -y xvfb xauth libgles2
+          mkdir -p "$RUNNER_TEMP/desktop"
+          tar -xJf build/amt_manager-linux.tar.xz -C "$RUNNER_TEMP/desktop"
+          xvfb-run -a python3 scripts/check-desktop-launch.py "$RUNNER_TEMP/desktop"
+
+      - name: Test a Linux Secret Service outage with a temporary profile
+        run: |
+          sudo apt-get install -y dbus-x11 gnome-keyring libsecret-tools xdg-user-dirs
+          flutter build linux --release --no-pub --dart-define=DISPOSABLE_PROFILE=true -t tool/profile_probe.dart
+          xvfb-run -a bash scripts/test-linux-profile.sh build/linux/x64/release/bundle/amt_manager
+
   build-desktop-windows:
     name: Build Windows Desktop
     runs-on: windows-2025
@@ -324,6 +337,13 @@ jobs:
 
       - name: Exercise SQLite from the packaged archive
         run: python scripts/check-packaged-sqlite.py build/amt_manager-windows.zip
+
+      - name: Cold-launch the Windows package on a disposable runner
+        if: runner.environment == 'github-hosted'
+        shell: pwsh
+        run: |
+          Expand-Archive build/amt_manager-windows.zip "$env:RUNNER_TEMP/desktop"
+          python scripts/check-desktop-launch.py "$env:RUNNER_TEMP/desktop"
 
   build-android:
     name: Build Android
