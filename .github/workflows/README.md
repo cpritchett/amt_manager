@@ -7,6 +7,8 @@
 
 The issue chooser offers a bug report, feature request and hardware report. Blank issues remain available. Share sensitive security evidence only through a private channel.
 
+**Label pull requests** runs every two hours in the upstream repository. To apply labels sooner, run it from the Actions tab on `main`. Each run checks all open PRs targeting `main`, including PRs from forks. This also catches changes after a missed run. It works with `pull_request_target` disabled.
+
 The labeler reads the base branch rules and changed file names through the GitHub API. It adds area labels and marks dependency changes and documentation-only PRs. It leaves existing labels alone, including manual labels such as `bug` and `enhancement`. If the scope changes, remove stale labels before generating release notes.
 
 The labeler needs PR write access to apply labels and issue write access to create missing labels. Keep this job isolated. Never check out a contributor branch, run contributor code or download build artifacts in this workflow. After merging, check a documentation-only PR and a mixed PR from a fork. Verify that neither run checks out code.
