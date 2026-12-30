@@ -206,20 +206,15 @@ impl H264Session {
     /// Returns a string description when openh264 rejects the data.
     /// Corrupt-slice errors are recoverable.
     fn feed(&mut self, data: &[u8]) -> Result<bool, String> {
-        let before = latest_sequence(&self.decoder);
+        let before = self.decoder.latest_sequence();
         self.decoder.feed(data).map_err(|e| e.to_string())?;
-        Ok(latest_sequence(&self.decoder) != before)
+        Ok(self.decoder.latest_sequence() != before)
     }
 
     /// Pull the most recently decoded picture, if any.
     fn next_frame(&self) -> Option<DecodedVideoFrame> {
         self.decoder.next_frame().ok().map(DecodedVideoFrame::from)
     }
-}
-
-/// Read the sequence number of the latest frame without cloning pixels.
-fn latest_sequence(decoder: &h264::H264Decoder) -> u64 {
-    decoder.next_frame().map_or(u64::MAX, |f| f.sequence)
 }
 
 /// A decoded KVM video picture ready for rendering.
@@ -272,7 +267,8 @@ pub fn h264_open_session() -> Result<u64, String> {
 
 /// Feed one chunk of H.264 stream data (a RUD video payload) to a session.
 ///
-/// Returns true when a new picture became available.
+/// Returns true when the latest picture changed during this feed. This
+/// compares sequence numbers only. Fetch pixels with `h264_session_next_frame`.
 ///
 /// # Errors
 ///
@@ -287,7 +283,8 @@ pub fn h264_session_feed(session_id: u64, data: Vec<u8>) -> Result<bool, String>
     session.feed(&data)
 }
 
-/// Pull the most recently decoded picture from a session, if any.
+/// Copy the latest picture, including its RGBA buffer, without consuming it.
+/// Call once after one or more feeds report a new picture.
 ///
 /// # Errors
 ///

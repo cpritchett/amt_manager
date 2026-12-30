@@ -35,7 +35,8 @@ pub enum DecodeError {
 }
 
 /// One decoded video picture in RGBA8888 form.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
+#[cfg_attr(not(test), derive(Clone))]
 pub struct DecodedFrame {
     /// Pixel width of the picture.
     pub width: u32,
@@ -192,6 +193,16 @@ impl H264Decoder {
             self.handle_nalu(&nalu)?;
         }
         Ok(())
+    }
+
+    /// Borrow only the current sequence under the frame lock. No picture
+    /// is distinct from the first decoded picture (sequence zero).
+    pub(crate) fn latest_sequence(&self) -> Option<u64> {
+        self.latest
+            .lock()
+            .ok()?
+            .as_ref()
+            .map(|frame| frame.sequence)
     }
 
     /// Pull the most recently decoded picture, if any.
@@ -408,8 +419,50 @@ fn parameter_set_key(nalu_with_prefix: &[u8]) -> (u8, u8) {
 }
 
 #[cfg(test)]
+std::thread_local! {
+    static PIXEL_COPIES: std::cell::Cell<usize> = const {std::cell::Cell::new(0)};
+}
+
+// Instrument the actual frame clone in test builds. A control read below
+// verifies the counter can distinguish a borrowed query from a pixel copy.
+#[cfg(test)]
+impl Clone for DecodedFrame {
+    fn clone(&self) -> Self {
+        PIXEL_COPIES.with(|count| count.set(count.get() + 1));
+        Self {
+            rgba: self.rgba.clone(),
+            ..*self
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sequence_checks_borrow_pixels_until_an_explicit_read() {
+        let decoder = H264Decoder::new();
+        assert_eq!(decoder.latest_sequence(), None);
+        let handle = decoder.latest_frame_handle();
+        *handle.lock().unwrap() = Some(DecodedFrame {
+            width: 16,
+            height: 16,
+            rgba: vec![0; 16 * 16 * 4],
+            sequence: 0,
+            keyframe: true,
+        });
+        PIXEL_COPIES.with(|count| count.set(0));
+        for sequence in [0, 1, u64::MAX] {
+            handle.lock().unwrap().as_mut().unwrap().sequence = sequence;
+            for _ in 0..100 {
+                assert_eq!(decoder.latest_sequence(), Some(sequence));
+            }
+        }
+        assert_eq!(PIXEL_COPIES.with(std::cell::Cell::get), 0);
+        assert_eq!(decoder.next_frame().unwrap().sequence, u64::MAX);
+        assert_eq!(PIXEL_COPIES.with(std::cell::Cell::get), 1);
+    }
 
     #[test]
     fn splits_start_codes() {
