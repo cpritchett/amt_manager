@@ -42,7 +42,8 @@ impl Lab {
         .with_no_client_auth()
         .with_single_cert(
             vec![identity.cert.der().clone()],
-            rustls::pki_types::PrivatePkcs8KeyDer::from(identity.key_pair.serialize_der()).into(),
+            rustls::pki_types::PrivatePkcs8KeyDer::from(identity.signing_key.serialize_der())
+                .into(),
         )
         .unwrap();
         let mut host = DeviceInfo::new("127.0.0.1", 16992);
@@ -261,7 +262,9 @@ async fn reconnect_both_streams_after_close_device_loss_and_explicit_stop() {
                 let (id, url) = lab.start(kind).await;
                 let (mut ws, _) = connect_async(&url).await.unwrap();
                 let mut device = lab.negotiate(kind).await;
-                ws.send(Frame::Binary(b"ok".to_vec())).await.unwrap();
+                ws.send(Frame::Binary(b"ok".as_slice().into()))
+                    .await
+                    .unwrap();
                 let expected = if kind == "kvm" {
                     b"ok".to_vec()
                 } else {
@@ -1010,10 +1013,7 @@ fn constant_time_eq_compares_full_digests() {
 
 #[test]
 fn validate_host_accepts_ip_and_rfc1123_and_rejects_malformed_inputs() {
-    assert_eq!(
-        validate_host("127.0.0.1").unwrap().url_host(),
-        "127.0.0.1"
-    );
+    assert_eq!(validate_host("127.0.0.1").unwrap().url_host(), "127.0.0.1");
     assert_eq!(
         validate_host("127.0.0.1").unwrap().server_name().unwrap(),
         rustls::pki_types::ServerName::IpAddress(
@@ -1039,7 +1039,13 @@ fn validate_host_accepts_ip_and_rfc1123_and_rejects_malformed_inputs() {
     assert!(validate_host("1host").is_ok());
 
     let too_long_label = "a".repeat(64);
-    let too_long_host = format!("{}.{}.{}.{}", "a".repeat(63), "b".repeat(63), "c".repeat(63), "d".repeat(63));
+    let too_long_host = format!(
+        "{}.{}.{}.{}",
+        "a".repeat(63),
+        "b".repeat(63),
+        "c".repeat(63),
+        "d".repeat(63)
+    );
     for bad in [
         "",
         "127.1",
@@ -1070,7 +1076,10 @@ fn validate_host_accepts_ip_and_rfc1123_and_rejects_malformed_inputs() {
         too_long_label.as_str(),
         too_long_host.as_str(),
     ] {
-        assert!(validate_host(bad).is_err(), "expected rejection for {bad:?}");
+        assert!(
+            validate_host(bad).is_err(),
+            "expected rejection for {bad:?}"
+        );
     }
 }
 
@@ -1197,9 +1206,11 @@ async fn host_validation_blocks_ingress_and_defensive_dial_paths() {
             protocol: Protocol::Sol,
             cert_pin: Some("ab".repeat(32)),
         };
-        assert!(open_redirection(&bad_session, lab.state.redirect_port, "SOL", "s1")
-            .await
-            .is_err());
+        assert!(
+            open_redirection(&bad_session, lab.state.redirect_port, "SOL", "s1")
+                .await
+                .is_err()
+        );
     })
     .await
     .unwrap();
@@ -1221,7 +1232,7 @@ async fn open_redirection_supports_ipv6_loopback_with_bracketed_socket_and_ip_se
     .with_no_client_auth()
     .with_single_cert(
         vec![identity.cert.der().clone()],
-        rustls::pki_types::PrivatePkcs8KeyDer::from(identity.key_pair.serialize_der()).into(),
+        rustls::pki_types::PrivatePkcs8KeyDer::from(identity.signing_key.serialize_der()).into(),
     )
     .unwrap();
     let tls = tokio_rustls::TlsAcceptor::from(Arc::new(config));
@@ -1426,17 +1437,28 @@ async fn serve_connection_closes_stalled_init_and_idle_h2_without_cutting_long_r
         let ws_addr = ws_listener.local_addr().unwrap();
         let ws_server = tokio::spawn(async move {
             let (tcp, peer) = ws_listener.accept().await.unwrap();
-            serve_connection(tcp, ws_app, peer, drain_rx, init_timeout, ka_interval, ka_timeout)
-                .await;
+            serve_connection(
+                tcp,
+                ws_app,
+                peer,
+                drain_rx,
+                init_timeout,
+                ka_interval,
+                ka_timeout,
+            )
+            .await;
         });
         let (mut ws, _) = connect_async(format!("ws://{ws_addr}/ws/echo"))
             .await
             .unwrap();
         sleep(Duration::from_millis(250)).await;
-        ws.send(Frame::Binary(b"still-alive".to_vec()))
+        ws.send(Frame::Binary(b"still-alive".as_slice().into()))
             .await
             .unwrap();
-        assert_eq!(ws.next().await.unwrap().unwrap().into_data(), b"still-alive");
+        assert_eq!(
+            ws.next().await.unwrap().unwrap().into_data(),
+            b"still-alive"
+        );
         ws.close(None).await.unwrap();
         ws_server.await.unwrap();
     })
@@ -1609,7 +1631,9 @@ async fn sol_waits_for_settings_response_and_increments_sequence_and_handles_wri
         let (_, url) = lab.start("serial").await;
         let (mut ws, _) = connect_async(&url).await.unwrap();
         // Queue client data immediately before 0x21 arrives.
-        ws.send(Frame::Binary(b"hi".to_vec())).await.unwrap();
+        ws.send(Frame::Binary(b"hi".as_slice().into()))
+            .await
+            .unwrap();
 
         let (tcp, _) = lab.device.accept().await.unwrap();
         let mut s = lab.tls.accept(tcp).await.unwrap();
@@ -1830,7 +1854,7 @@ async fn add_device_resolves_port_zero_before_pin_guard_and_preserves_http_port(
         Some(0)
     );
 
-    // End-to-end 409 Conflict pin-change guard on an ephemeral TLS port.
+    // An explicit conflict is rejected before I/O. A changed peer instead fails TLS.
     let tls_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let tls_port = tls_listener.local_addr().unwrap().port();
     timeout(LIMIT, async {
@@ -1845,7 +1869,7 @@ async fn add_device_resolves_port_zero_before_pin_guard_and_preserves_http_port(
             .with_no_client_auth()
             .with_single_cert(
                 vec![id.cert.der().clone()],
-                rustls::pki_types::PrivatePkcs8KeyDer::from(id.key_pair.serialize_der()).into(),
+                rustls::pki_types::PrivatePkcs8KeyDer::from(id.signing_key.serialize_der()).into(),
             )
             .unwrap();
             (
@@ -1864,18 +1888,18 @@ async fn add_device_resolves_port_zero_before_pin_guard_and_preserves_http_port(
                 )
                     .into_response();
             }
-            "<s:Envelope><s:Body><SystemName>Desk</SystemName><InstanceID>AMT</InstanceID><VersionString>16.1</VersionString><ReturnValue>0</ReturnValue></s:Body></s:Envelope>".into_response()
+            "<s:Envelope xmlns:s='http://www.w3.org/2003/05/soap-envelope'><s:Body><SystemName>Desk</SystemName><InstanceID>AMT</InstanceID><VersionString>16.1</VersionString><ReturnValue>0</ReturnValue></s:Body></s:Envelope>".into_response()
         }
         let app = Router::new().route("/wsman", get(wsman_probe).post(wsman_probe));
 
         let (tls1, pin1) = make_tls("127.0.0.1");
-        let (tls2, _pin2) = make_tls("127.0.0.1");
+        let (tls2, pin2) = make_tls("127.0.0.1");
         {
             let mut devices = lab.state.devices.lock().await;
             devices[0].use_tls = true;
             devices[0].https_port = tls_port;
             devices[0].http_port = 16992;
-            devices[0].cert_fingerprint = pin1;
+            devices[0].cert_fingerprint = pin1.clone();
         }
         drop(tls1);
 
@@ -1904,21 +1928,23 @@ async fn add_device_resolves_port_zero_before_pin_guard_and_preserves_http_port(
             }
         });
 
-        let res = lab
-            .client
-            .post(lab.url("/api/devices"))
-            .header("X-Relay-Token", TOKEN)
-            .json(&json!({
-                "host": "127.0.0.1",
-                "port": tls_port,
-                "useTls": true,
-                "username": "admin",
-                "password": "pw",
-            }))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(res.status(), StatusCode::CONFLICT);
+        let mut request = json!({
+            "host": "127.0.0.1",
+            "port": tls_port,
+            "useTls": true,
+            "username": "admin",
+            "password": "pw",
+            "certificatePin": pin2,
+        });
+        for expected in [StatusCode::CONFLICT, StatusCode::BAD_GATEWAY] {
+            let res = lab.client.post(lab.url("/api/devices"))
+                .header("X-Relay-Token", TOKEN)
+                .json(&request)
+                .send().await.unwrap();
+            assert_eq!(res.status(), expected);
+            assert_eq!(lab.state.devices.lock().await[0].cert_fingerprint, pin1);
+            request["certificatePin"] = json!(pin1);
+        }
         tls_server.abort();
         let _ = tls_server.await;
 
