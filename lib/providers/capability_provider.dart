@@ -131,7 +131,19 @@ final capabilitiesProvider = FutureProvider.autoDispose
     }
     final scan = CapabilityProbe(read);
     probe = scan;
-    return scan.run();
+    final result = await scan.run();
+    // Only a completed read with positive evidence survives row recycling.
+    // A timeout may still display partial data to this one subscriber.
+    if (active &&
+        !cancelled.isCompleted &&
+        ref.mounted &&
+        (result.profile != ManagementProfile.unknown ||
+            result.kvmState != Availability.unknown ||
+            result.serial != Availability.unknown ||
+            result.media != Availability.unknown)) {
+      observations[target] = result;
+    }
+    return result;
   }
 
   DeviceCapabilities result;
@@ -143,6 +155,5 @@ final capabilitiesProvider = FutureProvider.autoDispose
   } finally {
     stop();
   }
-  if (ref.mounted) observations[target] = result;
   return result;
 });

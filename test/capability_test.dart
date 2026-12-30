@@ -45,7 +45,8 @@ final device = AmtDevice(
 
 class _Storage extends Fake implements StorageService {
   @override
-  Future<String?> getRelayServerUrl() async => 'https://relay.example';
+  Future<String?> getRelayServerUrl() async => url;
+  String? url = 'https://relay.example';
   @override
   Future<String?> getRelayPin(String key) async =>
       key == 'relay.example:443' ? 'trusted' : null;
@@ -84,6 +85,40 @@ bool enabled(WidgetTester t, String title) => t
     .enabled;
 
 void main() {
+  testWidgets('a recycled row probes again after setup and recovery',
+      (t) async {
+    final storage = _Storage()..url = null;
+    var online = false;
+    final relay = _Relay((action) async {
+      if (!online) throw StateError('unavailable');
+      return action.contains('CIM_RegisteredProfile') ? full : '';
+    });
+    final container = ProviderContainer(overrides: [
+      capabilityRelayProvider.overrideWithValue(relay),
+      storageProvider.overrideWithValue(storage),
+    ]);
+    addTearDown(container.dispose);
+    Future<DeviceCapabilities> visit() async {
+      final provider = capabilitiesProvider(device);
+      final subscription = container.listen(provider, (_, __) {});
+      final value = await container.read(provider.future);
+      subscription.close();
+      await t.pump(const Duration(milliseconds: 10));
+      await t.pump(const Duration(milliseconds: 10));
+      return value;
+    }
+
+    expect((await visit()).profile, ManagementProfile.unknown);
+    expect(relay.actions, isEmpty);
+    storage.url = 'https://relay.example';
+    expect((await visit()).profile, ManagementProfile.unknown);
+    expect(relay.actions, isNotEmpty);
+    online = true;
+    expect((await visit()).profile, ManagementProfile.amt);
+    final calls = relay.actions.length;
+    expect((await visit()).profile, ManagementProfile.amt);
+    expect(relay.actions.length, calls);
+  });
   for (final width in [390.0, 900.0, 1180.0]) {
     testWidgets(
         'inventory shows profiles and KVM without opening a device at $width',

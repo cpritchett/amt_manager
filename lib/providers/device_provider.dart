@@ -51,9 +51,18 @@ class DevicesState {
 }
 
 class DevicesNotifier extends Notifier<DevicesState> {
-  final _amtService = AmtService();
-  final _manualDevices = ManualDeviceService();
-  final _storage = StorageService();
+  DevicesNotifier(
+      {AmtService? service,
+      ManualDeviceService? manual,
+      StorageService? storage})
+      : _amtService = service ?? AmtService(),
+        _manualDevices = manual ?? ManualDeviceService(),
+        _storage = storage ?? StorageService();
+
+  final AmtService _amtService;
+  final ManualDeviceService _manualDevices;
+  final StorageService _storage;
+  Set<String>? _removedDuringLoad;
   static const _orderKey = 'device_order';
   static const _deletedKey = 'deleted_discovered_devices';
 
@@ -62,17 +71,29 @@ class DevicesNotifier extends Notifier<DevicesState> {
 
   @override
   DevicesState build() {
+    final removed = _removedDuringLoad = <String>{};
     Future.microtask(() async {
+      if (!ref.mounted) return;
       try {
         final manual = await _manualDevices.loadDevices();
         final ordered = await _applySavedOrder(manual);
-        if (ref.mounted && state.devices.isEmpty && !state.isLoading) {
-          state = state.copyWith(devices: ordered);
+        if (!ref.mounted ||
+            !identical(removed, _removedDuringLoad) ||
+            state.isLoading) {
+          return;
         }
+        final current = {for (final d in state.devices) d.id: d};
+        state = state.copyWith(devices: [
+          for (final saved in ordered)
+            if (!removed.contains(saved.id)) current.remove(saved.id) ?? saved,
+          ...current.values,
+        ]);
       } catch (_) {
         if (ref.mounted) {
           state = state.copyWith(error: 'Could not load saved devices.');
         }
+      } finally {
+        if (identical(removed, _removedDuringLoad)) _removedDuringLoad = null;
       }
     });
     return const DevicesState();
@@ -160,6 +181,9 @@ class DevicesNotifier extends Notifier<DevicesState> {
   }
 
   Future<void> _saveOrder() async {
+    if (!ref.mounted || (_removedDuringLoad != null && state.devices.isEmpty)) {
+      return;
+    }
     await _storage.setConfig(
       _orderKey,
       state.devices.map((d) => d.id).join(','),
@@ -189,6 +213,7 @@ class DevicesNotifier extends Notifier<DevicesState> {
         : [...device.tags, 'manual'];
     final editable = device.copyWith(isManual: true, tags: tags);
     await _manualDevices.updateDevice(editable);
+    if (!ref.mounted) return editable;
     final devices = state.devices
         .map((existing) => existing.id == device.id ? editable : existing)
         .toList();
@@ -214,6 +239,7 @@ class DevicesNotifier extends Notifier<DevicesState> {
       httpsPort: httpsPort,
       useTls: useTls,
     );
+    if (!ref.mounted) return device;
     final existing = state.devices.where((d) => d.id != device.id).toList()
       ..add(device);
     existing
@@ -253,7 +279,7 @@ class DevicesNotifier extends Notifier<DevicesState> {
         overrideUsername: overrideUsername,
         overridePassword: overridePassword,
       );
-      if (result) {
+      if (ref.mounted && result) {
         markOnline(device.id);
       }
       return result;
@@ -262,19 +288,21 @@ class DevicesNotifier extends Notifier<DevicesState> {
       // swallowing this into a generic connection error.
       rethrow;
     } catch (e) {
-      state = state.copyWith(error: Failure.from(e).message);
+      if (ref.mounted) state = state.copyWith(error: Failure.from(e).message);
       return false;
     }
   }
 
   /// Remove a device from the list. Manual devices are also removed from
-  /// persistent storage; discovered devices reappear on the next scan.
+  /// persistent storage. Discovered IDs stay hidden across later scans.
   Future<void> removeDevice(String deviceId) async {
     discardScan();
-    final isManual = state.devices.any((d) => d.id == deviceId && d.isManual);
+    _removedDuringLoad?.add(deviceId);
+    final known = state.devices.where((d) => d.id == deviceId).firstOrNull;
     final updated = state.devices.where((d) => d.id != deviceId).toList();
     state = state.copyWith(devices: updated);
-    if (isManual) {
+    // A pending load can still hold a saved row the UI hasn't seen yet.
+    if (known == null || known.isManual) {
       await _manualDevices.removeDevice(deviceId);
     } else {
       final deleted = await _loadDeletedIds();
