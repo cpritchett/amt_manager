@@ -11,7 +11,7 @@ For the [live app](homelab.md), use `lib/main.dart`. It starts discovery. Check 
 
 ## Desktop
 
-On macOS install Xcode and CocoaPods. The Xcode build runs `scripts/build-desktop-rust.sh` and bundles `amt_manager_core.framework`. For a separate native build, use
+On macOS install Xcode with Swift Package Manager. The Xcode build runs `scripts/build-desktop-rust.sh` and bundles `amt_manager_core.framework`. For a separate native build, use
 
 ```sh
 cargo build --locked --release --manifest-path rust-core/Cargo.toml
