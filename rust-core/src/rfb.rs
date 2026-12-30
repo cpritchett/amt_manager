@@ -11,7 +11,40 @@
 //! completed update produces a full-frame snapshot that FFI callers pull
 //! with [`RfbClient::next_frame`].
 
+use std::collections::VecDeque;
 use std::io;
+
+/// Maximum accepted desktop width or height (pixels).
+const MAX_FB_DIM: u32 = 8192;
+
+/// Maximum accepted desktop pixel count (128 MiB RGBA max).
+const MAX_FB_PIXELS: usize = 33_554_432;
+
+/// Maximum undecoded RFB accumulator size before closing the session.
+const MAX_RFB_ACC_BYTES: usize = 16 << 20;
+
+/// Maximum inflated RLE stream bytes retained before closing the session.
+const MAX_PENDING_RLE_BYTES: usize = 16 << 20;
+
+/// Maximum queued RLE tile descriptors across updates.
+const MAX_PENDING_TILES: usize = 65_536;
+
+/// Maximum accepted `ServerInit` desktop name length.
+const MAX_SERVER_NAME_LEN: u32 = 4096;
+
+/// Validate desktop dimensions and return the RGBA byte length (`w * h * 4`).
+fn validate_fb_bytes(w: u32, h: u32) -> Option<usize> {
+    if w == 0 || h == 0 || w > MAX_FB_DIM || h > MAX_FB_DIM {
+        return None;
+    }
+    let pixels = usize::try_from(w)
+        .ok()?
+        .checked_mul(usize::try_from(h).ok()?)?;
+    if pixels > MAX_FB_PIXELS {
+        return None;
+    }
+    pixels.checked_mul(4)
+}
 
 /// Desktop-size pseudo-encoding advertised alongside real encodings.
 const ENCODING_DESKTOP_SIZE: i32 = -223;
@@ -85,6 +118,8 @@ pub struct RfbClient {
     /// out as their rects complete; unconsumed trailing bytes stay because
     /// the next update's tiles continue the same stream.
     rle_cursor: usize,
+    /// RLE tile descriptors waiting for more inflated bytes across updates.
+    pending_rle: VecDeque<(u32, u32, u32, u32)>,
 }
 
 /// Outcome of attempting to decode one buffered RLE tile.
@@ -137,6 +172,7 @@ impl RfbClient {
             wake_sent: false,
             rle_inflater: RleInflater::new(),
             rle_cursor: 0,
+            pending_rle: VecDeque::new(),
         }
     }
 
@@ -146,6 +182,14 @@ impl RfbClient {
     /// socket (version reply, security selection, share flag, encoding /
     /// pixel-format setup, refresh requests).
     pub fn feed(&mut self, data: &[u8]) -> Vec<Vec<u8>> {
+        if self.stage == Stage::Dead {
+            return Vec::new();
+        }
+        if self.acc.len().saturating_add(data.len()) > MAX_RFB_ACC_BYTES {
+            log::warn!("KVM RFB: accumulator exceeded {MAX_RFB_ACC_BYTES} bytes; closing");
+            self.kill();
+            return Vec::new();
+        }
         let mut out = Vec::new();
         self.acc.extend_from_slice(data);
         // Chain every stage that can make progress on the buffered data. A
@@ -249,6 +293,15 @@ impl RfbClient {
         self.stage == Stage::Dead
     }
 
+    /// Transition to [`Stage::Dead`] and release buffered stream state.
+    fn kill(&mut self) {
+        self.stage = Stage::Dead;
+        self.acc.clear();
+        self.pending_rle.clear();
+        self.rle_inflater.pending.clear();
+        self.rle_cursor = 0;
+    }
+
     // --- Handshake stages ---------------------------------------------------
 
     /// Consume the server version string and send our 3.8 reply.
@@ -326,8 +379,14 @@ impl RfbClient {
         }
         self.fb_width = u32::from(u16::from_be_bytes([self.acc[0], self.acc[1]]));
         self.fb_height = u32::from(u16::from_be_bytes([self.acc[2], self.acc[3]]));
-        let name_len = u32::from_be_bytes([self.acc[20], self.acc[21], self.acc[22], self.acc[23]])
-            .min(4096) as usize;
+        let raw_name_len =
+            u32::from_be_bytes([self.acc[20], self.acc[21], self.acc[22], self.acc[23]]);
+        if raw_name_len > MAX_SERVER_NAME_LEN {
+            log::warn!("KVM RFB: ServerInit name_len {raw_name_len} exceeds limit");
+            self.kill();
+            return false;
+        }
+        let name_len = raw_name_len as usize;
         if self.acc.len() < 24 + name_len {
             return false;
         }
@@ -338,11 +397,16 @@ impl RfbClient {
             self.fb_width,
             self.fb_height
         );
-        if self.fb_width == 0 || self.fb_height == 0 {
-            self.stage = Stage::Dead;
+        let Some(fb_bytes) = validate_fb_bytes(self.fb_width, self.fb_height) else {
+            log::warn!(
+                "KVM RFB: invalid ServerInit dimensions {}x{}",
+                self.fb_width,
+                self.fb_height
+            );
+            self.kill();
             return false;
-        }
-        self.framebuffer = vec![0u8; (self.fb_width * self.fb_height * 4) as usize];
+        };
+        self.framebuffer = vec![0u8; fb_bytes];
         out.push(build_set_encodings());
         out.push(build_set_pixel_format());
         // Incremental flag 1 matches the original client and the
@@ -379,13 +443,25 @@ impl RfbClient {
                     if self.acc.len() < 8 {
                         return true;
                     }
-                    let len =
-                        u32::from_be_bytes([self.acc[4], self.acc[5], self.acc[6], self.acc[7]])
-                            as usize;
-                    if self.acc.len() < 8 + len {
+                    let raw_len =
+                        u32::from_be_bytes([self.acc[4], self.acc[5], self.acc[6], self.acc[7]]);
+                    let Ok(len) = usize::try_from(raw_len) else {
+                        self.kill();
+                        return false;
+                    };
+                    let Some(total) = 8usize.checked_add(len) else {
+                        self.kill();
+                        return false;
+                    };
+                    if len > MAX_RFB_ACC_BYTES {
+                        log::warn!("KVM RFB: ServerCutText length {len} exceeds limit");
+                        self.kill();
+                        return false;
+                    }
+                    if self.acc.len() < total {
                         return true;
                     }
-                    self.acc.drain(..8 + len);
+                    self.acc.drain(..total);
                 }
                 other => {
                     log::warn!("KVM RFB: unexpected message type {other}; stopping");
@@ -436,9 +512,6 @@ impl RfbClient {
         // can happen below and no payload can ever be fed twice.
         let mut offset = 4usize;
         let mut completed = false;
-        // Pending RLE rect descriptors whose payloads have been inflated but
-        // whose tile data has not yet been fully decoded from rle_stream.
-        let mut pending_rle: Vec<(u32, u32, u32, u32)> = Vec::new();
         for _ in 0..rect_count {
             let x = u32::from(u16::from_be_bytes([self.acc[offset], self.acc[offset + 1]]));
             let y = u32::from(u16::from_be_bytes([
@@ -462,12 +535,20 @@ impl RfbClient {
             offset += 12;
 
             if encoding == ENCODING_DESKTOP_SIZE.cast_unsigned() {
-                // DesktopSize pseudo-rect: resize and re-request a refresh.
+                // DesktopSize pseudo-rect: validate dimensions before allocating.
+                let Some(fb_bytes) = validate_fb_bytes(w, h) else {
+                    log::warn!("KVM RFB: invalid DesktopSize dimensions {w}x{h}");
+                    self.kill();
+                    return false;
+                };
                 if w != self.fb_width || h != self.fb_height {
                     log::info!("KVM RFB: desktop resized to {w}x{h}");
                     self.fb_width = w;
                     self.fb_height = h;
-                    self.framebuffer = vec![0u8; (w * h * 4) as usize];
+                    self.framebuffer = vec![0u8; fb_bytes];
+                    // Keep `self.pending_rle` aligned with the continuous zlib
+                    // stream; out-of-bounds pixels clip safely and the refresh
+                    // request below repaints the resized desktop.
                 }
                 out.push(build_refresh(w, h, 0));
                 continue;
@@ -494,13 +575,28 @@ impl RfbClient {
                     // firmware spans tiles with one continuous zlib stream, so
                     // each payload is a continuation chunk, not a standalone
                     // stream. Decoded bytes accumulate in rle_stream.
+                    let before_pending = self.rle_inflater.pending.len();
                     if let Err(err) = self.rle_inflater.inflate(payload) {
-                        log::warn!("KVM RFB: RLE inflate failed: {err}");
+                        log::warn!("KVM RFB: RLE inflate failed: {err}; closing session");
+                        self.kill();
+                        return false;
                     }
                     offset += datalen;
-                    pending_rle.push((x, y, w, h));
-                    // Decode as many buffered tiles as the stream allows.
-                    self.drain_rle_tiles(&mut pending_rle);
+                    if self.pending_rle.len() >= MAX_PENDING_TILES {
+                        log::warn!("KVM RFB: pending RLE tile queue saturated; closing");
+                        self.kill();
+                        return false;
+                    }
+                    let was_empty = self.pending_rle.is_empty();
+                    self.pending_rle.push_back((x, y, w, h));
+                    // Only retry decoding when the queue was empty or new
+                    // inflated bytes arrived (prevents quadratic re-decoding
+                    // on zero-byte continuation rects).
+                    if (was_empty || self.rle_inflater.pending.len() > before_pending)
+                        && !self.drain_rle_tiles()
+                    {
+                        return false;
+                    }
                 }
                 _ => {}
             }
@@ -509,9 +605,8 @@ impl RfbClient {
 
         self.acc.drain(..total_len);
         if completed {
-            // Any tiles still undecoded mean the zlib stream lagged behind
-            // the wire (more payloads may follow in later updates); keep the
-            // partial state and snapshot what we have.
+            // Any tiles still undecoded remain in `self.pending_rle` so the
+            // next update's zlib continuation completes them cleanly.
             self.snapshot_frame();
             self.awaiting_update = true;
         }
@@ -522,12 +617,16 @@ impl RfbClient {
     /// buffered, returning its total length in bytes.
     ///
     /// Side-effect free by design: on `Err(true)` the update is incomplete
-    /// (caller waits for more bytes); on `Err(false)` an unsupported encoding
-    /// was found (caller kills the session).
+    /// (caller waits for more bytes); on `Err(false)` a fatal encoding or
+    /// size error occurred (caller kills the session).
     fn validate_framebuffer_update(&mut self, rect_count: usize) -> Result<usize, bool> {
         let mut offset = 4usize;
         for _ in 0..rect_count {
-            if self.acc.len() < offset + 12 {
+            let Some(after_header) = offset.checked_add(12) else {
+                self.kill();
+                return Err(false);
+            };
+            if self.acc.len() < after_header {
                 return Err(true); // rect header not fully arrived
             }
             let w = u32::from(u16::from_be_bytes([
@@ -544,37 +643,67 @@ impl RfbClient {
                 self.acc[offset + 10],
                 self.acc[offset + 11],
             ]);
-            offset += 12;
+            offset = after_header;
             if encoding == ENCODING_DESKTOP_SIZE.cast_unsigned() {
                 continue;
             }
             match encoding {
                 ENCODING_RAW => {
-                    let need = (w * h) as usize;
-                    if self.acc.len() < offset + need {
+                    let Some(need) = usize::try_from(w)
+                        .ok()
+                        .and_then(|ww| usize::try_from(h).ok().and_then(|hh| ww.checked_mul(hh)))
+                    else {
+                        self.kill();
+                        return Err(false);
+                    };
+                    let Some(end) = offset.checked_add(need) else {
+                        self.kill();
+                        return Err(false);
+                    };
+                    if end > MAX_RFB_ACC_BYTES {
+                        self.kill();
+                        return Err(false);
+                    }
+                    if self.acc.len() < end {
                         return Err(true);
                     }
-                    offset += need;
+                    offset = end;
                 }
                 ENCODING_RLE => {
-                    if self.acc.len() < offset + 4 {
+                    let Some(after_len) = offset.checked_add(4) else {
+                        self.kill();
+                        return Err(false);
+                    };
+                    if self.acc.len() < after_len {
                         return Err(true);
                     }
-                    let datalen = u32::from_be_bytes([
+                    let raw_len = u32::from_be_bytes([
                         self.acc[offset],
                         self.acc[offset + 1],
                         self.acc[offset + 2],
                         self.acc[offset + 3],
-                    ]) as usize;
-                    offset += 4;
-                    if self.acc.len() < offset + datalen {
+                    ]);
+                    let Ok(datalen) = usize::try_from(raw_len) else {
+                        self.kill();
+                        return Err(false);
+                    };
+                    offset = after_len;
+                    let Some(end) = offset.checked_add(datalen) else {
+                        self.kill();
+                        return Err(false);
+                    };
+                    if end > MAX_RFB_ACC_BYTES {
+                        self.kill();
+                        return Err(false);
+                    }
+                    if self.acc.len() < end {
                         return Err(true);
                     }
-                    offset += datalen;
+                    offset = end;
                 }
                 other => {
                     log::warn!("KVM RFB: unsupported tile encoding {other}");
-                    self.stage = Stage::Dead;
+                    self.kill();
                     return Err(false);
                 }
             }
@@ -592,32 +721,39 @@ impl RfbClient {
 
     /// Decode buffered RLE tiles while the decoded stream has enough data.
     ///
-    /// Each call to this after inflating more payloads attempts to complete
-    /// tiles from the inflater's decoded buffer. Tiles that cannot be
-    /// completed yet (stream lag) remain in `pending_rle` for a later attempt.
-    fn drain_rle_tiles(&mut self, pending_rle: &mut Vec<(u32, u32, u32, u32)>) {
-        while let Some(&(x, y, w, h)) = pending_rle.first() {
-            let total = usize::try_from(w * h).unwrap_or(usize::MAX);
-            // Try to decode one tile from the current stream position.
+    /// Returns `false` when a fatal decode error killed the session.
+    fn drain_rle_tiles(&mut self) -> bool {
+        while let Some(&(x, y, w, h)) = self.pending_rle.front() {
+            let Some(total) = usize::try_from(w)
+                .ok()
+                .and_then(|ww| usize::try_from(h).ok().and_then(|hh| ww.checked_mul(hh)))
+            else {
+                log::warn!("KVM RFB: RLE tile dimensions overflow at ({x},{y})");
+                self.kill();
+                return false;
+            };
             match self.try_decode_one_rle_tile(x, y, w, h, total) {
                 TileDecode::Complete => {
-                    pending_rle.remove(0);
+                    self.pending_rle.pop_front();
                 }
                 TileDecode::NeedMore => break,
                 TileDecode::Error => {
-                    log::warn!("KVM RFB: RLE tile at ({x},{y}) failed to decode; skipping");
-                    pending_rle.remove(0);
+                    log::warn!("KVM RFB: RLE tile at ({x},{y}) failed to decode; closing session");
+                    self.kill();
+                    return false;
                 }
             }
         }
         self.flush_rle_cursor();
+        true
     }
 
     /// Attempt to decode exactly one RLE tile from the stream buffer.
     ///
-    /// The decoded window is copied out first so the pixel-writing helpers
-    /// (which borrow `self` mutably for the framebuffer) do not conflict with
-    /// the immutable borrow of the inflater's pending buffer.
+    /// All pixel values are decoded into a local buffer before mutating the
+    /// framebuffer or advancing `self.rle_cursor`, so `NeedMore` and `Error`
+    /// never leave partial writes or corrupt stream alignment.
+    #[allow(clippy::too_many_lines)]
     fn try_decode_one_rle_tile(
         &mut self,
         x: u32,
@@ -626,99 +762,103 @@ impl RfbClient {
         _h: u32,
         total: usize,
     ) -> TileDecode {
+        if total == 0 {
+            return TileDecode::Complete;
+        }
+        if total > MAX_FB_PIXELS {
+            return TileDecode::Error;
+        }
         let start = self.rle_cursor;
-        if start >= self.rle_inflater.pending.len() {
+        let Some(window) = self.rle_inflater.pending.get(start..) else {
             return TileDecode::NeedMore;
-        }
-        // Copy the unconsumed window (bounded: a full-screen update decodes
-        // to well under a megabyte of RLE commands).
-        let window: Vec<u8> = self.rle_inflater.pending[start..].to_vec();
-        if window.is_empty() {
+        };
+        let Some(&subencoding) = window.first() else {
             return TileDecode::NeedMore;
-        }
-        let mut cursor = 0usize;
-        let subencoding = window[0];
-        cursor += 1;
-        let mut written = 0usize;
+        };
+        let mut cursor = 1usize;
+        let mut pixels = Vec::with_capacity(total.min(64 * 1024));
+
         match subencoding {
             0 => {
-                // RAW literal pixels.
-                let need = total.saturating_sub(1);
-                if window.len() < 1 + need {
+                // RAW literal pixels: exactly `total` bytes follow subencoding.
+                let Some(end) = cursor.checked_add(total) else {
+                    return TileDecode::Error;
+                };
+                let Some(slice) = window.get(cursor..end) else {
                     return TileDecode::NeedMore;
-                }
-                for (i, &value) in window[1..=need].iter().enumerate() {
-                    self.put_tile_pixel(x, y, w, i, value);
-                }
-                cursor += need;
+                };
+                pixels.extend_from_slice(slice);
+                cursor = end;
             }
             1 => {
-                if window.len() < cursor + 1 {
+                let Some(&value) = window.get(cursor) else {
                     return TileDecode::NeedMore;
-                }
-                let value = window[cursor];
+                };
                 cursor += 1;
-                for i in 0..total {
-                    self.put_tile_pixel(x, y, w, i, value);
-                }
+                pixels.resize(total, value);
             }
             2..=16 => {
                 let palette_len = subencoding as usize;
-                if window.len() < cursor + palette_len {
+                let Some(palette_end) = cursor.checked_add(palette_len) else {
+                    return TileDecode::Error;
+                };
+                let Some(palette) = window.get(cursor..palette_end) else {
                     return TileDecode::NeedMore;
-                }
-                let palette = &window[cursor..cursor + palette_len];
-                cursor += palette_len;
-                // `written` is not read after this arm; the helper's return
-                // value documents how many pixels it produced.
-                let _ = self.decode_packed_palette_indices(
-                    &window,
+                };
+                cursor = palette_end;
+                let outcome = Self::decode_packed_palette_indices(
+                    window,
                     &mut cursor,
-                    w,
-                    x,
-                    y,
                     total,
                     palette_len,
                     palette,
+                    &mut pixels,
                 );
+                if outcome != TileDecode::Complete {
+                    return outcome;
+                }
             }
             128 => {
                 // Color + run-length pairs.
-                while written < total && cursor < window.len() {
-                    let value = window[cursor];
+                while pixels.len() < total {
+                    let Some(&value) = window.get(cursor) else {
+                        return TileDecode::NeedMore;
+                    };
                     cursor += 1;
-                    let run = Self::read_run_length(&window, &mut cursor);
-                    for _ in 0..run {
-                        if written >= total {
-                            break;
-                        }
-                        self.put_tile_pixel(x, y, w, written, value);
-                        written += 1;
-                    }
+                    let Some(run) = Self::read_run_length(window, &mut cursor) else {
+                        return TileDecode::NeedMore;
+                    };
+                    let count = run.min(total - pixels.len());
+                    pixels.extend(std::iter::repeat_n(value, count));
                 }
             }
             code if code > 129 => {
                 let palette_len = code as usize - 128;
-                if window.len() < cursor + palette_len {
+                let Some(palette_end) = cursor.checked_add(palette_len) else {
+                    return TileDecode::Error;
+                };
+                let Some(palette) = window.get(cursor..palette_end) else {
                     return TileDecode::NeedMore;
-                }
-                let palette = window[cursor..cursor + palette_len].to_vec();
-                cursor += palette_len;
-                while written < total && cursor < window.len() {
-                    let index = window[cursor];
+                };
+                cursor = palette_end;
+                while pixels.len() < total {
+                    let Some(&index) = window.get(cursor) else {
+                        return TileDecode::NeedMore;
+                    };
                     cursor += 1;
-                    let value = palette[usize::from(index) % 128];
-                    let mut run = 1usize;
-                    if index > 127 {
-                        run = Self::read_run_length(&window, &mut cursor);
-                    }
-                    for _ in 0..run {
-                        if written >= total {
-                            break;
-                        }
-                        self.put_tile_pixel(x, y, w, written, value);
-                        written += 1;
-                    }
+                    let Some(&value) = palette.get(usize::from(index & 0x7f)) else {
+                        return TileDecode::Error;
+                    };
+                    let run = if index > 127 {
+                        let Some(r) = Self::read_run_length(window, &mut cursor) else {
+                            return TileDecode::NeedMore;
+                        };
+                        r
+                    } else {
+                        1
+                    };
+                    let count = run.min(total - pixels.len());
+                    pixels.extend(std::iter::repeat_n(value, count));
                 }
             }
             other => {
@@ -726,28 +866,26 @@ impl RfbClient {
                 return TileDecode::Error;
             }
         }
-        // Advance the persistent cursor past the consumed bytes. Note: the
-        // inflater's pending buffer is only drained via flush_rle_cursor, so
-        // indices stay valid between calls within one update.
+
+        if pixels.len() != total {
+            return TileDecode::NeedMore;
+        }
+        for (i, value) in pixels.into_iter().enumerate() {
+            self.put_tile_pixel(x, y, w, i, value);
+        }
         self.rle_cursor = start + cursor;
         TileDecode::Complete
     }
 
-    /// Decode packed-palette indices (sub-encodings 2..=16) into the
-    /// framebuffer. Bits per index depend on palette size, as in the
-    /// original client. Returns the number of pixels written.
-    #[allow(clippy::too_many_arguments)]
+    /// Decode packed-palette indices (sub-encodings 2..=16) into `pixels`.
     fn decode_packed_palette_indices(
-        &mut self,
         window: &[u8],
         cursor: &mut usize,
-        w: u32,
-        x: u32,
-        y: u32,
         total: usize,
         palette_len: usize,
         palette: &[u8],
-    ) -> usize {
+        pixels: &mut Vec<u8>,
+    ) -> TileDecode {
         let (bits, mask) = if palette_len == 2 {
             (1usize, 1u8)
         } else if palette_len <= 4 {
@@ -755,17 +893,20 @@ impl RfbClient {
         } else {
             (8usize, 0xffu8)
         };
-        let mut written = 0usize;
-        'outer: while written < total && *cursor < window.len() {
-            let byte = window[*cursor];
+        while pixels.len() < total {
+            let Some(&byte) = window.get(*cursor) else {
+                return TileDecode::NeedMore;
+            };
             *cursor += 1;
             let mut shift = 8usize.saturating_sub(bits);
             loop {
                 let index = (byte >> shift) & mask;
-                self.put_tile_pixel(x, y, w, written, palette[index as usize]);
-                written += 1;
-                if written >= total {
-                    break 'outer;
+                let Some(&value) = palette.get(index as usize) else {
+                    return TileDecode::Error;
+                };
+                pixels.push(value);
+                if pixels.len() >= total {
+                    break;
                 }
                 if bits == 8 || shift < bits {
                     break;
@@ -773,7 +914,7 @@ impl RfbClient {
                 shift -= bits;
             }
         }
-        written
+        TileDecode::Complete
     }
 
     // --- Tile decoding ------------------------------------------------------
@@ -793,28 +934,35 @@ impl RfbClient {
 
     /// Write one pixel of a tile at logical offset `written` (row-major).
     fn put_tile_pixel(&mut self, x: u32, y: u32, w: u32, written: usize, value: u8) {
-        let width = usize::try_from(w).unwrap_or(usize::MAX);
+        if w == 0 {
+            return;
+        }
+        let Ok(width) = usize::try_from(w) else {
+            return;
+        };
         let col = written % width;
         let row = written / width;
-        self.set_pixel_rgb332(
-            x + u32::try_from(col).unwrap_or(u32::MAX),
-            y + u32::try_from(row).unwrap_or(u32::MAX),
-            value,
-        );
+        let (Some(px), Some(py)) = (
+            u32::try_from(col).ok().and_then(|c| x.checked_add(c)),
+            u32::try_from(row).ok().and_then(|r| y.checked_add(r)),
+        ) else {
+            return;
+        };
+        self.set_pixel_rgb332(px, py, value);
     }
 
     /// Read one RLE run length: a base count plus 255-valued continuations.
-    fn read_run_length(data: &[u8], cursor: &mut usize) -> usize {
+    /// Returns `None` if the run length is truncated in `data`.
+    fn read_run_length(data: &[u8], cursor: &mut usize) -> Option<usize> {
         let mut run = 1usize;
-        while *cursor < data.len() {
-            let extra = data[*cursor];
+        loop {
+            let &extra = data.get(*cursor)?;
             *cursor += 1;
-            run += extra as usize;
+            run = run.saturating_add(extra as usize);
             if extra != 255 {
-                break;
+                return Some(run);
             }
         }
-        run
     }
 
     /// Expand one RGB332 pixel into the framebuffer at (px, py).
@@ -822,8 +970,15 @@ impl RfbClient {
         if px >= self.fb_width || py >= self.fb_height {
             return;
         }
-        let idx = ((py * self.fb_width + px) * 4) as usize;
-        if idx + 3 >= self.framebuffer.len() {
+        let Some(idx) = usize::try_from(py)
+            .ok()
+            .and_then(|y| usize::try_from(self.fb_width).ok().and_then(|w| y.checked_mul(w)))
+            .and_then(|row| usize::try_from(px).ok().and_then(|x| row.checked_add(x)))
+            .and_then(|pixel| pixel.checked_mul(4))
+        else {
+            return;
+        };
+        if idx.checked_add(3).is_none_or(|end| end >= self.framebuffer.len()) {
             return;
         }
         // Same expansion as the original client's _setPixel8/_fixColor.
@@ -940,43 +1095,47 @@ impl RleInflater {
         }
     }
 
-    /// Feed one RLE payload's compressed bytes; returns decoded plaintext.
+    /// Feed one RLE payload's compressed bytes; appends decoded plaintext.
     ///
     /// The inflater state persists across calls, so continuation payloads
-    /// (which have no header of their own) decode correctly.
+    /// (which have no header of their own) decode correctly. Advances `in_pos`
+    /// via `total_in()` and caps buffered output at [`MAX_PENDING_RLE_BYTES`].
     fn inflate(&mut self, payload: &[u8]) -> io::Result<()> {
         use flate2::{FlushDecompress, Status};
-        // Scratch output buffer; a full-screen update decodes to well under
-        // a megabyte of RLE commands, and the loop below drains it fully.
         let mut scratch = vec![0u8; 64 * 1024];
-        let input = payload;
+        let mut in_pos = 0usize;
         loop {
-            let before = self.decompress.total_out();
+            let before_in = self.decompress.total_in();
+            let before_out = self.decompress.total_out();
             let status = self
                 .decompress
-                .decompress(input, &mut scratch, FlushDecompress::None)
+                .decompress(&payload[in_pos..], &mut scratch, FlushDecompress::None)
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-            let produced = usize::try_from(self.decompress.total_out() - before)
+            let consumed = usize::try_from(self.decompress.total_in() - before_in)
+                .map_err(|_| io::Error::other("consumed size overflow"))?;
+            let produced = usize::try_from(self.decompress.total_out() - before_out)
                 .map_err(|_| io::Error::other("decoded size overflow"))?;
+            in_pos = in_pos.saturating_add(consumed);
             if produced > 0 {
+                if self.pending.len().saturating_add(produced) > MAX_PENDING_RLE_BYTES {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "RLE inflated buffer exceeded maximum size",
+                    ));
+                }
                 self.pending.extend_from_slice(&scratch[..produced]);
             }
             match status {
                 Status::Ok => {
-                    // Output buffer may be full or more input is needed. If
-                    // we consumed all input and still produced nothing, wait
-                    // for the next payload.
-                    if produced == scratch.len() {
-                        // Output full: drain into pending and continue with
-                        // the same input to avoid losing data.
-                        continue;
+                    // Loop until flate2/miniz_oxide has drained all buffered
+                    // dictionary output; miniz_oxide can return Status::Ok
+                    // with in_pos == payload.len() and produced <= 32 KiB.
+                    if produced == 0 && consumed == 0 {
+                        break;
                     }
-                    break;
                 }
                 Status::BufError => break,
                 Status::StreamEnd => {
-                    // Should not happen mid-session; reset for safety so a
-                    // fresh stream can start (matches inflateReset semantics).
                     log::warn!("KVM RFB: RLE zlib stream reached end; resetting inflater");
                     self.decompress.reset(true);
                     break;
@@ -1430,5 +1589,201 @@ mod tests {
                 "pixel ({px},{py}) should be blue"
             );
         }
+    }
+
+    fn connected_client(width: u16, height: u16) -> RfbClient {
+        let init = server_init(width, height, b"");
+        let inputs: [&[u8]; 4] = [b"RFB 003.008\n", &[2, 1, 128], &[0, 0, 0, 0], &init];
+        let (client, _) = drive(&inputs);
+        assert!(!client.is_dead());
+        client
+    }
+
+    fn rle_update(rects: &[(u16, u16, u16, u16, &[u8])]) -> Vec<u8> {
+        let mut update = vec![MSG_FRAMEBUFFER_UPDATE, 0];
+        update.extend_from_slice(&u16::try_from(rects.len()).unwrap().to_be_bytes());
+        for &(x, y, w, h, payload) in rects {
+            update.extend_from_slice(&x.to_be_bytes());
+            update.extend_from_slice(&y.to_be_bytes());
+            update.extend_from_slice(&w.to_be_bytes());
+            update.extend_from_slice(&h.to_be_bytes());
+            update.extend_from_slice(&ENCODING_RLE.to_be_bytes());
+            update.extend_from_slice(&u32::try_from(payload.len()).unwrap().to_be_bytes());
+            update.extend_from_slice(payload);
+        }
+        update
+    }
+
+    #[test]
+    fn rle_subencoding_zero_keeps_last_pixel_and_alignment() {
+        let mut client = connected_client(4, 1);
+        // Tile A (2x1): subencoding 0 with 2 literal pixels (red, green).
+        // Tile B (2x1): subencoding 1 solid blue.
+        let tile_stream = zlib_wrap(&[0u8, 0xe0, 0x1c, 1u8, 0x03]);
+        let update = rle_update(&[(0, 0, 2, 1, &tile_stream), (2, 0, 2, 1, &[])]);
+        feed_until_stable(&mut client, &update);
+        assert!(!client.is_dead());
+        let frame = client.next_frame().expect("frame");
+        assert_eq!(&frame.rgba[0..4], &[0xe0, 0, 0, 0xff]);
+        assert_eq!(&frame.rgba[4..8], &[0, 0xe0, 0, 0xff]);
+        assert_eq!(&frame.rgba[8..12], &[0, 0, 0xe0, 0xff]);
+        assert_eq!(&frame.rgba[12..16], &[0, 0, 0xe0, 0xff]);
+    }
+
+    #[test]
+    fn rle_palette_oob_kills_session_without_panic() {
+        // code > 129: code=130 => palette_len=2, index=2 is OOB.
+        let mut c1 = connected_client(2, 1);
+        let p1 = zlib_wrap(&[130u8, 0xe0, 0x1c, 2]);
+        c1.feed(&rle_update(&[(0, 0, 2, 1, &p1)]));
+        assert!(c1.is_dead());
+
+        // subencoding 2..=16: palette_len=3 uses 2-bit mask (3 is OOB).
+        let mut c2 = connected_client(2, 1);
+        let p2 = zlib_wrap(&[3u8, 0xe0, 0x1c, 0x03, 0xc0]);
+        c2.feed(&rle_update(&[(0, 0, 2, 1, &p2)]));
+        assert!(c2.is_dead());
+
+        // subencoding 2..=16: palette_len=5 uses 8-bit index (5 is OOB).
+        let mut c3 = connected_client(1, 1);
+        let p3 = zlib_wrap(&[5u8, 1, 2, 3, 4, 5, 5]);
+        c3.feed(&rle_update(&[(0, 0, 1, 1, &p3)]));
+        assert!(c3.is_dead());
+    }
+
+    #[test]
+    fn rejects_oversized_and_zero_dimensions_and_oversized_name() {
+        let big_init = server_init(32768, 32768, b"");
+        let (c1, _) = drive(&[b"RFB 003.008\n", &[2, 1, 128], &[0, 0, 0, 0], &big_init]);
+        assert!(c1.is_dead());
+
+        let long_name = vec![b'A'; 4097];
+        let name_init = server_init(4, 4, &long_name);
+        let (c2, _) = drive(&[b"RFB 003.008\n", &[2, 1, 128], &[0, 0, 0, 0], &name_init]);
+        assert!(c2.is_dead());
+
+        for (w, h) in [(32768u16, 32768u16), (0, 0)] {
+            let mut c3 = connected_client(4, 4);
+            let mut update = vec![MSG_FRAMEBUFFER_UPDATE, 0, 0, 1];
+            update.extend_from_slice(&[0, 0, 0, 0]);
+            update.extend_from_slice(&w.to_be_bytes());
+            update.extend_from_slice(&h.to_be_bytes());
+            update.extend_from_slice(&ENCODING_DESKTOP_SIZE.cast_unsigned().to_be_bytes());
+            c3.feed(&update);
+            assert!(c3.is_dead(), "DesktopSize {w}x{h} must kill session");
+        }
+    }
+
+    #[test]
+    fn inflater_handles_over_64k_output_and_rejects_zlib_bomb() {
+        let mut inflater = RleInflater::new();
+        // Compress 150 KiB of deterministic non-constant pattern (> 64 KiB scratch).
+        let expected: Vec<u8> = (0..150_000usize)
+            .map(|i| u8::try_from(i % 251).expect("mod 251 fits u8"))
+            .collect();
+        let compressed = zlib_wrap(&expected);
+        inflater.inflate(&compressed).expect("should inflate >64 KiB");
+        assert_eq!(inflater.pending, expected);
+
+        // Deflate bomb > MAX_PENDING_RLE_BYTES must fail cleanly.
+        let mut bomb_inflater = RleInflater::new();
+        let zeros = vec![0u8; MAX_PENDING_RLE_BYTES + 4096];
+        let bomb = zlib_wrap(&zeros);
+        assert!(bomb_inflater.inflate(&bomb).is_err());
+    }
+
+    #[test]
+    fn pending_rle_tile_survives_across_updates() {
+        use flate2::{write::ZlibEncoder, Compression};
+        use std::io::Write;
+        let mut client = connected_client(2, 2);
+        // Stored (uncompressed) zlib stream guarantees splitting mid-tile.
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::none());
+        encoder.write_all(&[0u8, 0xe0, 0xe0, 0xe0, 0xe0]).unwrap();
+        let full = encoder.finish().unwrap();
+        // Split right after subencoding byte + 2 pixels (incomplete 2x2 tile).
+        let split_at = 9;
+        let (first, rest) = full.split_at(split_at);
+        client.feed(&rle_update(&[(0, 0, 2, 2, first)]));
+        assert!(!client.is_dead());
+        assert_eq!(client.pending_rle.len(), 1);
+
+        // Update 2 supplies the remaining bytes via a continuation chunk.
+        client.feed(&rle_update(&[(0, 0, 0, 0, rest)]));
+        assert!(!client.is_dead());
+        assert!(client.pending_rle.is_empty());
+        let frame = client.next_frame().expect("frame");
+        for px in frame.rgba.chunks(4) {
+            assert_eq!(px, &[0xe0, 0, 0, 0xff]);
+        }
+    }
+
+    #[test]
+    fn oversized_cut_text_and_accumulator_kill_session() {
+        let mut c1 = connected_client(4, 4);
+        let mut cut = vec![EVT_SERVER_CUT_TEXT, 0, 0, 0];
+        cut.extend_from_slice(&u32::MAX.to_be_bytes());
+        c1.feed(&cut);
+        assert!(c1.is_dead());
+
+        let mut c2 = connected_client(4, 4);
+        let big = vec![0u8; MAX_RFB_ACC_BYTES + 1];
+        c2.feed(&big);
+        assert!(c2.is_dead());
+    }
+
+    #[test]
+    fn inflater_drains_miniz_oxide_dictionary_output_for_solid_payload() {
+        let mut inflater = RleInflater::new();
+        let solid = vec![0u8; 100_000];
+        let compressed = zlib_wrap(&solid);
+        inflater
+            .inflate(&compressed)
+            .expect("should inflate 100 KiB solid payload");
+        assert_eq!(inflater.pending.len(), solid.len());
+    }
+
+    #[test]
+    fn desktop_size_preserves_pending_rle_alignment_and_inflate_error_kills_session() {
+        use flate2::{write::ZlibEncoder, Compression};
+        use std::io::Write;
+        let mut client = connected_client(4, 4);
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::none());
+        // Tile A (2x2 subencoding 0) + Tile B (2x2 solid green).
+        encoder
+            .write_all(&[0u8, 0xe0, 0xe0, 0xe0, 0xe0, 1u8, 0x1c])
+            .unwrap();
+        let full = encoder.finish().unwrap();
+        let (first, rest) = full.split_at(9);
+        client.feed(&rle_update(&[(0, 0, 2, 2, first)]));
+        assert_eq!(client.pending_rle.len(), 1);
+
+        // Resize before Tile A completes; pending_rle stays aligned with stream.
+        let mut resize = vec![MSG_FRAMEBUFFER_UPDATE, 0, 0, 1, 0, 0, 0, 0];
+        resize.extend_from_slice(&6u16.to_be_bytes());
+        resize.extend_from_slice(&6u16.to_be_bytes());
+        resize.extend_from_slice(&ENCODING_DESKTOP_SIZE.cast_unsigned().to_be_bytes());
+        client.feed(&resize);
+        assert!(!client.is_dead());
+        assert_eq!(client.pending_rle.len(), 1);
+
+        // Finish Tile A and paint Tile B; session stays healthy and aligned.
+        client.feed(&rle_update(&[(0, 0, 0, 0, rest), (2, 0, 2, 2, &[])]));
+        assert!(!client.is_dead());
+        assert!(client.pending_rle.is_empty());
+
+        // Corrupt zlib payload inside consume_framebuffer_update kills session.
+        let mut bad = connected_client(2, 2);
+        bad.feed(&rle_update(&[(0, 0, 2, 2, &[0x78, 0x9c, 0xff, 0xff])]));
+        assert!(bad.is_dead());
+    }
+
+    #[test]
+    fn truncated_run_length_continuation_waits_without_advancing_cursor() {
+        let mut cursor = 0usize;
+        assert_eq!(RfbClient::read_run_length(&[255], &mut cursor), None);
+        let mut cursor2 = 0usize;
+        assert_eq!(RfbClient::read_run_length(&[255, 2], &mut cursor2), Some(258));
+        assert_eq!(cursor2, 2);
     }
 }

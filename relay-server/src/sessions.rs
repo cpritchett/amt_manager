@@ -74,6 +74,21 @@ impl Sessions {
         Some((id, ticket))
     }
 
+    pub fn can_claim(&self, id: &str, ticket: &str, protocol: Protocol) -> bool {
+        let mut registry = self.0.lock().unwrap();
+        let Some(grant) = registry.grants.get(id) else {
+            return false;
+        };
+        let Some((expected, deadline, _)) = grant.pending.as_ref() else {
+            return false;
+        };
+        if *deadline <= Instant::now() {
+            registry.grants.remove(id);
+            return false;
+        }
+        grant.protocol == protocol && constant_time_eq(expected, ticket)
+    }
+
     pub fn claim(
         &self,
         id: String,
@@ -87,7 +102,7 @@ impl Sessions {
             registry.grants.remove(&id);
             return None;
         }
-        if grant.protocol != protocol || expected != ticket {
+        if grant.protocol != protocol || !constant_time_eq(expected, ticket) {
             return None;
         }
         let (_, _, target) = grant.pending.take()?;
