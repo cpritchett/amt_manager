@@ -7,6 +7,7 @@
 - [Offline desktop](demo.md)
 - [First device](homelab.md)
 - [Remote consoles](console.md)
+- [Hardware and device events](inventory.md)
 - [Power and recovery](power.md)
 - [Recover credentials](credential-recovery.md)
 - [Restore and troubleshoot](recovery.md)

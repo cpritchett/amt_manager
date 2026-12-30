@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../widgets/device_inventory_section.dart';
 import '../models/capabilities.dart';
 import '../models/device.dart';
 import '../providers/capability_provider.dart';
@@ -172,6 +173,7 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
                       await showCertificateDialog(context, device: device);
                   if (changed && mounted) {
                     ref.invalidate(capabilitiesProvider(device));
+                    ref.invalidate(inventoryProvider(device));
                     _showMessage('Certificate pin updated for ${device.name}');
                   }
                 }),
@@ -218,28 +220,36 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
               alignment: Alignment.topCenter,
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 1120),
-                child: ListView(
+                child: SingleChildScrollView(
                     padding: EdgeInsets.all(wide ? 24 : 16),
-                    children: [
-                      _identityBanner(wide),
-                      const SizedBox(height: 20),
-                      if (wide)
-                        Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Expanded(flex: 6, child: details),
-                              const SizedBox(width: 20),
-                              Expanded(flex: 5, child: actions),
-                            ])
-                      else ...[actions, const SizedBox(height: 16), details],
-                      if (demo)
-                        Padding(
-                            padding: const EdgeInsets.only(top: 16),
-                            child: Text(
-                                'Sample devices only. No network connection or credentials are used.',
-                                style: theme.textTheme.bodySmall!
-                                    .copyWith(color: colors.onSurfaceVariant))),
-                    ]),
+                    child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          _identityBanner(wide),
+                          const SizedBox(height: 20),
+                          if (wide)
+                            Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Expanded(flex: 6, child: details),
+                                  const SizedBox(width: 20),
+                                  Expanded(flex: 5, child: actions),
+                                ])
+                          else ...[
+                            actions,
+                            const SizedBox(height: 16),
+                            details
+                          ],
+                          const SizedBox(height: 24),
+                          DeviceInventorySection(device: device),
+                          if (demo)
+                            Padding(
+                                padding: const EdgeInsets.only(top: 16),
+                                child: Text(
+                                    'Sample devices only. No network connection or credentials are used.',
+                                    style: theme.textTheme.bodySmall!.copyWith(
+                                        color: colors.onSurfaceVariant))),
+                        ])),
               ))),
     );
   }
@@ -476,6 +486,7 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
         context: context, builder: (_) => CredentialDialog(target: target));
     if (result != null && mounted) {
       ref.invalidate(capabilitiesProvider(target));
+      ref.invalidate(inventoryProvider(target));
       _showMessage(result);
     }
   }
