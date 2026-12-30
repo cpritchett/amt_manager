@@ -27,7 +27,7 @@ These are the workflow's expected paths. A green compile step alone does not ver
 
 Mixed changes run the union of the affected jobs. Missing history requests both builds. Linux, Windows, Android and relay jobs still run. Flutter tests run on Linux via the dedicated quality workflow, or in the desktop build if that workflow is absent. Run `python3 -B scripts/test-apple-builds.py` locally to check the rules.
 
-To require both Apple jobs on a PR, have a maintainer apply the `ci:apple` label **before the next push**. Adding a label alone does not start a run. For a full rehearsal, open **Actions → Build All Platforms → Run workflow** and select a branch in that repository. Manual runs, version tags and the monthly run (04:43 UTC on the first day of each month) always request all platforms. Scheduled builds exercise the default branch and do not publish releases.
+To require both Apple jobs on a PR, have a maintainer apply the `ci:apple` label **before the next push**. Adding a label alone does not start a run. To test all platforms, open **Actions → Build All Platforms → Run workflow** and select a branch in that repository. Manual runs, version tags and the monthly run (04:43 UTC on the first day of each month) always request all platforms. Scheduled builds exercise the default branch and do not publish releases.
 
 A skipped Apple job produces no artifact. If a current job fails to acquire a hosted runner, check the annotations for a capacity message. Once capacity returns, a maintainer can choose **Re-run failed jobs** on that revision. Ignore superseded runs. Verify a complete candidate from one commit before tagging and never combine artifacts from different revisions.
 
@@ -37,9 +37,9 @@ Local and pull request builds need no Apple account. macOS uses an ad hoc signat
 
 Reserve distribution signing for the project owner’s Apple Developer team. Keep certificates and provisioning profiles in a protected release environment. Before adding Apple downloads to a release, verify the team identifier against the owner’s approved value. For direct macOS downloads, use the team’s Developer ID Application certificate and [notarize the app](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution). Verify the signature and notarization after extracting the download.
 
-## Rehearse without publishing
+## Test a release without publishing
 
-Run **Build All Platforms → Run workflow** on a branch. Even a manual dispatch on a tag cannot publish. The read-only rehearsal inspects the archives without executing their contents, checks expected files and stages an explicit list. The `release-candidate` artifact lasts seven days. Android, iOS and macOS verification builds stay in Actions. Never distribute them as signed apps.
+Run **Build All Platforms → Run workflow** on a branch. Even a manual dispatch on a tag cannot publish. The workflow checks the archive contents without running them. It verifies the expected files and collects only the approved downloads. The `release-candidate` artifact lasts seven days. Android, iOS and macOS verification builds stay in Actions. Never distribute them as signed apps.
 
 To repeat locally, download all six application artifacts from one run into separate directories named after the artifacts. Check out that exact revision with clean lockfiles. Use Python 3.11 or later and [Syft 1.58.0](https://github.com/anchore/syft/releases/tag/v1.58.0) on your path. Choose a new output directory each time.
 
@@ -62,7 +62,7 @@ GitHub generates release notes from merged PRs using `.github/release.yml`. Revi
 ## Before a release
 
 1. The project owner or delegated release maintainer selects a reviewed commit on `main`. Follow the [contribution guide](https://github.com/nlistgarten/amt_manager/blob/main/CONTRIBUTING.md), reconcile the version and build number in `pubspec.yaml` with native metadata, and review the [license](https://github.com/nlistgarten/amt_manager/blob/main/LICENSE), third-party notices and distribution rights.
-2. Rehearse from that commit. Check all build records, test clean installs and upgrades and rehearse a rollback with backed-up state. The Windows ZIP is portable and has no installer signing claim. Hold public versions until the owner accepts the outstanding platform checks.
+2. Run the release checks on that commit. Review the build records, test clean installs and upgrades, then restore a backup to test rollback. The Windows ZIP is portable. The preview installer is unsigned and stays off the release. Hold public versions until the owner accepts the outstanding platform checks.
 3. Restrict creation of `v*` tags to release maintainers and protect the workflow on the default branch. Enable immutable releases in repository settings. Only push a new version tag such as `v1.2.3` when ready to publish. CI requires a tag push, validates all packages and uses GitHub's workflow identity to attest `SHA256SUMS` before creating a public release. No signing keys are required on PRs.
 4. Verify the published manifest, source inventory and all three downloads in an empty directory. Replace `v1.2.3` with the actual tag. A GitHub attestation identifies the build workflow. Platform code signing requires a separate identity.
 
@@ -82,10 +82,26 @@ On Linux x64, install GTK 3, Secret Service, EGL and OpenGL ES (including `libgl
 
 Upgrade by extracting into a second directory, never by copying files over the running app. Verify native loading and settings before retiring the previous directory. Removing the portable directory leaves account data and keychain entries. Follow the [recovery guide](credential-recovery.md) before clearing those separately.
 
+## Test an upgrade before tagging
+
+Run `python3 scripts/release_identity.py` from the repository root with Python 3.11 or newer. The application, core and relay must agree on the version. A release tag must be `v` followed by that exact version. Keep the positive Flutter build number after `+` and increase it for each new distribution build.
+
+The Android job checks the APK identifier, version and build number with the Android SDK. It expects the unsigned APK diagnostic and rejects JAR signature files in either Android archive. The iOS job compares the built device plist with the expected identifier and version, then checks the absence of a profile and signature. These are development package IDs. Change the expected IDs alongside the platform projects once the owner selects distribution IDs. Passing these checks gives no permission to publish mobile packages.
+
+### Windows preview
+
+On a disposable Windows x64 machine with Inno Setup 6, build the release directory and run `ISCC /DAppVersion=0.0.1+1 packaging\windows.iss` from the repository root, substituting the version printed above. The unsigned `build/amt-manager-preview.exe` installs for the current user, adds a Start menu shortcut and registers an uninstaller. Close the client before replacing it. The hosted Windows job installs the preview twice, compares each installed file with its source and checks that the uninstaller leaves an unrelated file alone. The installer stays on the runner and out of release assets.
+
+### Linux portable bundle
+
+Extract two trusted archives into separate empty directories. Run `bash scripts/test-portable.sh old-bundle new-bundle` on Linux. The script works on temporary copies. It rejects a copy with the native core missing, switches to the new build, rolls back and deletes the copies. The original directories stay intact. Pass one path to test reinstalling the same build.
+
+For real installations, stop the app and back up the database and matching secure store together before replacement. Keep the previous bundle available. If the new version fails, close it, restore the old bundle and its matching state, then confirm a read before resuming management. A binary rollback alone cannot undo a database migration.
+
 ## Mobile release ownership
 
 The owner must choose stable package IDs, distribution channels, signing team and recovery contacts before shipping. The example IDs are not ready for stores. Keep mobile assets out of the public upload list until a separately reviewed, protected release job verifies the following.
 
-- **Android** — Protect the upload keystore, alias and passwords in an owner-controlled release environment. Keep an independent encrypted recovery copy with a tested restore. Record the expected signing certificate fingerprint outside the build. Verify the release APK with `apksigner verify --print-certs` and check the App Bundle with `jarsigner -verify -strict` and the intended distribution service. Distinguish the upload identity from a store-managed app signing key. Rehearse key rotation or upload key reset with the chosen distributor.
-- **iOS** — Use the project owner’s team and a provisioning profile matching the bundle ID, entitlements and channel. Verify the exported app’s team, certificate chain and profile. Track profile expiration and rehearse certificate reissuance with a second authorized maintainer.
+- **Android** — Protect the upload keystore, alias and passwords in an owner-controlled release environment. Keep an independent encrypted recovery copy with a tested restore. Record the expected signing certificate fingerprint outside the build. Verify the release APK with `apksigner verify --print-certs` and check the App Bundle with `jarsigner -verify -strict` and the intended distribution service. Distinguish the upload identity from a store-managed app signing key. Test the key rotation or upload key reset process with the chosen distributor.
+- **iOS** — Use the project owner’s team and a provisioning profile matching the bundle ID, entitlements and channel. Verify the exported app’s team, certificate chain and profile. Track profile expiration and test certificate reissuance with a second authorized maintainer.
 - **Both** — Require owner approval, a trusted tag, credentials and matching identities. Fail closed on any missing value. Never expose these credentials to branch builds. Test install, upgrade, restart and removal on disposable devices and record results in [#19](https://github.com/nlistgarten/amt_manager/issues/19) before enabling a channel. Do not attach private keys, tokens or profiles to test reports.
