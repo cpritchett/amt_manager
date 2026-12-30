@@ -209,7 +209,7 @@ void main() {
     await tester.tap(refresh);
     await tester.pumpAndSettle();
     expect(calls, 3);
-    expect(find.text('Showing the previous reading.'), findsOneWidget);
+    expect(find.text('Showing the last available inventory.'), findsOneWidget);
     expect(find.text('System boot'), findsOneWidget);
     expect(find.textContaining('private details'), findsNothing);
   });

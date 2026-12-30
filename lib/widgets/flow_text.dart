@@ -8,7 +8,7 @@ enum FlowText {
   noMatches('No matching devices'),
   clear('Clear filters'),
   retry('Retry scan'),
-  credentials('AMT Credentials'),
+  credentials('AMT credentials'),
   username('Username'),
   password('Password'),
   checking('Checking credentials…'),

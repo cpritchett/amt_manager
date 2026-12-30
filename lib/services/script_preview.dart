@@ -9,7 +9,15 @@ enum SampleRead {
   final String label;
 }
 
-enum PreviewOutcome { completed, cancelled, timeout, unavailable }
+enum PreviewOutcome {
+  completed('Completed'),
+  cancelled('Cancelled'),
+  timeout('Timed out'),
+  unavailable('Data unavailable');
+
+  const PreviewOutcome(this.label);
+  final String label;
+}
 
 typedef PreviewRecord = ({PreviewOutcome outcome, int steps, int reads});
 typedef SampleDevice = ({bool online, bool? hasKvm, int events});
@@ -87,7 +95,7 @@ class PreviewPlan {
   int get length => _lines.length;
 
   static const examples = {
-    'Console readiness': '''set expected 0
+    'Check KVM availability': '''set expected 0
 pullsystemstatus
 print online
 jump :done online "=" expected
@@ -95,7 +103,7 @@ wait 500
 pullhardware
 print kvm
 :done''',
-    'Event count': '''pullsystemstatus
+    'Count events': '''pullsystemstatus
 print online
 jump :done online "=" 0
 wait 500

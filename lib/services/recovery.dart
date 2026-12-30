@@ -12,8 +12,8 @@ enum Failure implements Exception {
   timeout('Connection timed out. Check the network and try again.'),
   trust('Verify the certificate fingerprint before reconnecting.'),
   cancelled('Cancelled. No connection was made.'),
-  expired('Session ended. Reconnect to request a new session.'),
-  unknown('Could not connect. Check the target and try again.');
+  expired('Session ended. Reconnect to continue.'),
+  unknown('Could not connect. Check the device address and try again.');
 
   const Failure(this.message);
   final String message;

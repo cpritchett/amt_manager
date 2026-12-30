@@ -55,7 +55,7 @@ Future<PowerChoice?> confirmPower(BuildContext context, AmtDevice target,
 
 enum PowerChoice {
   on('Power on', 'On', Icons.power_settings_new,
-      'Request that this machine start.'),
+      'Send a power-on request to the device.'),
   shutdown('Shut down', 'GracefulShutdown', Icons.power_off_outlined,
       'Ask the operating system to shut down. Running services will stop.'),
   restart('Force restart', 'ForceRestart', Icons.restart_alt,
@@ -94,9 +94,10 @@ String _message(AmtDevice target, PowerResult result) {
     'denied' => '$name · ${Failure.denied.message}',
     'trust' => '$name · ${Failure.trust.message}',
     'pending' || 'busy' => 'A power request is in progress for $name.',
-    'conflict' => 'Request changed for $name. Check the device again.',
+    'conflict' =>
+      'Conflicting power requests for $name. Check its power state before trying again.',
     _ =>
-      'Power outcome unknown for $name. Check the device before sending another request.',
+      'Couldn’t confirm whether the power command worked on $name. Check its power state before trying again.',
   };
 }
 
@@ -116,7 +117,7 @@ Future<String> sendPower(BuildContext context, AmtDevice target,
       scrollable: true,
       title: Text('Check ${target.name}?'),
       content: Text(result.outcome == 'unknown'
-          ? 'The device may have acted before the reply was lost. Check its current power state without sending another command.'
+          ? 'The command may have worked even though there was no reply. Checking the power state won’t repeat the command.'
           : 'A previous request may already have taken effect. Check the current power state first.'),
       actions: [
         TextButton(
@@ -133,7 +134,7 @@ Future<String> sendPower(BuildContext context, AmtDevice target,
   final observed = await _submit(send, target, 'Status');
   if (!context.mounted || !current()) return message;
   if (observed.outcome != 'observed' || observed.state == null) {
-    return 'Could not check ${target.name}. No retry sent.';
+    return 'Could not check ${target.name}. The power command wasn’t repeated.';
   }
   final state = switch (observed.state) {
     2 => 'On',
@@ -141,14 +142,16 @@ Future<String> sendPower(BuildContext context, AmtDevice target,
     _ => 'Power state ${observed.state}',
   };
   final summary = '${target.name} · $state';
-  if (observed.retryOf == null) return '$summary. No retry sent.';
+  if (observed.retryOf == null) {
+    return '$summary. The power command wasn’t repeated.';
+  }
   final retry = await showDialog<bool>(
     context: context,
     builder: (ctx) => AlertDialog(
       scrollable: true,
       title: Text(summary),
       content: Text(
-          '${target.ipAddress}:${target.managementPort}\n\nThis reading cannot confirm what happened earlier. Send a new request?\n\n${choice.effect}'),
+          '${target.ipAddress}:${target.managementPort}\n\nThe current power state can’t tell you whether the last command ran. Send it again?\n\n${choice.effect}'),
       actions: [
         TextButton(
             autofocus: true,
@@ -166,7 +169,7 @@ Future<String> sendPower(BuildContext context, AmtDevice target,
     ),
   );
   if (retry != true || !context.mounted || !current()) {
-    return '$summary. No retry sent.';
+    return '$summary. The power command wasn’t repeated.';
   }
   return _message(
       target, await _submit(send, target, choice.command, observed.retryOf));

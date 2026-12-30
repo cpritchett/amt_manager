@@ -30,6 +30,6 @@ Choose **Clear filters** before trying **No KVM** to find **Beacon**, which has 
 
 Set **Intel AMT** and **KVM enabled**, choose **Save view** and name it **Remote consoles**. Select **Manual**, then open **Remote consoles → Save as new view** and name it **Media lab**. Use the menu to switch between three machines and just Nightingale.
 
-Select **Remote consoles**, open its menu again and choose **Make default**. Switch to **Media lab**, then choose **Preview launch**. The demo returns to the three remote consoles.
+Select **Remote consoles**, open its menu again and choose **Make default**. Switch to **Media lab**, then choose **Show default view**. The demo returns to the three remote consoles.
 
 Demo views and the launch choice disappear when you close the demo. The regular app [remembers your launch view](homelab.md#choose-a-launch-view) on this device.

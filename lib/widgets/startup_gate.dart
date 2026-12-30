@@ -81,7 +81,7 @@ class _StorageRecovery extends StatelessWidget {
                 'AMT Manager needs access to saved settings and trusted certificates before it can connect.'),
             const SizedBox(height: 12),
             const Text(
-                'Check that your account can write to its data folder and that the full app is installed. Keep your existing data when repairing the installation.'),
+                'Check that you can write to the app’s data folder and that the full app is installed. Back up your data before repairing the installation.'),
             const SizedBox(height: 24),
             FilledButton.icon(
               onPressed: onRetry,

@@ -283,8 +283,7 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
       builder: (ctx) => AlertDialog(
         title: const Text('Disconnect terminal?'),
         content: const Text(
-          'A terminal session is currently connected. '
-          'Do you want to disconnect before leaving?',
+          'Leaving this screen will disconnect the terminal.',
         ),
         actions: [
           TextButton(
@@ -344,7 +343,7 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
           PopupMenuButton<int>(
             enabled: !_isConnected,
             tooltip:
-                'Baud rate (informational — SOL uses the AMT-configured speed)',
+                'Baud rate for display only. AMT sets the connection speed.',
             onSelected: (value) => setState(() => _baudRate = value),
             itemBuilder: (_) => const [
               PopupMenuItem(value: 9600, child: Text('9600')),

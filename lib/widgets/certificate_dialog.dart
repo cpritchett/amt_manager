@@ -58,9 +58,11 @@ Future<bool> showCertificateDialog(
           );
         }
         final state = snap.data!;
+        final canPin = RegExp(r'^[0-9A-F]{64}$')
+            .hasMatch(normalizeFingerprint(state.current));
         return AlertDialog(
           scrollable: true,
-          title: Text('TLS Certificate — ${device.name}'),
+          title: Text('TLS certificate — ${device.name}'),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -86,7 +88,7 @@ Future<bool> showCertificateDialog(
               const SizedBox(height: 4),
               switch (state.status) {
                 CertStatus.pinned => const Text(
-                    'Pinned — connections enforce this fingerprint',
+                    'Pinned. AMT Manager blocks connections if the fingerprint changes.',
                     style: TextStyle(color: Colors.green),
                   ),
                 CertStatus.mismatch => Text(
@@ -95,9 +97,9 @@ Future<bool> showCertificateDialog(
                           color: Colors.red,
                         ),
                   ),
-                CertStatus.unpinned => const Text(
-                    'Not pinned — trust-on-first-use available',
-                  ),
+                CertStatus.unpinned => Text(canPin
+                    ? 'Compare this fingerprint with a trusted source before pinning it.'
+                    : 'No valid fingerprint is available to pin.'),
               },
             ],
           ),
@@ -110,9 +112,7 @@ Future<bool> showCertificateDialog(
                 },
                 child: const Text('Unpin'),
               ),
-            if (RegExp(r'^[0-9A-F]{64}$')
-                    .hasMatch(normalizeFingerprint(state.current)) &&
-                state.status != CertStatus.pinned)
+            if (canPin && state.status != CertStatus.pinned)
               FilledButton(
                 onPressed: () async {
                   await storage.setDevicePin(device.id, state.current);
@@ -120,7 +120,7 @@ Future<bool> showCertificateDialog(
                 },
                 child: Text(state.status == CertStatus.mismatch
                     ? 'Replace verified pin'
-                    : 'Pin current'),
+                    : 'Pin fingerprint'),
               ),
             TextButton(
               onPressed: () => Navigator.pop(ctx, false),

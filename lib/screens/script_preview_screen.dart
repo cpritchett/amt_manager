@@ -47,9 +47,10 @@ class _ScriptPreviewScreenState extends State<ScriptPreviewScreen> {
       final input = await Clipboard.getData(Clipboard.kTextPlain);
       if (!mounted) return;
       _plan = PreviewPlan.parse(input?.text ?? '');
-      _notice = 'Imported for review. Check all steps before running.';
+      _notice = 'Review the steps before you run the script.';
     } on FormatException {
-      _notice = 'Import rejected. Use only the supported example commands.';
+      _notice =
+          'Can’t use this script. Check the format and commands against the examples.';
     } catch (_) {
       _notice = 'Could not read the clipboard.';
     } finally {
@@ -62,7 +63,7 @@ class _ScriptPreviewScreenState extends State<ScriptPreviewScreen> {
     String message;
     try {
       await Clipboard.setData(ClipboardData(text: _plan!.source));
-      message = 'Copied the reviewed steps.';
+      message = 'Steps copied.';
     } catch (_) {
       message = 'Could not copy the steps.';
     }
@@ -91,9 +92,10 @@ class _ScriptPreviewScreenState extends State<ScriptPreviewScreen> {
       if (_history.length > 8) _history.removeLast();
       _notice = switch (record.outcome) {
         PreviewOutcome.cancelled => 'Cancelled. No further steps ran.',
-        PreviewOutcome.timeout => 'Stopped at the two-second wait limit.',
+        PreviewOutcome.timeout =>
+          'The script exceeded the 2-second limit for wait commands.',
         PreviewOutcome.unavailable =>
-          'The sample could not provide this reading.',
+          'This information isn’t available for the sample device.',
         PreviewOutcome.completed => 'Preview complete.',
       };
     });
@@ -112,12 +114,12 @@ class _ScriptPreviewScreenState extends State<ScriptPreviewScreen> {
                     child: ListView(
                         padding: const EdgeInsets.fromLTRB(18, 22, 18, 36),
                         children: [
-                          Text('${widget.name} · Offline sample',
+                          Text('${widget.name} · Offline demo',
                               style: theme.textTheme.headlineSmall
                                   ?.copyWith(fontWeight: FontWeight.bold)),
                           const SizedBox(height: 6),
                           const Text(
-                              'Try a read-only workflow on this sample. No network, credentials or device changes.'),
+                              'Try a script on sample data. It won’t connect to a device, use credentials or change settings.'),
                           const SizedBox(height: 16),
                           Wrap(spacing: 8, runSpacing: 6, children: [
                             for (final name in PreviewPlan.examples.keys)
@@ -130,7 +132,7 @@ class _ScriptPreviewScreenState extends State<ScriptPreviewScreen> {
                                 onPressed: _busy ? null : _paste,
                                 icon: const Icon(Icons.content_paste_rounded,
                                     size: 18),
-                                label: const Text('Paste for review')),
+                                label: const Text('Paste script')),
                           ]),
                           const SizedBox(height: 14),
                           if (plan != null) ...[
@@ -141,7 +143,7 @@ class _ScriptPreviewScreenState extends State<ScriptPreviewScreen> {
                                         crossAxisAlignment:
                                             CrossAxisAlignment.stretch,
                                         children: [
-                                          Text('Sample reads',
+                                          Text('What the script can read',
                                               style: theme.textTheme.titleMedium
                                                   ?.copyWith(
                                                       fontWeight:
@@ -217,7 +219,7 @@ class _ScriptPreviewScreenState extends State<ScriptPreviewScreen> {
                               Padding(
                                   padding: const EdgeInsets.only(top: 8),
                                   child: Text(
-                                      '${entry.outcome.name} · ${entry.steps} ${entry.steps == 1 ? 'step' : 'steps'} · ${entry.reads} ${entry.reads == 1 ? 'read' : 'reads'}')),
+                                      '${entry.outcome.label} · ${entry.steps} ${entry.steps == 1 ? 'step' : 'steps'} · ${entry.reads} ${entry.reads == 1 ? 'read' : 'reads'}')),
                           ],
                         ])))));
   }
