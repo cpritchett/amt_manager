@@ -58,7 +58,7 @@ bash scripts/test-ios-profile.sh build/ios/iphonesimulator/Runner.app
 
 ### Linux Secret Service
 
-Use a disposable desktop account with D-Bus, gnome-keyring, libsecret-tools, xdg-user-dirs, Xvfb and xauth. The script creates temporary home and XDG directories and a private session bus. It checks Secret Service directly before exercising the Flutter plugin. A disconnected bus must make the sample unavailable. Reconnecting must recover the original result. Use `bash scripts/test-linux-profile.sh --service-only` for a provider-only check.
+Use a disposable desktop account with D-Bus, gnome-keyring, libsecret-tools, xdg-user-dirs, Xvfb and xauth. The script creates temporary home and XDG directories and a private session bus. It checks Secret Service directly before exercising the Flutter plugin. On a launch without a session bus, the Linux runner blocks secure storage reads and writes before calling libsecret. The plugin can otherwise abort the process. Restore the desktop session and restart the app. The probe requires a specific unavailable error on read and write and confirms the original marker survives on the next launch. This check covers startup, not a bus failure during an active session. Use `bash scripts/test-linux-profile.sh --service-only` for a provider-only check.
 
 ```sh
 (cd rust-core && cargo build --release)
