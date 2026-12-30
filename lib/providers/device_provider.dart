@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/device.dart';
 import '../services/amt_service.dart';
 import '../services/discovery_service.dart';
+import '../services/discovery_run.dart';
 import '../services/manual_device_service.dart';
 import '../services/recovery.dart';
 import '../services/storage_service.dart';
@@ -20,12 +21,14 @@ final devicesProvider = NotifierProvider<DevicesNotifier, DevicesState>(
 class DevicesState {
   final List<AmtDevice> devices;
   final bool isLoading;
+  final DiscoveryStage stage;
   final String? error;
   final String? failedScan;
 
   const DevicesState({
     this.devices = const [],
     this.isLoading = false,
+    this.stage = DiscoveryStage.preparing,
     this.error,
     this.failedScan,
   });
@@ -33,6 +36,7 @@ class DevicesState {
   DevicesState copyWith({
     List<AmtDevice>? devices,
     bool? isLoading,
+    DiscoveryStage? stage,
     String? error,
     bool clearError = false,
     String? failedScan,
@@ -40,6 +44,7 @@ class DevicesState {
     return DevicesState(
       devices: devices ?? this.devices,
       isLoading: isLoading ?? this.isLoading,
+      stage: stage ?? this.stage,
       failedScan: clearError
           ? null
           : error == null
@@ -66,8 +71,7 @@ class DevicesNotifier extends Notifier<DevicesState> {
   static const _orderKey = 'device_order';
   static const _deletedKey = 'deleted_discovered_devices';
 
-  bool _discard = false;
-  bool _inFlight = false;
+  DiscoveryRun? _active;
 
   @override
   DevicesState build() {
@@ -99,45 +103,51 @@ class DevicesNotifier extends Notifier<DevicesState> {
     return const DevicesState();
   }
 
-  // The native call and a submitted relay request may finish. Keep the slot
-  // occupied until they drain and never apply a cancelled result.
+  // Keep the slot until cancellation finishes, including late relay responses.
   void discardScan() {
-    if (!_inFlight) return;
-    _discard = true;
+    final run = _active;
+    if (run == null || run.cancelled) return;
+    run.cancel();
     state = state.copyWith(isLoading: false);
   }
 
   Future<void> refresh({String? range, String? relay}) async {
-    if (_inFlight) {
-      if (_discard) {
+    if (_active != null) {
+      if (_active!.cancelled) {
         state = state.copyWith(
             error: 'Previous scan is finishing. Try again shortly.');
       }
       return;
     }
-    _inFlight = true;
-    _discard = false;
-    state = state.copyWith(isLoading: true, clearError: true);
+    final run = DiscoveryRun((stage) {
+      if (ref.mounted) state = state.copyWith(stage: stage);
+    });
+    _active = run;
+    final removeListener = ref.onDispose(run.cancel);
+    state = state.copyWith(
+        isLoading: true, stage: DiscoveryStage.preparing, clearError: true);
     try {
       final devices = await ref
           .read(discoveryProvider)
-          .discover(range: range, relay: relay);
-      if (!ref.mounted || _discard) return;
+          .discover(range: range, relay: relay, run: run);
+      if (!ref.mounted || run.cancelled) return;
+      run.stage(DiscoveryStage.saving);
       final manual = await _manualDevices.loadDevices();
       final deleted = (await _loadDeletedIds()).toSet();
       final ordered = await _applySavedOrder(mergeDevices(
           discovered: devices.where((d) => !deleted.contains(d.id)),
           manual: manual));
-      if (!ref.mounted || _discard) return;
+      if (!ref.mounted || run.cancelled) return;
       state = state.copyWith(devices: ordered, isLoading: false);
     } catch (e) {
-      if (!ref.mounted || _discard) return;
+      if (!ref.mounted || run.cancelled) return;
       state = state.copyWith(
           isLoading: false,
           error: Failure.from(e).message,
           failedScan: range ?? '');
     } finally {
-      _inFlight = false;
+      removeListener();
+      if (identical(_active, run)) _active = null;
     }
   }
 

@@ -18,6 +18,7 @@ import '../widgets/capability_filter.dart';
 import '../widgets/certificate_dialog.dart';
 import '../widgets/circuit_board.dart';
 import '../widgets/device_card.dart';
+import '../widgets/discovery_progress.dart';
 import '../widgets/empty_state.dart';
 import '../widgets/flow_text.dart';
 import '../widgets/hardware.dart';
@@ -357,13 +358,10 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
               ),
             if (state.isLoading) ...[
               const SizedBox(height: 12),
-              const LinearProgressIndicator(
-                  semanticsLabel: 'Discovering AMT devices'),
-              Align(
-                  alignment: Alignment.centerRight,
-                  child: TextButton(
-                      onPressed: ref.read(devicesProvider.notifier).discardScan,
-                      child: const Text('Discard scan results')))
+              DiscoveryProgress(
+                stage: state.stage,
+                onStop: ref.read(devicesProvider.notifier).discardScan,
+              ),
             ],
             if (state.error != null) ...[
               const SizedBox(height: 12),
@@ -611,7 +609,7 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
                             'Use a current relay. Older versions may also send local multicast. The relay returns its full inventory.'),
                       const SizedBox(height: 12),
                       const Text(
-                          'Only scan networks you administer. Discarding results keeps the current list. Requests already sent may finish.'),
+                          'Only scan networks you administer. If you stop the scan, your device list won’t change. If you use a relay, it may still finish the scan.'),
                     ]),
                 actions: [
                   TextButton(
