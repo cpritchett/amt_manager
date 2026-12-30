@@ -379,7 +379,7 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
     final choice = await confirmPower(context, target, demo: demo);
     if (!mounted || choice == null) return;
     if (demo) {
-      _showMessage('Preview complete. No command sent.');
+      _showMessage('Offline demo. No power command was sent.');
       return;
     }
     setState(() => _sending = true);
@@ -445,7 +445,7 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
                     error = [Failure.denied, Failure.trust, Failure.cancelled]
                             .contains(reason)
                         ? reason.message
-                        : 'Media state unknown. Check the device before trying again.';
+                        : 'Couldn’t confirm the media change. Check the device before trying again.';
                   });
                 }
               }
@@ -555,7 +555,7 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
 
           return AlertDialog(
             scrollable: true,
-            title: const Text('Edit Device'),
+            title: const Text('Edit device'),
             content: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -617,8 +617,8 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
         scrollable: true,
         title: Text(FlowText.remove.of(ctx)),
         content: Text(
-            'Are you sure you want to remove ${target.name} (${target.ipAddress}:${target.managementPort})? '
-            'Stored credentials will be deleted.'),
+            'Remove ${target.name} (${target.ipAddress}:${target.managementPort})? '
+            'This also deletes the saved credentials for this device.'),
         actions: [
           TextButton(
             autofocus: true,
@@ -637,10 +637,10 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
                 if (context.mounted) Navigator.pop(context);
                 _showMessage(relayRemoved
                     ? '${target.name} removed'
-                    : '${target.name} removed locally. Relay removal unconfirmed.');
+                    : 'Removed ${target.name} from this app. Check whether it’s still on the relay.');
               } catch (_) {
                 _showMessage(
-                    'Removal unconfirmed for ${target.name}. Refresh the device list.');
+                    'Refresh the device list to check whether ${target.name} was removed.');
               }
             },
             style: FilledButton.styleFrom(

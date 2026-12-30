@@ -59,12 +59,12 @@ class _CredentialDialogState extends State<CredentialDialog> {
             .timeout(const Duration(seconds: 15));
         Failure.checkRelay(response.statusCode);
         if (jsonDecode(response.body)['status'] != 'ok') throw Failure.relay;
-        return '$result and synced to relay';
+        return '$result and synced to the relay';
       } finally {
         client.close();
       }
     } catch (e) {
-      return '$result locally. Relay sync unconfirmed. ${Failure.from(e, viaRelay: true).message}';
+      return 'Saved credentials for ${device.name} in this app. Couldn’t confirm whether the relay saved them. ${Failure.from(e, viaRelay: true).message}';
     }
   }
 
@@ -121,7 +121,7 @@ class _CredentialDialogState extends State<CredentialDialog> {
       if (!mounted || _cancelled) return;
       setState(() {
         _error = _progress == FlowText.saving
-            ? 'Could not confirm local storage. Check saved credentials.'
+            ? 'Check whether your credentials were saved on this device.'
             : '${Failure.from(e).message} Nothing was saved.';
         _progress = null;
       });

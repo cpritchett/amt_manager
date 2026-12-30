@@ -223,7 +223,7 @@ void main() {
     await menu(t, 'Make default');
     await menu(t, 'All devices');
     expect(find.text('Atlas'), findsOneWidget);
-    await menu(t, 'Preview launch');
+    await menu(t, 'Show default view');
     expect(find.text('Manual hosts'), findsOneWidget);
     expect(find.text('Nightingale'), findsOneWidget);
     expect(find.text('Atlas'), findsNothing);

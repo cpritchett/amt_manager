@@ -426,7 +426,7 @@ void main() {
       await tester.tap(find.text('Scan'));
       await tester.pumpAndSettle();
 
-      expect(find.text('Review network scope'), findsOneWidget);
+      expect(find.text('Confirm network scan'), findsOneWidget);
       expect(find.text('192.0.2.0/24'), findsOneWidget);
       expect(find.text('192.0.2.77/24'), findsNothing);
 
@@ -452,7 +452,7 @@ void main() {
       await tester.tap(find.text('Scan'));
       await tester.pumpAndSettle();
 
-      expect(find.text('Review network scope'), findsOneWidget);
+      expect(find.text('Confirm network scan'), findsOneWidget);
       expect(find.text('192.0.2.1-192.0.2.10'), findsOneWidget);
       expect(find.text('192.0.2.001 - 192.0.2.010'), findsNothing);
 
@@ -483,7 +483,7 @@ void main() {
       await tester.tap(find.text('Retry scan'));
       await tester.pumpAndSettle();
 
-      expect(find.text('Review network scope'), findsOneWidget);
+      expect(find.text('Confirm network scan'), findsOneWidget);
       expect(find.text('192.0.2.0/24'), findsOneWidget);
       expect(find.text('192.0.2.77/24'), findsNothing);
 
@@ -514,7 +514,7 @@ void main() {
       await tester.tap(find.text('Retry scan'));
       await tester.pumpAndSettle();
 
-      expect(find.text('Review network scope'), findsOneWidget);
+      expect(find.text('Confirm network scan'), findsOneWidget);
       expect(
         find.text('Subnet prefix must be between /16 and /32'),
         findsOneWidget,
