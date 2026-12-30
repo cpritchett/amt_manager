@@ -104,6 +104,30 @@ void main() {
           'amt-${sha256.convert(utf8.encode(nonAscii)).toString().substring(0, 16)}';
       expect(ManualDeviceService.stableDeviceId('  BÜRO.LOCAL. '), expected);
     });
+
+    test('matches Rust core stable_device_id golden values', () {
+      // Golden values shared with rust-core/src/discover.rs tests.
+      expect(
+        ManualDeviceService.stableDeviceId('192.168.1.100'),
+        'amt-2a39f1eedcd9f986',
+      );
+      for (final host in [
+        'nuc01.local',
+        'Nuc01.local',
+        'nuc01.local.',
+        '  NUC01.LOCAL.. ',
+      ]) {
+        expect(
+          ManualDeviceService.stableDeviceId(host),
+          'amt-aec7fd27f9830158',
+          reason: host,
+        );
+      }
+      expect(
+        ManualDeviceService.stableDeviceId('  BÜRO.LOCAL. '),
+        'amt-d25d5ec6b895664d',
+      );
+    });
   });
 
   group('ManualDeviceService persistence', () {

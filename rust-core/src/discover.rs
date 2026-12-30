@@ -576,13 +576,20 @@ pub fn port_from_url(url: &str) -> Option<u16> {
 
 // ============================================================================
 // Error Types
+fn normalize_device_host(host: &str) -> String {
+    let lowered = host.trim().to_lowercase();
+    lowered.trim_end_matches('.').to_owned()
+}
+
 /// Derive a stable device identifier from the host address.
 ///
 /// Discovery must not mint fresh UUIDs on every scan, otherwise stored
 /// credentials (keyed by device id) would never match a re-discovered device.
+/// Normalization matches Dart's `ManualDeviceService.stableDeviceId`.
 fn stable_device_id(host: &str) -> String {
     use sha2::{Digest as Sha2Digest, Sha256};
-    let digest = Sha256::digest(host.as_bytes());
+    let normalized = normalize_device_host(host);
+    let digest = Sha256::digest(normalized.as_bytes());
     format!("amt-{}", &hex::encode(digest)[..16])
 }
 
@@ -614,6 +621,23 @@ mod tests {
             discover_amd_devices(1, Some("invalid")).await,
             Err(AmtError::Discovery(_))
         ));
+    }
+
+    #[test]
+    fn stable_device_id_matches_dart_normalization() {
+        // Golden values shared with test/manual_device_test.dart.
+        assert_eq!(stable_device_id("192.168.1.100"), "amt-2a39f1eedcd9f986");
+        for host in [
+            "nuc01.local",
+            "Nuc01.local",
+            "nuc01.local.",
+            "  NUC01.LOCAL.. ",
+        ] {
+            assert_eq!(stable_device_id(host), "amt-aec7fd27f9830158", "{host}");
+        }
+        for host in ["büro.local", "  BÜRO.LOCAL. "] {
+            assert_eq!(stable_device_id(host), "amt-d25d5ec6b895664d", "{host}");
+        }
     }
 
     #[test]
