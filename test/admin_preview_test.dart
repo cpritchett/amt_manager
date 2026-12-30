@@ -107,7 +107,7 @@ void main() {
     await t.pumpAndSettle();
     await t.tap(find.byTooltip('Boot options'));
     await t.pumpAndSettle();
-    expect(find.text('One-time override'), findsOneWidget);
+    expect(find.text('One-time boot'), findsOneWidget);
     expect(t.takeException(), isNull);
   });
 
