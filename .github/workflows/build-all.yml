@@ -231,6 +231,12 @@ jobs:
           tar -xJf build/amt_manager-linux.tar.xz -C "$RUNNER_TEMP/desktop"
           xvfb-run -a python3 scripts/check-desktop-launch.py "$RUNNER_TEMP/desktop"
 
+      - name: Test a Linux Secret Service outage with a temporary profile
+        run: |
+          sudo apt-get install -y dbus-x11 gnome-keyring libsecret-tools xdg-user-dirs
+          flutter build linux --release --no-pub --dart-define=DISPOSABLE_PROFILE=true -t tool/profile_probe.dart
+          xvfb-run -a bash scripts/test-linux-profile.sh build/linux/x64/release/bundle/amt_manager
+
   build-desktop-windows:
     name: Build Windows Desktop
     runs-on: windows-2025
