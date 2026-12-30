@@ -30,6 +30,44 @@ The probe copies each bundle, starts with an empty profile, checks the database 
 
 The Windows check runs only on a disposable GitHub-hosted runner. Windows uses the account's real Documents folder. The probe refuses pre-existing databases and relies on runner disposal to remove the synthetic profile. Never spoof runner variables on a workstation. No devices, credentials or tokens are required.
 
+## Rehearse a disposable profile
+
+Use only the separate `tool/profile_probe.dart` entrypoint on an empty test account or a fresh simulator. It opens the native bridge and the real application database, writes a random **synthetic marker** to SQLite and the secure storage plugin, then compares both copies on later launches. This marker is deliberately public test data. No passwords, pins or real hosts are needed. Never install a probe over your own app. Do not distribute probe builds.
+
+Run `flutter pub get` and follow the [platform build instructions](build.md) for native prerequisites. Start each mobile script with one trusted debug build for same-version replacement or pass a second probe build with the same application identity and compatible signing for a revision change. Both scripts create and remove their own device.
+
+### Android emulator
+
+Put the Android SDK's `emulator` and `platform-tools` directories on PATH and set `ANDROID_HOME`. The default image is `android-36.1/google_apis_playstore/arm64-v8a`. On x64, set `AMT_SYSTEM_IMAGE` to an installed x86_64 image relative to `system-images/`. The script checks the emulator name and refuses a busy port. Override `AMT_EMULATOR_PORT` if needed.
+
+```sh
+./scripts/build-android-rust.sh
+flutter build apk --debug --dart-define=DISPOSABLE_PROFILE=true -t tool/profile_probe.dart
+bash scripts/test-android-profile.sh build/app/outputs/flutter-apk/app-debug.apk
+```
+
+### iOS simulator
+
+Run on macOS with the iPhone 16 device type and iOS 26.5 runtime installed, or set `SIM_DEVICE_TYPE` and `SIM_RUNTIME` to identifiers from `xcrun simctl list`. The test does not open Simulator windows. Keep Xcode's ad hoc simulator signing for Keychain access. Do not select a development team.
+
+```sh
+./scripts/build-ios-rust.sh
+XCODE_XCCONFIG_FILE="$PWD/tool/simulator.xcconfig" flutter build ios --simulator --debug --dart-define=DISPOSABLE_PROFILE=true -t tool/profile_probe.dart
+bash scripts/test-ios-profile.sh build/ios/iphonesimulator/Runner.app
+```
+
+### Linux Secret Service
+
+Use a disposable desktop account with D-Bus, gnome-keyring, libsecret-tools, xdg-user-dirs, Xvfb and xauth. The script creates temporary home and XDG directories and a private session bus. It checks Secret Service directly before exercising the Flutter plugin. A disconnected bus must make the sample unavailable. Reconnecting must recover the original result. Use `bash scripts/test-linux-profile.sh --service-only` for a provider-only check.
+
+```sh
+(cd rust-core && cargo build --release)
+flutter build linux --release --dart-define=DISPOSABLE_PROFILE=true -t tool/profile_probe.dart
+xvfb-run -a bash scripts/test-linux-profile.sh build/linux/x64/release/bundle/amt_manager
+```
+
+A simulated replacement and a service outage do not qualify a signed device upgrade, an interactive keyring unlock or AMT firmware. The production entrypoint and uploaded desktop archive do not include the probe.
+
 ## Repeat a clean installation
 
 1. Use a disposable OS account or test device. Record the commit, OS, architecture, install method and app version. Preserve the original installation and its matching [key backups](credential-recovery.md). Keep the network isolated from real controllers.
