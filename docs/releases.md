@@ -15,23 +15,52 @@ These are the workflow's expected paths. A green compile step alone does not ver
 
 If Maven Central rate limits an Android dependency download (HTTP 429), the workflow waits 60 seconds and retries the affected package once. A failed App Bundle build doesn’t repeat a successful APK build. Other errors fail the step immediately. Run `bash scripts/test-android-packages.sh` to test the retry rules offline.
 
-## When Apple jobs run
+## When platform jobs run
 
-**Plan Apple builds** compares the PR merge with its base, or the branch tip with the previous push. Each new PR revision cancels the previous build run for that PR. Branch pushes, tags and manual runs have independent queues.
+**Plan builds** compares the pull request merge with its base. Push runs
+(including `main`, `develop` and `v*` tags), scheduled runs, manual dispatches
+and merge groups always request the complete matrix. Each new PR revision
+cancels the previous build run for that PR; pushes, tags and manual runs have
+independent queues.
 
-| Changed files | Pull request | Push to `main` or `develop` |
-| --- | --- | --- |
-| Only documentation, tests, dependency scan scripts, relay or non-Apple platform files covered by the rules | Neither | Neither |
-| Only `ios/` or its Rust build script | iOS | iOS |
-| Only `macos/` or the desktop Rust build script | macOS | macOS |
-| `lib/demo.dart` or Dart files under `demo`, `screens`, `widgets`, `models`, `providers`, `services` or `utils` inside `lib/` | Neither | Both |
-| Shared Rust sources, bridge, app entry point, dependencies, assets, platform workflow or unknown files | Both | Both |
+| Changed files | Pull request jobs |
+| --- | --- |
+| Only documentation, handbook, tests, visual tools, `web/`, `theme/`, Rust core tests, dependency scans or non-build support files | None |
+| Only `android/`, `scripts/build-android-rust.sh` or `scripts/build-android-packages.sh` | Android |
+| Only `ios/` or `scripts/build-ios-rust.sh` | iOS |
+| Only `macos/` or `scripts/preview-dmg.sh` | macOS |
+| Only `linux/`, `scripts/preview-deb.sh` or `scripts/test-portable.sh` | Linux |
+| Only `windows/`, `packaging/windows.iss` or `scripts/test-installer.ps1` | Windows |
+| Only `relay-server/` | Relay |
+| Only `scripts/build-desktop-rust.sh` | Linux, Windows, macOS |
+| Only `scripts/check-packaged-sqlite.py` | Linux, Windows |
+| Dart files under `lib/screens`, `lib/widgets`, `lib/models`, `lib/providers`, `lib/services` or `lib/utils` | Linux, Windows, Android |
+| `lib/demo.dart` or Dart files under `lib/demo/` | None |
+| Shared Rust sources or manifests, bridge, app entry point, dependencies, assets, `build-all.yml`, build/release verification scripts or unknown files | All jobs |
 
-Mixed changes run the union of the affected jobs. Missing history requests both builds. Linux, Windows, Android and relay jobs still run. Flutter tests run on Linux via the dedicated quality workflow, or in the desktop build if that workflow is absent. Run `python3 -B scripts/test-apple-builds.py` locally to check the rules.
+Mixed changes run the union of the affected jobs. Any unknown, root or shared
+path requests every build. Missing or invalid history also requests every
+build. Run `python3 -B scripts/test-build-plan.py` locally to check the rules.
+Flutter tests run on Linux via the dedicated quality workflow, or in the
+desktop build if that workflow is absent.
 
-To require both Apple jobs on a PR, have a maintainer apply the `ci:apple` label **before the next push**. Adding a label alone does not start a run. To test all platforms, open **Actions → Build All Platforms → Run workflow** and select a branch in that repository. Manual runs, version tags and the monthly run (04:43 UTC on the first day of each month) always request all platforms. Scheduled builds exercise the default branch and do not publish releases.
+`verify-packages` needs every platform build. On a PR where the planner skips
+a platform it stays skipped instead of failing on a missing download; tag,
+branch, scheduled and manual runs produce the complete set and rehearse the
+full release.
 
-A skipped Apple job produces no artifact. If a current job fails to acquire a hosted runner, check the annotations for a capacity message. Once capacity returns, a maintainer can choose **Re-run failed jobs** on that revision. Ignore superseded runs. Verify a complete candidate from one commit before tagging and never combine artifacts from different revisions.
+To request the complete matrix on a PR, have a maintainer apply the `ci:apple`
+label **before the next push**. Adding a label alone does not start a run. To
+test all platforms, open **Actions → Build All Platforms → Run workflow** and
+select a branch in that repository. Manual runs, version tags and the monthly
+run (04:43 UTC on the first day of each month) always run all platforms.
+Scheduled builds exercise the default branch and do not publish releases.
+
+A skipped job produces no artifact. If a current job fails to acquire a hosted
+runner, check the annotations for a capacity message. Once capacity returns, a
+maintainer can choose **Re-run failed jobs** on that revision. Ignore
+superseded runs. Verify a complete candidate from one commit before tagging
+and never combine artifacts from different revisions.
 
 ## Apple signing
 
