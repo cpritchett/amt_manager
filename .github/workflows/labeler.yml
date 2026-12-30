@@ -1,0 +1,24 @@
+name: Label pull requests
+
+# Read the base branch configuration and changed file names through the API.
+# Never check out, build or run PR code in this write-capable workflow.
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, reopened, synchronize]
+
+cache-mode: none
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write # Create missing area labels on first use.
+
+jobs:
+  label:
+    name: Classify changed paths
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0
+        with:
+          sync-labels: false

@@ -158,7 +158,7 @@ impl SecretStore {
         let populated = db.query_row("SELECT EXISTS(SELECT 1 FROM credentials)", [], |row| {
             row.get(0)
         })?;
-        let entry = Entry::new("amt_manager", "master-key");
+        let entry = Entry::new("amt_manager", "master-key")?;
         let master_key = Self::resolve_key(
             populated,
             || entry.get_password(),
@@ -167,7 +167,7 @@ impl SecretStore {
         Ok(Self { db, master_key })
     }
 
-    // keyring 1.x has no Android backend. Never substitute a file-backed
+    // There is no Android keyring backend. Never substitute a file-backed
     // key or create a new native database on this platform.
     #[cfg(target_os = "android")]
     #[allow(clippy::unused_async)]
@@ -505,10 +505,10 @@ mod tests {
     #[cfg(not(target_os = "android"))]
     #[test]
     fn only_an_empty_store_and_absent_key_allow_verified_creation() {
-        use keyring::Error::{NoEntry, WrongCredentialPlatform};
+        use keyring::Error::{BadEncoding, NoEntry};
         let never = |_: &str| panic!("unexpected replacement");
         assert!(SecretStore::resolve_key(true, || Err(NoEntry), never).is_err());
-        assert!(SecretStore::resolve_key(false, || Err(WrongCredentialPlatform), never).is_err());
+        assert!(SecretStore::resolve_key(false, || Err(BadEncoding(vec![0xff])), never).is_err());
         assert!(SecretStore::resolve_key(false, || Ok("ff".into()), never).is_err());
         assert!(SecretStore::resolve_key(false, || Err(NoEntry), |_| Ok(())).is_err());
         let value = std::cell::RefCell::new(None);
