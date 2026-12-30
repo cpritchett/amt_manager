@@ -67,9 +67,15 @@ pub struct SerialSession {
 /// Initialize the AMT core library
 #[frb(sync)]
 pub fn init_amf() -> Result<(), String> {
-    env_logger::init();
-    log::info!("AMT Manager core initialized");
-    Ok(())
+    static INITIALIZED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    std::panic::catch_unwind(|| {
+        INITIALIZED.get_or_init(|| {
+            // The only try_init error means the host already owns logging.
+            // Leave its logger and level intact across reloads.
+            let _ = env_logger::try_init();
+        });
+    })
+    .map_err(|_| "Could not initialize AMT logging".to_owned())
 }
 
 /// Discover Intel AMT devices on the local network.
