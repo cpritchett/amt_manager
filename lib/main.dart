@@ -14,30 +14,30 @@ import 'screens/terminal_screen.dart';
 import 'services/relay_trust.dart';
 import 'services/storage_service.dart';
 import 'utils/theme.dart';
+import 'widgets/startup_gate.dart';
 
-Future<void> main() async {
-  WidgetsFlutterBinding.ensureInitialized();
-  // Initialize encrypted credential storage before the UI starts so that
-  // services (discovery, AMT, KVM) can safely use it.
-  await StorageService().init();
-  // Load the Rust core FFI library (desktop mode). On mobile the native lib
-  // is bundled with the app; if loading fails we fall back to relay-only
-  // mode, where all device traffic goes through the relay server.
+/// A broken or missing native library must not block access to relay settings.
+Future<bool> initializeNativeCore({Future<void> Function()? load}) async {
   try {
-    await RustLib.init();
-  } catch (e) {
-    // ignore: avoid_print
-    print('Rust core unavailable, falling back to relay mode: $e');
+    await (load ?? RustLib.init)();
+    return true;
+  } catch (_) {
+    // Dynamic loader errors can contain local paths and user names.
+    debugPrint('Native core unavailable. Configure a relay in Settings.');
+    return false;
   }
-  // Wire the trust-on-first-use prompt so https/wss relay connections can
-  // ask the user to confirm an unknown certificate fingerprint.
-  RelayTrust.instance.onUnknownCertificate = _promptForRelayTrust;
+}
 
-  runApp(
-    const ProviderScope(
-      child: AmtManagerApp(),
-    ),
-  );
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  runApp(StartupGate(
+    initialize: () async {
+      await StorageService().init();
+      await initializeNativeCore();
+      RelayTrust.instance.onUnknownCertificate = _promptForRelayTrust;
+    },
+    child: const ProviderScope(child: AmtManagerApp()),
+  ));
 }
 
 /// Show a blocking dialog asking the user to trust a relay's certificate

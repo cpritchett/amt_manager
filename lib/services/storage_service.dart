@@ -1,6 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:pool/pool.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart'
+    show databaseFactoryFfi, sqfliteFfiInit;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:path_provider/path_provider.dart';
@@ -11,7 +14,20 @@ import '../models/credential.dart';
 class StorageService {
   static final StorageService _instance = StorageService._internal();
   factory StorageService() => _instance;
-  StorageService._internal();
+  StorageService._internal() : _platform = Platform.operatingSystem;
+
+  @visibleForTesting
+  StorageService.forPlatform(this._platform);
+
+  final String _platform;
+
+  DatabaseFactory get _factory {
+    if (_platform == 'windows' || _platform == 'linux') {
+      sqfliteFfiInit();
+      return databaseFactoryFfi;
+    }
+    return databaseFactory;
+  }
 
   FlutterSecureStorage? _secureStorage;
   Database? _db;
@@ -21,7 +37,10 @@ class StorageService {
     if (_db != null) return;
     _secureStorage = const FlutterSecureStorage();
     final dbPath = await _getDbPath();
-    _db = await openDatabase(dbPath, version: 1, onCreate: _createDatabase);
+    _db = await _factory.openDatabase(
+      dbPath,
+      options: OpenDatabaseOptions(version: 1, onCreate: _createDatabase),
+    );
   }
 
   /// Ensure the database is initialized before use.
@@ -31,8 +50,20 @@ class StorageService {
   }
 
   Future<String> _getDbPath() async {
-    final directory = await getApplicationDocumentsDirectory();
-    return '${directory.path}/amt_credentials.db';
+    String path(Directory directory) => '${directory.path}/amt_credentials.db';
+    if (_platform != 'linux') {
+      return path(await getApplicationDocumentsDirectory());
+    }
+
+    // Minimal Linux profiles often have no XDG Documents directory. Keep
+    // using a fallback database even if Documents is configured later.
+    final support = path(await getApplicationSupportDirectory());
+    if (await File(support).exists()) return support;
+    try {
+      return path(await getApplicationDocumentsDirectory());
+    } on MissingPlatformDirectoryException {
+      return support;
+    }
   }
 
   Future<void> _createDatabase(Database db, int version) async {
