@@ -13,7 +13,7 @@ enum Outcome {
   queued('Queued'),
   staging('Applying…'),
   verified('Verified'),
-  unknown('Check state'),
+  unknown('No reply'),
   unchanged('Unchanged'),
   cancelled('Cancelled'),
   consumed('Booted');
@@ -32,19 +32,21 @@ class SampleHost {
   String get provisioning => switch (profile) {
         ManagementProfile.unknown => 'Not reported',
         _ when needsConsent => 'Client control · consent pending',
-        _ => 'Admin control · ready',
+        _ => 'Admin control',
       };
   String? get blocked {
     if (profile == ManagementProfile.unknown) return 'Profile unknown';
     if (!device.isOnline) return 'Offline';
-    if (profile == ManagementProfile.standard) return 'Override unsupported';
+    if (profile == ManagementProfile.standard) return 'Boot change unsupported';
     if (needsConsent) return 'Consent required';
-    if (!{'Atlas', 'Nightingale'}.contains(device.id)) return 'Not qualified';
+    if (!{'Atlas', 'Nightingale'}.contains(device.id)) {
+      return 'Unavailable in this demo';
+    }
     return null;
   }
 }
 
-/// Purely in-memory rehearsal. The simulation cannot dispatch a command.
+/// In-memory boot simulation. The simulation cannot dispatch a command.
 class BootPlan {
   BootPlan(Iterable<SampleHost> selection, this.target)
       : hosts = List.unmodifiable(selection.where((h) => h.blocked == null)) {

@@ -36,7 +36,7 @@ class _AdminScreenState extends State<AdminScreen> {
         content:
             Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text(
-              '${target.label} on the next simulated restart only. The normal boot order stays intact.'),
+              'Use ${target.label} for the next simulated restart only. The normal boot order won’t change.'),
           const SizedBox(height: 16),
           for (final host in hosts)
             Text('${host.device.name} · ${host.device.ipAddress}'),
@@ -67,7 +67,7 @@ class _AdminScreenState extends State<AdminScreen> {
     final result = plan?.result(host);
     final subtitle = host.blocked ??
         result?.label ??
-        (selected.contains(host) ? 'Ready' : 'Excluded');
+        (selected.contains(host) ? 'Selected' : 'Not selected');
     return Material(
       color: active ? colors.primary.withValues(alpha: .08) : colors.surface,
       child: InkWell(
@@ -147,7 +147,7 @@ class _AdminScreenState extends State<AdminScreen> {
     final unknown = focus.profile == ManagementProfile.unknown;
     final outcome = plan?.result(focus);
     final next = outcome == Outcome.unknown
-        ? 'Waiting for confirmation'
+        ? 'Unknown · check boot settings'
         : plan?.overrideFor(focus)?.label ?? 'Local disk';
     final facts = [
       ('Management', focus.profile.label),
@@ -189,7 +189,7 @@ class _AdminScreenState extends State<AdminScreen> {
                 ])),
           ],
           if (focus.blocked != null)
-            Text('Excluded · ${focus.blocked}. These are sample settings.',
+            Text('${focus.blocked}. You can still view the sample settings.',
                 style: TextStyle(color: AppTheme.unverified(context))),
         ])));
   }
@@ -211,10 +211,12 @@ class _AdminScreenState extends State<AdminScreen> {
         run?.hosts.any((h) => run.result(h) == Outcome.unknown) == true;
     final ready =
         run?.hosts.where((h) => run.result(h) == Outcome.verified).length ?? 0;
+    final restarted =
+        run?.hosts.where((h) => run.result(h) == Outcome.consumed).length ?? 0;
     return _panel(Padding(
         padding: const EdgeInsets.all(20),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text('One-time override',
+          Text('One-time boot',
               style: text.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
           const SizedBox(height: 10),
           if (run == null) ...[
@@ -227,17 +229,19 @@ class _AdminScreenState extends State<AdminScreen> {
             ]),
             const SizedBox(height: 12),
             const Text(
-                'Only the next simulated start changes. Select a row to inspect its sample settings.'),
+                'Choose how the selected devices will start next time. Select a device name to see its settings.'),
           ] else ...[
-            Text('${target.label} · $ready of ${run.hosts.length} applied'),
+            Text(
+                '${target.label} · ${ready + restarted} of ${run.hosts.length} confirmed'),
             if (hasUnknown)
               const Text(
                   'Nightingale didn’t respond. Check its boot settings before trying again.'),
             if (run.retry.isNotEmpty && !run.running)
-              const Text('Only unchanged or cancelled devices can be retried.'),
-            if (run.hosts.any((h) => run.result(h) == Outcome.consumed))
               const Text(
-                  'Restart complete. The normal boot order is restored.'),
+                  'You can retry changes that were cancelled or didn’t take effect.'),
+            if (restarted > 0)
+              const Text(
+                  'Restarted devices will use their normal boot order next time.'),
           ],
           const SizedBox(height: 16),
           Wrap(spacing: 8, runSpacing: 8, children: [
