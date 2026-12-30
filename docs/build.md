@@ -35,7 +35,7 @@ flutter build apk --release
 
 To check the Android App Bundle locally, run `flutter build appbundle --release`. Flutter uses `apkanalyzer` from Command-line Tools to check the output in `build/app/outputs/bundle/release/`.
 
-The script targets API 24 and places the libraries under `android/app/src/main/jniLibs/`. Check `build/app/outputs/flutter-apk/app-release.apk` for `libamt_manager_core.so` under `lib/arm64-v8a/`, `lib/armeabi-v7a/` and `lib/x86_64/`. The release manifest needs Internet access for AMT and relay traffic. Android uses Flutter secure storage. The separate native keyring API reports that no Android backend is available.
+The script targets API 24 and places the libraries under `android/app/src/main/jniLibs/`. Check `build/app/outputs/flutter-apk/app-release.apk` for both `libamt_manager_core.so` and `libc++_shared.so` under `lib/arm64-v8a/`, `lib/armeabi-v7a/` and `lib/x86_64/`. The App Bundle should contain the same paths under `base/`. The Rust library depends on the [NDK shared C++ runtime](https://developer.android.com/ndk/guides/cpp-support). A missing dependency can leave an apparently successful installation in relay mode. The release manifest needs Internet access for AMT and relay traffic. Android uses Flutter secure storage. The separate native keyring API reports that no Android backend is available.
 
 ## iOS
 

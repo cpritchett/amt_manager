@@ -88,6 +88,10 @@ jobs:
       - name: Build Flutter app
         run: |
           flutter build macos --release
+          app="build/macos/Build/Products/Release/AMT Manager.app"
+          codesign --verify --deep --strict "$app"
+          codesign -dv "$app" 2>&1 | grep -Fx 'Signature=adhoc'
+          ditto -c -k --keepParent "$app" build/amt_manager-macos.zip
       
       - name: Record build inputs
         shell: bash
@@ -103,7 +107,8 @@ jobs:
         uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
           name: amt_manager-macos
-          path: build/macos/**/*.app
+          path: build/amt_manager-macos.zip
+          if-no-files-found: error
           retention-days: 30
 
   build-desktop-linux:
@@ -280,16 +285,23 @@ jobs:
       - name: Build Rust core for Android
         run: ./scripts/build-android-rust.sh
       
-      - name: Build Flutter APK
+      - name: Build unsigned Android verification packages
         run: |
           flutter build apk --release
+          flutter build appbundle --release
+          mkdir build/verification
+          cp build/app/outputs/flutter-apk/app-release.apk build/verification/
+          cp build/app/outputs/bundle/release/app-release.aab build/verification/
       
-      - name: Check native libraries in the APK
+      - name: Check native libraries in the APK and App Bundle
         run: |
-          apk=build/app/outputs/flutter-apk/app-release.apk
-          unzip -Z1 "$apk" > "$RUNNER_TEMP/apk-files"
+          unzip -Z1 build/verification/app-release.apk > "$RUNNER_TEMP/apk-files"
+          unzip -Z1 build/verification/app-release.aab > "$RUNNER_TEMP/aab-files"
           for abi in arm64-v8a armeabi-v7a x86_64; do
-            grep -Fx "lib/$abi/libamt_manager_core.so" "$RUNNER_TEMP/apk-files"
+            for so in libamt_manager_core.so libc++_shared.so; do
+              grep -Fx "lib/$abi/$so" "$RUNNER_TEMP/apk-files"
+              grep -Fx "base/lib/$abi/$so" "$RUNNER_TEMP/aab-files"
+            done
           done
 
       - name: Record build inputs
@@ -306,7 +318,7 @@ jobs:
         uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
           name: amt_manager-android
-          path: build/app/outputs/flutter-apk/app-release.apk
+          path: build/verification/
           if-no-files-found: error
           retention-days: 30
 
@@ -345,6 +357,11 @@ jobs:
         run: |
           app=build/ios/iphoneos/Runner.app
           test -s "$app/Runner"
+          test ! -e "$app/embedded.mobileprovision"
+          if codesign -dv "$app" 2>/dev/null; then
+            echo "Expected an unsigned device build"
+            exit 1
+          fi
           xcrun vtool -show-build "$app/Frameworks/amt_manager_core.framework/amt_manager_core" | grep -E 'platform IOS$'
           ditto -c -k --keepParent "$app" build/amt_manager-ios-unsigned.zip
 
@@ -411,31 +428,71 @@ jobs:
         with:
           name: amt_manager-relay-linux
           path: relay-server/target/release/amt_manager-relay
+          if-no-files-found: error
           retention-days: 30
 
-  create-release:
-    name: Create Release
+  verify-packages:
+    name: Rehearse release
     needs: [inputs, bindings, build-desktop-macos, build-desktop-linux, build-desktop-windows, build-android, build-ios, build-relay-server]
-    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          pattern: amt_manager-*
+          path: downloads
+      - name: Verify Syft for the source inventory
+        run: |
+          archive=syft_1.58.0_linux_amd64.tar.gz
+          curl --fail --location --retry 3 "https://github.com/anchore/syft/releases/download/v1.58.0/$archive" -o "$RUNNER_TEMP/$archive"
+          echo "8bf6b1b9f1cd0b9eaca595f8f4b45f5d2815850a5b0f78d31fac0023772d24e8  $RUNNER_TEMP/$archive" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" syft
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Check bundles and stage only permitted downloads
+        env:
+          SYFT_CHECK_FOR_APP_UPDATE: 'false'
+        run: |
+          python3 -B scripts/test-release.py
+          python3 scripts/verify-release.py downloads candidate
+          python3 scripts/release_sbom.py candidate
+          cd candidate
+          sha256sum --check --strict SHA256SUMS
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: release-candidate
+          path: candidate/
+          if-no-files-found: error
+          retention-days: 7
+
+  create-release:
+    name: Attest and publish
+    needs: verify-packages
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
-      - name: Download application artifacts
-        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
-          pattern: amt_manager-*
-      
-      # The macOS app is ad hoc signed. Mobile builds are unsigned.
-      # Keep all three in Actions until owner signing is in place (#19, #20).
-      - name: Create release
-        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3
+          name: release-candidate
+          path: candidate
+      - name: Verify downloaded checksums
+        working-directory: candidate
+        run: sha256sum --check --strict SHA256SUMS
+      - name: Attest the checksum manifest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
-          files: |
-            amt_manager-linux/**/*
-            amt_manager-windows/**/*
-            amt_manager-relay-linux/**/*
-          draft: false
-          prerelease: false
+          subject-path: candidate/SHA256SUMS
+          create-storage-record: false
+      - name: Create a new release without replacing existing assets
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --generate-notes candidate/SHA256SUMS \
+            candidate/amt_manager-linux.tar.xz candidate/amt_manager-windows.zip \
+            candidate/amt_manager-relay candidate/amt_manager.cdx.json
