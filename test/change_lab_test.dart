@@ -44,7 +44,7 @@ void main() {
     expect(() => d.apply(Change.retire), throwsStateError);
     d.apply(Change.verify);
     d.apply(Change.retire);
-    expect(d.admins, 'Recovery only');
+    expect(d.admins, 'Only the recovery admin is active');
     d.apply(Change.reinstate);
     expect(() => d.apply(Change.renew), throwsStateError);
     d.apply(Change.trust);
@@ -129,6 +129,11 @@ void main() {
         await press('Boot options');
       }
       await press('Device lab');
+      await press('Beacon');
+      expect(
+          find.textContaining('Choose another sample device'), findsOneWidget);
+      expect(find.textContaining('Boot change unsupported'), findsNothing);
+      await press('Atlas');
       expect(find.text('Online · Intel AMT'), findsOneWidget);
       await press('Switch subnet');
       await press('Cancel');
@@ -137,9 +142,12 @@ void main() {
       await press('Apply in demo');
       expect(find.text('Add recovery admin'), findsNothing);
       expect(find.text('Online · Intel AMT'), findsNothing);
-      await press('Restore original route');
+      expect(find.text('Disconnected'), findsOneWidget);
+      expect(find.text('Reconnect'), findsOneWidget);
+      await press('Restore network settings');
       await press('Apply in demo');
       expect(h.rows, hasLength(2));
+      expect(find.text('Online · Intel AMT'), findsOneWidget);
       await press('Activity');
       expect(find.text('Copy JSON'), findsOneWidget);
       expect(t.takeException(), isNull);

@@ -343,8 +343,8 @@ class _AdminScreenState extends State<AdminScreen> {
     Widget fleetToggle() => TextButton.icon(
         icon: Icon(
             expanded ? Icons.remove_circle_outline : Icons.add_circle_outline),
-        label:
-            Text(expanded ? 'Remove training fleet' : 'Add 24 sample devices'),
+        label: Text(
+            expanded ? 'Remove 24 sample devices' : 'Add 24 sample devices'),
         onPressed: () => setState(() {
               expanded = !expanded;
               if (expanded) {

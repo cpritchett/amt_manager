@@ -49,16 +49,14 @@ Leaving **Boot options** resets the simulated settings. The demo never contacts 
 
 Open **Boot options → Device lab** with filters cleared. These exercises are independent of the boot plan. Each confirmation identifies the target and effect. No real credentials, keys or network addresses are requested.
 
-- On Atlas, **Switch subnet** changes both the sample IP and DNS. The route drops. Verify the new route or restore DHCP before making another change.
-- Add and verify a recovery administrator. Only then can you retire the original. Restore it to keep two working administrators.
-- Add a replacement device root, replace the device certificate and restore the old chain. This leaves the app's local pin store alone.
-- Choose Juniper to grant simulated console consent before applying the audit policy. Compare the unavailable controls on Beacon and Orion. The fixture rules are examples, not firmware claims.
+- On Atlas, **Switch subnet** changes both the sample IP and DNS. The demo disconnects. Select **Reconnect** to use the new address or **Restore network settings** to go back.
+- Use **Add recovery admin** and **Verify recovery login** before you disable the original admin. You can enable the account again.
+- Trust a second root certificate, replace the device certificate and restore the original chain. The app keeps its saved fingerprints.
+- Choose Juniper to grant simulated console consent before applying the audit policy. Compare the unavailable controls on Beacon and Orion. Real devices may have different requirements.
 
 ## Review a larger fleet
 
-Choose **Add 24 sample devices** under **Boot options**. Seventeen additional
-machines qualify. Review the exact targets, start the run, interrupt it and check
-the per-device outcomes before retrying. The sample fleet is separate from discovery.
+Choose **Add 24 sample devices** under **Boot options**. You can change the next boot on 17 of them. Review the selected devices, start the changes, then choose **Cancel remaining**. Check each result before retrying. The sample fleet is separate from discovery.
 
 **Activity** shows the latest 100 demo events, including changes, lost replies,
 status checks and cancellations. Choose **Copy JSON** to put the simulated report on

@@ -8,29 +8,28 @@ import 'boot_plan.dart';
 /// Closed set of synthetic scenarios. There are no user-supplied destinations.
 enum Change {
   move('Switch subnet',
-      'Move to the test VLAN and change DNS. The management connection will drop.'),
+      'Switching to the test subnet changes the IP address and DNS server. You’ll need to reconnect.'),
   reconnect(
-      'Verify new route', 'Check the address and DNS using the new route.'),
-  restore('Restore original route',
-      'Use the recovery console to restore DHCP and the original resolver.'),
+      'Reconnect', 'Connect to the new IP address and check the DNS settings.'),
+  restore('Restore network settings',
+      'Use the recovery console to restore DHCP and the original DNS server.'),
   backup('Add recovery admin',
-      'Create a second administrator in the sample directory.'),
+      'Create a second administrator account on the sample device.'),
   verify('Verify recovery login',
-      'Test the new administrator in an independent session.'),
-  retire('Retire original admin',
-      'Leave the verified recovery administrator in control.'),
+      'Sign in as the recovery admin in a separate session.'),
+  retire('Disable original admin',
+      'Only the recovery admin will be able to sign in.'),
   reinstate(
-      'Restore original admin', 'Enable the original administrator again.'),
+      'Enable original admin', 'Allow the original admin to sign in again.'),
   trust('Add trusted root',
-      'Add the replacement device root alongside the original. Local pins stay unchanged.'),
+      'Trust both root certificates on the sample device. This won’t change the app’s saved fingerprints.'),
   renew('Replace certificate',
       'Verify the new device certificate against the new root.'),
   revert('Restore original chain',
       'Restore the original device certificate before removing the new root.'),
   consent('Grant local consent',
       'Simulate approval at the console for this session only.'),
-  provision('Apply lab policy',
-      'Apply the sample audit policy after checking provisioning and consent.'),
+  provision('Apply lab policy', 'Enable auditing on this sample device.'),
   undo('Remove lab policy', 'Restore the previous audit policy.');
 
   const Change(this.label, this.effect);
@@ -66,12 +65,12 @@ class LabDevice {
       : host.device.ipAddress;
   String get dns => _moved ? '198.51.100.53' : '192.0.2.53';
   String get admins => _retired
-      ? 'Recovery only'
+      ? 'Only the recovery admin is active'
       : !_backup
           ? 'One administrator'
           : _verified
-              ? 'Two verified admins'
-              : 'Verify recovery login';
+              ? 'Recovery login verified'
+              : 'Recovery login not yet verified';
   String get chain => _renewed
       ? 'New certificate verified'
       : _root
@@ -166,7 +165,7 @@ class LabHistory {
   Future<void> _writes = Future.value();
   bool failed = false;
   String get storage => failed
-      ? 'Save unavailable · session only'
+      ? 'Local history unavailable · this session only'
       : _file == null
           ? 'Session only'
           : 'Local history';

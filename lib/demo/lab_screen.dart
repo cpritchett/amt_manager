@@ -1,5 +1,6 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import '../models/capabilities.dart';
 import '../utils/theme.dart';
 import '../widgets/hardware.dart';
 import 'change_lab.dart';
@@ -22,7 +23,7 @@ class _LabScreenState extends State<LabScreen> {
               scrollable: true,
               title: Text('${action.label}?'),
               content: Text(
-                  '${d.host.device.name} · ${d.address}\n\n${action.effect}\n\nOffline simulation only.'),
+                  '${d.host.device.name} · ${d.address}\n\n${action.effect}\n\nThis only affects the demo.'),
               actions: [
                 TextButton(
                     onPressed: () => Navigator.pop(ctx),
@@ -41,8 +42,8 @@ class _LabScreenState extends State<LabScreen> {
         ..clearSnackBars()
         ..showSnackBar(SnackBar(
             content: Text(d.pending
-                ? 'Connection lost. Verify or restore the route.'
-                : '${d.host.device.name} · ${action.label} complete')));
+                ? 'Connection lost. Reconnect or restore the network settings.'
+                : '${d.host.device.name} · ${action.label} · Done')));
     }
   }
 
@@ -92,34 +93,38 @@ class _LabScreenState extends State<LabScreen> {
     final theme = Theme.of(context);
     final c = theme.colorScheme;
     final d = target;
-    final locked = d.excluded;
+    final locked = d.excluded == null
+        ? null
+        : d.host.profile == ManagementProfile.standard
+            ? d.host.profile.label
+            : d.excluded;
     final sections = [
       section(
           Icons.lan_outlined,
           'Network & DNS',
           d.address,
           d.pending
-              ? 'Route lost · DNS ${d.dns}. Reconnect or restore DHCP.'
-              : 'DNS ${d.dns} · Switching the subnet drops this session.',
+              ? 'DNS server · ${d.dns}. Reconnect to the new address or restore the original settings.'
+              : 'DNS server · ${d.dns}. Switching subnets disconnects this session.',
           [Change.move, Change.reconnect, Change.restore]),
       section(
           Icons.admin_panel_settings_outlined,
           'Administrators',
           d.admins,
-          'Verify a second login before retiring the original admin.',
+          'Verify the recovery login before disabling the original admin.',
           [Change.backup, Change.verify, Change.retire, Change.reinstate]),
       section(
           Icons.verified_user_outlined,
           'Device certificates',
           d.chain,
-          'Trust the new root first. App pins stay unchanged.',
+          'Trust the new root certificate first. Saved fingerprints won’t change.',
           [Change.trust, Change.renew, Change.revert]),
       section(
           Icons.tune_rounded,
           'Provisioning',
           d.policy,
           d.host.needsConsent
-              ? 'Client control · requires console approval.'
+              ? 'Client control · approval is required at the device.'
               : 'Admin control · simulated audit policy only.',
           [Change.consent, Change.provision, Change.undo]),
     ];
@@ -184,7 +189,7 @@ class _LabScreenState extends State<LabScreen> {
                                                     Text(
                                                         locked ??
                                                             (d.pending
-                                                                ? 'Recovery needed'
+                                                                ? 'Disconnected'
                                                                 : d.needsConsent
                                                                     ? 'Consent required'
                                                                     : 'Online · ${d.host.profile.label}'),
@@ -221,7 +226,7 @@ class _LabScreenState extends State<LabScreen> {
                               const SizedBox(height: 16),
                               if (locked != null)
                                 Text(
-                                    'Configuration unavailable · $locked. Choose another sample device.')
+                                    '$locked. Choose another sample device to try these settings.')
                               else if (d.needsConsent)
                                 sections.last
                               else if (d.pending)
@@ -302,8 +307,8 @@ class _HistoryScreenState extends State<_HistoryScreen> {
                                 } on PlatformException {
                                   if (mounted) {
                                     messenger.showSnackBar(const SnackBar(
-                                        content:
-                                            Text('Clipboard unavailable')));
+                                        content: Text(
+                                            'Couldn’t copy the report to the clipboard.')));
                                   }
                                 }
                               },
