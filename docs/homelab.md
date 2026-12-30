@@ -41,6 +41,10 @@ Use **Scan network** only on networks you administer. Review the selected addres
 
 Update the relay before relying on this boundary. Earlier versions can include multicast for an explicit range, and the relay returns its entire known inventory. Independently enabled [background discovery](relay.md) runs on the relay. The progress panel shows the current step and elapsed time. **Stop scan** cancels the local discovery operation or closes the client connection to the relay. The existing device list stays in place. The relay may still finish work it already received. Wait for cancellation to finish before retrying.
 
+### Scan limits
+
+The app keeps up to 256 unique IPv4 addresses per scan and makes at most 4,096 receive attempts per protocol. A temporary network error counts toward that limit. The app can still accept later replies until the original timeout. It only accepts replies for the selected scope. Multicast announcements must identify their own sender on the standard AMT port for their scheme. Use **Add device** for forwarded ports. Split a large network into smaller reviewed ranges if the list reaches the limit. Discovery never approves a certificate.
+
 ## Save a view
 
 <img src="images/views.png" width="218" alt="Media lab is selected and the home icon marks Remote consoles as the launch default" align="right">
