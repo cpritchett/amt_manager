@@ -1,11 +1,20 @@
 name: Build All Platforms
 
+# Supersede only older runs of the same PR. Pushes, tags and dispatches
+# have independent groups so a later revision cannot cancel a release.
+concurrency:
+  group: build-all-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 on:
   push:
     branches: [main, develop]
     tags: ['v*']
   pull_request:
     branches: [main]
+  # Run the complete matrix monthly, including Apple jobs. No tag, no release.
+  schedule:
+    - cron: '43 4 1 * *'
   workflow_dispatch:
 
 permissions:
@@ -59,6 +68,8 @@ jobs:
           test -z "$(git ls-files --others --exclude-standard -- lib/bridge)"
 
   build-desktop-macos:
+    needs: apple-plan
+    if: needs.apple-plan.outputs.macos != 'false'
     name: Build macOS Desktop
     runs-on: macos-26
     steps:
@@ -111,6 +122,28 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  apple-plan:
+    name: Plan Apple builds
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      macos: ${{ steps.plan.outputs.macos }}
+      ios: ${{ steps.plan.outputs.ios }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Test scheduling rules
+        run: python3 -B scripts/test-apple-builds.py
+      - name: Select Apple platforms
+        id: plan
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          FULL_APPLE: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:apple') }}
+        run: python3 scripts/apple_builds.py
+
   build-desktop-linux:
     name: Build Linux Desktop
     runs-on: ubuntu-24.04
@@ -147,6 +180,10 @@ jobs:
         run: |
           flutter build linux --release
       
+      - name: Test Flutter on pull requests without the dedicated quality workflow
+        if: github.event_name == 'pull_request' && hashFiles('.github/workflows/quality.yml') == ''
+        run: flutter test --no-pub
+
       - name: Verify and archive Linux bundle
         run: |
           bundle=build/linux/x64/release/bundle
@@ -323,6 +360,8 @@ jobs:
           retention-days: 30
 
   build-ios:
+    needs: apple-plan
+    if: needs.apple-plan.outputs.ios != 'false'
     name: Build iOS
     runs-on: macos-26
     steps:
