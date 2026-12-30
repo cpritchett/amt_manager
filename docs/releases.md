@@ -13,16 +13,18 @@
 
 These are the workflow's expected paths. A green compile step alone does not verify packaging. If an artifact is missing, compare the job's output directory with its upload pattern. Reproduce failures using the [platform build guide](build.md).
 
+If Maven Central rate limits an Android dependency download (HTTP 429), the workflow waits 60 seconds and retries the affected package once. A failed App Bundle build doesn’t repeat a successful APK build. Other errors fail the step immediately. Run `bash scripts/test-android-packages.sh` to test the retry rules offline.
+
 ## When Apple jobs run
 
 **Plan Apple builds** compares the PR merge with its base, or the branch tip with the previous push. Each new PR revision cancels the previous build run for that PR. Branch pushes, tags and manual runs have independent queues.
 
 | Changed files | Pull request | Push to `main` or `develop` |
 | --- | --- | --- |
-| Only documentation, tests, relay or non-Apple platform files covered by the rules | Neither | Neither |
+| Only documentation, tests, dependency scan scripts, relay or non-Apple platform files covered by the rules | Neither | Neither |
 | Only `ios/` or its Rust build script | iOS | iOS |
 | Only `macos/` or the desktop Rust build script | macOS | macOS |
-| Dart files under `screens`, `widgets`, `models`, `providers`, `services` or `utils` inside `lib/` | Neither | Both |
+| `lib/demo.dart` or Dart files under `demo`, `screens`, `widgets`, `models`, `providers`, `services` or `utils` inside `lib/` | Neither | Both |
 | Shared Rust sources, bridge, app entry point, dependencies, assets, platform workflow or unknown files | Both | Both |
 
 Mixed changes run the union of the affected jobs. Missing history requests both builds. Linux, Windows, Android and relay jobs still run. Flutter tests run on Linux via the dedicated quality workflow, or in the desktop build if that workflow is absent. Run `python3 -B scripts/test-apple-builds.py` locally to check the rules.

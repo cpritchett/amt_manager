@@ -44,6 +44,8 @@ jobs:
           python3 scripts/release_identity.py
       - name: Scan checked-in inputs
         run: bash scripts/check-inputs.sh
+      - name: Test Android rate limit handling offline
+        run: bash scripts/test-android-packages.sh
 
   bindings:
     name: Check generated bindings
@@ -389,8 +391,7 @@ jobs:
       
       - name: Build unsigned Android verification packages
         run: |
-          flutter build apk --release
-          flutter build appbundle --release
+          bash scripts/build-android-packages.sh
           mkdir build/verification
           cp build/app/outputs/flutter-apk/app-release.apk build/verification/
           cp build/app/outputs/bundle/release/app-release.aab build/verification/
