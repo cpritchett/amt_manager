@@ -569,4 +569,25 @@ void main() {
     expect(find.textContaining('⟦Start KVM'), findsOneWidget);
     expect(t.takeException(), isNull);
   });
+
+  test('Failure.from matches HTTP 401/403 only on word boundaries', () {
+    expect(Failure.from(StateError('HTTP 401 Unauthorized')), Failure.denied);
+    expect(Failure.from(StateError('status=403')), Failure.denied);
+    expect(
+      Failure.from(const SocketException('errno = 14010')),
+      Failure.offline,
+    );
+    expect(
+      Failure.from(StateError('connection refused on port 4030')),
+      Failure.offline,
+    );
+    expect(
+      Failure.from(StateError('error code 4010')),
+      Failure.unknown,
+    );
+    expect(
+      Failure.from(StateError('error code 54031')),
+      Failure.unknown,
+    );
+  });
 }
