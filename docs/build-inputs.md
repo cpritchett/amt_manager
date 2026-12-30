@@ -13,7 +13,7 @@ Use a clean checkout at the commit recorded in Actions. Download the app and its
 
 ## Review a change
 
-Run `bash scripts/check-inputs.sh` on a Linux x64 checkout. On other hosts install Gitleaks 8.30.1, zizmor 1.33.1 and OSV-Scanner 2.8.1, then run `bash scripts/check-inputs.sh --local`. Gitleaks scans the committed snapshot, including its own test with a generated dummy token. It does not cover old commits. Zizmor checks local workflows for high severity findings. OSV receives dependency identifiers and versions from the three lockfiles. The scripts require no publication credentials.
+Run `bash scripts/check-inputs.sh` on a Linux x64 checkout. On other hosts install Gitleaks 8.30.1, zizmor 1.33.1 and OSV-Scanner 2.8.1, then run `bash scripts/check-inputs.sh --local`. Gitleaks scans the committed snapshot, including its own test with a generated dummy token. It does not cover old commits. Zizmor checks local workflows for low severity findings and above. OSV receives dependency identifiers and versions from the three lockfiles. The scripts require no publication credentials.
 
 The maintainer reviews pins monthly and before tags, and checks urgent advisories when reported. Verify release sources, hashes, minimum supported OS versions and changes in permissions. Update the workflow, lockfiles, generated code and this page together as applicable. Rerun the checks and compare the build records. Escalate suspected exposures through the [private reporting procedure](https://github.com/nlistgarten/amt_manager/blob/main/SECURITY.md).
 

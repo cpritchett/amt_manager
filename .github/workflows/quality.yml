@@ -19,8 +19,7 @@ concurrency:
 jobs:
   dependencies:
     name: Review dependency changes
-    # Enable only after the owner verifies dependency graph access (see docs/testing.md).
-    if: github.event_name == 'pull_request' && vars.DEPENDENCY_REVIEW_ENABLED == 'true'
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

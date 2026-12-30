@@ -643,13 +643,20 @@ pub fn port_from_url(url: &str) -> Option<u16> {
 
 // ============================================================================
 // Error Types
+fn normalize_device_host(host: &str) -> String {
+    let lowered = host.trim().to_lowercase();
+    lowered.trim_end_matches('.').to_owned()
+}
+
 /// Derive a stable device identifier from the host address.
 ///
 /// Discovery must not mint fresh UUIDs on every scan, otherwise stored
 /// credentials (keyed by device id) would never match a re-discovered device.
+/// Normalization matches Dart's `ManualDeviceService.stableDeviceId`.
 fn stable_device_id(host: &str) -> String {
     use sha2::{Digest as Sha2Digest, Sha256};
-    let digest = Sha256::digest(host.as_bytes());
+    let normalized = normalize_device_host(host);
+    let digest = Sha256::digest(normalized.as_bytes());
     format!("amt-{}", &hex::encode(digest)[..16])
 }
 
@@ -697,6 +704,8 @@ mod tests {
             replies.accept(|| input("192.0.2.1", "https://192.0.2.1:16993/"));
         }
         assert_eq!(replies.devices.len(), 1);
+        assert_eq!(replies.devices[0].host, "192.0.2.1");
+        assert_eq!(replies.devices[0].id, stable_device_id("192.0.2.1"));
         assert_eq!(replies.devices[0].cert_fingerprint, "");
         assert_eq!(replies.processed, MAX_DATAGRAMS);
     }
@@ -772,6 +781,26 @@ mod tests {
             discover_amd_devices(1, Some("invalid")).await,
             Err(AmtError::Discovery(_))
         ));
+    }
+
+    #[test]
+    fn stable_device_id_matches_dart_normalization() {
+        // Golden values shared with test/manual_device_test.dart.
+        assert_eq!(stable_device_id("192.168.1.100"), "amt-2a39f1eedcd9f986");
+        for host in [
+            "nuc01.local",
+            "Nuc01.local",
+            "nuc01.local.",
+            "  NUC01.LOCAL.. ",
+        ] {
+            assert_eq!(stable_device_id(host), "amt-aec7fd27f9830158", "{host}");
+        }
+        for host in ["büro.local", "  BÜRO.LOCAL. "] {
+            assert_eq!(stable_device_id(host), "amt-d25d5ec6b895664d", "{host}");
+        }
+        assert_eq!(normalize_device_host("..."), "");
+        assert_eq!(normalize_device_host("   "), "");
+        assert_eq!(normalize_device_host("Nuc01.local."), "nuc01.local");
     }
 
     #[test]
@@ -927,5 +956,36 @@ mod tests {
         assert_eq!(addrs.len(), 3);
         assert_eq!(addrs[0], Ipv4Addr::new(192, 168, 7, 1));
         assert_eq!(addrs[2], Ipv4Addr::new(192, 168, 7, 3));
+    }
+
+    #[test]
+    fn ipv4_range_len_widens_before_arithmetic() {
+        let full = parse_ipv4_range("0.0.0.0-255.255.255.255").expect("should parse");
+        assert_eq!(full.len(), 1u64 << 32);
+        assert!(full.len() > MAX_HOSTS);
+
+        let inverted = Ipv4Range { min: 10, max: 5 };
+        assert_eq!(inverted.len(), 0);
+        assert!(inverted.is_empty());
+    }
+
+    #[tokio::test]
+    async fn full_ipv4_range_is_rejected_by_max_hosts() {
+        let err = discover_rmcp(Some("0.0.0.0-255.255.255.255"), Duration::from_secs(1))
+            .await
+            .expect_err("full IPv4 range must be rejected");
+        assert!(matches!(err, AmtError::Discovery(_)));
+    }
+
+    #[test]
+    fn short_rmcp_datagrams_do_not_panic() {
+        for len in [20usize, 21] {
+            let mut amt = vec![0u8; len];
+            amt[12..16].copy_from_slice(&[0x00, 0x00, 0x01, 0x57]);
+            assert!(parse_rmcp_presence(&amt, Ipv4Addr::new(192, 0, 2, 10)).is_some());
+
+            let non_amt = vec![0u8; len];
+            assert!(parse_rmcp_presence(&non_amt, Ipv4Addr::new(192, 0, 2, 10)).is_none());
+        }
     }
 }
