@@ -55,7 +55,7 @@ impl Lab {
         Arc::try_unwrap(events).unwrap().into_inner()
     }
 
-    async fn registration_status(&self, path: &str, body: Value) -> StatusCode {
+    pub(super) async fn registration_status(&self, path: &str, body: Value) -> StatusCode {
         self.client
             .post(self.url(path))
             .header("X-Relay-Token", TOKEN)

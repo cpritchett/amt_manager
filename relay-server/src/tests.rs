@@ -378,7 +378,7 @@ async fn exercise_api() {
         if body.contains("BrokenRead") {
             return (StatusCode::INTERNAL_SERVER_ERROR,"<s:Envelope><s:Body><s:Fault><s:Reason><s:Text>Access Denied</s:Text></s:Reason></s:Fault></s:Body></s:Envelope>").into_response();
         }
-        "<s:Envelope><s:Body><SystemName>Desk</SystemName><InstanceID>AMT</InstanceID><VersionString>16.1</VersionString><SessionID>fixture-media</SessionID><ReturnValue>0</ReturnValue></s:Body></s:Envelope>".into_response()
+        "<s:Envelope xmlns:s='http://www.w3.org/2003/05/soap-envelope'><s:Body><SystemName>Desk</SystemName><InstanceID>AMT</InstanceID><VersionString>16.1</VersionString><SessionID>fixture-media</SessionID><ReturnValue>0</ReturnValue></s:Body></s:Envelope>".into_response()
     }
     let app = Router::new()
         .route("/wsman", get(soap).post(soap))
@@ -1127,9 +1127,17 @@ async fn host_validation_blocks_ingress_and_defensive_dial_paths() {
                 "username": "admin",
                 "password": "pw",
             });
+            // The observation endpoint accepts only the host and port.
+            assert_eq!(
+                lab.registration_status(
+                    "/api/devices/certificate",
+                    json!({"host": bad, "port": 16993}),
+                )
+                .await,
+                StatusCode::BAD_REQUEST,
+            );
             for path in [
                 "/api/devices",
-                "/api/devices/certificate",
                 "/api/credentials/validate",
                 "/api/credentials",
             ] {
@@ -1826,7 +1834,7 @@ async fn add_device_resolves_port_zero_before_pin_guard_and_preserves_http_port(
                 )
                     .into_response();
             }
-            "<s:Envelope><s:Body><SystemName>Desk</SystemName><InstanceID>AMT</InstanceID><VersionString>16.1</VersionString><ReturnValue>0</ReturnValue></s:Body></s:Envelope>".into_response()
+            "<s:Envelope xmlns:s='http://www.w3.org/2003/05/soap-envelope'><s:Body><SystemName>Desk</SystemName><InstanceID>AMT</InstanceID><VersionString>16.1</VersionString><ReturnValue>0</ReturnValue></s:Body></s:Envelope>".into_response()
         }
         let app = Router::new().route("/wsman", get(wsman_probe).post(wsman_probe));
 
