@@ -22,19 +22,19 @@ For a trusted build from this checkout, run `python scripts/check-packaged-sqlit
 
 To check recovery, remove SQLite from a disposable copy of the bundle and launch it. Expect **Can’t open local storage** when the store fails. Device connections stay blocked until the app can read its saved settings and trust pins. Restore the complete installation, check directory permissions and choose **Try again**. Restart if the loader requires it. Keep the original database and keys.
 
-### Rehearse a desktop replacement
+### Test a desktop upgrade
 
-Use trusted, extracted Linux packages under a disposable non-root account with Python 3.11+, Xvfb, xauth and libgles2 installed. Run `xvfb-run -a python3 scripts/check-desktop-launch.py old-bundle new-bundle`. Omit the second path to test a same-version replacement. The probe runs the applications, so isolate the account from personal data and use only your own builds.
+Use trusted, extracted Linux packages under a disposable non-root account with Python 3.11+, Xvfb, xauth and libgles2 installed. Run `xvfb-run -a python3 scripts/check-desktop-launch.py old-bundle new-bundle`. Omit the second path to test reinstalling the same version. The probe runs the applications, so isolate the account from personal data and use only your own builds.
 
 The probe copies each bundle, starts with an empty profile, checks the database schema and the path of the loaded Rust library, then writes a synthetic preference while the app is stopped. The Linux run also removes the core from the disposable copy and checks the relay fallback message before restoring it. Both replacement and another cold start must preserve the preference and pass SQLite's integrity check. This exercises process termination and restart. It does not test a platform installer, keychain access or a signed upgrade.
 
 The Windows check runs only on a disposable GitHub-hosted runner. Windows uses the account's real Documents folder. The probe refuses pre-existing databases and relies on runner disposal to remove the synthetic profile. Never spoof runner variables on a workstation. No devices, credentials or tokens are required.
 
-## Rehearse a disposable profile
+## Test secure storage with a temporary profile
 
 Use only the separate `tool/profile_probe.dart` entrypoint on an empty test account or a fresh simulator. It opens the native bridge and the real application database, writes a random **synthetic marker** to SQLite and the secure storage plugin, then compares both copies on later launches. This marker is deliberately public test data. No passwords, pins or real hosts are needed. Never install a probe over your own app. Do not distribute probe builds.
 
-Run `flutter pub get` and follow the [platform build instructions](build.md) for native prerequisites. Start each mobile script with one trusted debug build for same-version replacement or pass a second probe build with the same application identity and compatible signing for a revision change. Both scripts create and remove their own device.
+Run `flutter pub get` and follow the [platform build instructions](build.md) for native prerequisites. Pass one trusted debug build to test a reinstall. To test an upgrade, pass a second test build with the same application ID and compatible signing. Both scripts create and remove their own device.
 
 ### Android emulator
 
