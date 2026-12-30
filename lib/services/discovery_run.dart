@@ -1,11 +1,11 @@
 /// The operator can stop a run while the transport or secure storage opens.
 /// A late callback from that run must never affect its replacement.
 enum DiscoveryStage {
-  preparing('Preparing discovery'),
-  local('Checking the reviewed network'),
+  preparing('Preparing to scan'),
+  local('Scanning for AMT devices'),
   relay('Waiting for the relay'),
-  inventory('Reading relay inventory'),
-  saving('Matching saved devices');
+  inventory('Getting the device list from the relay'),
+  saving('Updating the device list');
 
   const DiscoveryStage(this.label);
   final String label;

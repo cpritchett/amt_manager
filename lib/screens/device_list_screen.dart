@@ -5,7 +5,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'group_refresh_screen.dart';
-import '../widgets/discovery_progress.dart';
 import '../models/capabilities.dart';
 import '../models/credential.dart';
 import '../models/device.dart';
@@ -22,6 +21,7 @@ import '../widgets/capability_filter.dart';
 import '../widgets/certificate_dialog.dart';
 import '../widgets/circuit_board.dart';
 import '../widgets/device_card.dart';
+import '../widgets/discovery_progress.dart';
 import '../widgets/empty_state.dart';
 import '../widgets/flow_text.dart';
 import '../widgets/hardware.dart';
@@ -598,7 +598,7 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
                             'Use a current relay. Older versions may also send local multicast. The relay returns its full inventory.'),
                       const SizedBox(height: 12),
                       const Text(
-                          'Only scan networks you administer. Stopping keeps your current list. A relay may finish work already sent.'),
+                          'Only scan networks you administer. If you stop the scan, your device list won’t change. If you use a relay, it may still finish the scan.'),
                     ]),
                 actions: [
                   TextButton(

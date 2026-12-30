@@ -99,11 +99,14 @@ void main() {
         home: Scaffold(
             body:
                 DiscoveryProgress(stage: stage, onStop: () => stopped = true)));
+    await tester.pumpWidget(panel(DiscoveryStage.local));
+    expect(find.text('Scanning for AMT devices'), findsOneWidget);
     await tester.pumpWidget(panel(DiscoveryStage.relay));
+    expect(find.text('Waiting for the relay'), findsOneWidget);
     await tester.pump(const Duration(seconds: 64));
     await tester.pumpWidget(panel(DiscoveryStage.inventory));
     expect(find.text('1:04'), findsOneWidget);
-    expect(find.text('Reading relay inventory'), findsOneWidget);
+    expect(find.text('Getting the device list from the relay'), findsOneWidget);
     await tester.tap(find.text('Stop scan'));
     expect(stopped, isTrue);
     await tester.pumpWidget(const SizedBox());
