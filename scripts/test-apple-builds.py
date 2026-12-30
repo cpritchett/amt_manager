@@ -11,6 +11,8 @@ class SchedulingTests(unittest.TestCase):
         for pr in (True, False):
             for path in ("tool/visual/goldens/console-phone.png", ".github/workflows/quality.yml",
                          ".github/workflows/scorecard.yml", ".github/ISSUE_TEMPLATE/bug.yml",
+                         "scripts/check-inputs.sh", "scripts/check-advisories.py",
+                         "scripts/build-android-packages.sh", "scripts/test-android-packages.sh",
                          "docs/console.md", "README.md", ".github/workflows/handbook.yml",
                          "relay-server/src/main.rs", "test/widget_test.dart", "android/app/a",
                          "linux/CMakeLists.txt", "windows/runner/main.cpp", "web/index.html"):
@@ -29,6 +31,14 @@ class SchedulingTests(unittest.TestCase):
                  "test/example.dart", "docs/recovery.md"]
         self.assertEqual(select(files, pr=True), set())
         self.assertEqual(select(files, pr=False), BOTH)
+
+    def test_offline_demo_is_not_the_production_entry_point(self):
+        files = ["lib/demo.dart", "lib/demo/admin_screen.dart", "scripts/check-advisories.py"]
+        self.assertEqual(select(files, pr=True), set())
+        self.assertEqual(select(files, pr=False), BOTH)
+        self.assertEqual(select(files + ["ios/Runner/Info.plist"], pr=True), {"ios"})
+        for path in ("lib/main.dart", "lib/demo/asset.png", "lib/bridge/api.dart"):
+            self.assertEqual(select(files + [path], pr=True), BOTH)
 
     def test_shared_unknown_and_mixed_changes(self):
         for path in ("lib/bridge/api.dart", "lib/main.dart", "rust-core/src/wsman.rs",

@@ -16,6 +16,8 @@ SUPPORT_FILES = {
     ".github/workflows/quality.yml", ".github/workflows/labeler.yml",
     ".github/workflows/scorecard.yml", ".github/labeler.yml", ".github/release.yml",
     "scripts/check-loopback.sh", "scripts/flutter_coverage.py", "scripts/test-flutter-coverage.py",
+    "scripts/check-inputs.sh", "scripts/check-advisories.py",
+    "scripts/build-android-packages.sh", "scripts/test-android-packages.sh",
     "scripts/build-android-rust.sh", "analysis_options.yaml", "LICENSE",
     "README.md", "ROADMAP.md", "CONTRIBUTING.md", "SECURITY.md", "scripts/README.md",
 }
@@ -30,7 +32,9 @@ def select(paths, *, pr):
             wanted.add("ios")
         elif path.startswith("macos/") or path == "scripts/build-desktop-rust.sh":
             wanted.add("macos")
-        elif (pr and path.startswith(("lib/screens/", "lib/widgets/", "lib/models/",
+        elif pr and path == "lib/demo.dart":
+            continue
+        elif (pr and path.startswith(("lib/demo/", "lib/screens/", "lib/widgets/", "lib/models/",
                                       "lib/providers/", "lib/services/", "lib/utils/"))
               and path.endswith(".dart")):
             # Flutter tests and three non-Apple builds still run on this PR.
