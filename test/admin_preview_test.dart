@@ -97,8 +97,7 @@ void main() {
     expect(run.overrideFor(host), isNull);
   });
 
-  testWidgets('large text keeps filters and boot rehearsal reachable',
-      (t) async {
+  testWidgets('large text keeps filters and boot options reachable', (t) async {
     t.view.physicalSize = const Size(340, 760);
     t.view.devicePixelRatio = 1;
     t.platformDispatcher.textScaleFactorTestValue = 1.8;
@@ -106,7 +105,7 @@ void main() {
     addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
     await t.pumpWidget(const OfflineDemo());
     await t.pumpAndSettle();
-    await t.tap(find.byTooltip('Rehearse boot'));
+    await t.tap(find.byTooltip('Boot options'));
     await t.pumpAndSettle();
     expect(find.text('One-time override'), findsOneWidget);
     expect(t.takeException(), isNull);
@@ -127,7 +126,7 @@ void main() {
       await t.pumpAndSettle();
     }
 
-    await press('Rehearse boot');
+    await press('Boot options');
     expect(find.text('Consent required'), findsOneWidget);
     await press('Beacon');
     expect(find.text('Standard Manageability'), findsOneWidget);
@@ -141,11 +140,11 @@ void main() {
     await press('Cancel');
     expect(find.text('Review (2)'), findsOneWidget);
     await press('Review (2)');
-    await press('Stage in demo');
-    await press('Read back');
+    await press('Apply in demo');
+    await press('Check boot settings');
     await press('Retry (1)');
     expect(find.text('Atlas · 192.0.2.10'), findsNothing);
-    await press('Stage in demo');
+    await press('Apply in demo');
     await press('Simulate restart');
     expect(find.text('Booted'), findsNWidgets(2));
     expect(t.takeException(), isNull);

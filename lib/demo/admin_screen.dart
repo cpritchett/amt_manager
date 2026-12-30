@@ -55,7 +55,7 @@ class _AdminScreenState extends State<AdminScreen> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Stage one boot?'),
+        title: const Text('Change the next boot?'),
         scrollable: true,
         content:
             Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -73,7 +73,7 @@ class _AdminScreenState extends State<AdminScreen> {
               child: const Text('Cancel')),
           FilledButton(
               onPressed: () => Navigator.pop(context, true),
-              child: const Text('Stage in demo')),
+              child: const Text('Apply in demo')),
         ],
       ),
     );
@@ -174,7 +174,7 @@ class _AdminScreenState extends State<AdminScreen> {
     final unknown = focus.profile == ManagementProfile.unknown;
     final outcome = plan?.result(focus);
     final next = outcome == Outcome.unknown
-        ? 'Awaiting read-back'
+        ? 'Waiting for confirmation'
         : plan?.overrideFor(focus)?.label ?? 'Local disk';
     final facts = [
       ('Management', focus.profile.label),
@@ -263,7 +263,7 @@ class _AdminScreenState extends State<AdminScreen> {
             const Text(
                 'Only the next simulated start changes. Select a row to inspect its sample settings.'),
           ] else ...[
-            Text('${target.label} · $ready of ${run.hosts.length} staged'),
+            Text('${target.label} · $ready of ${run.hosts.length} applied'),
             if (expanded) ...[
               const SizedBox(height: 10),
               LinearProgressIndicator(
@@ -282,7 +282,7 @@ class _AdminScreenState extends State<AdminScreen> {
             ],
             if (hasUnknown)
               const Text(
-                  'Nightingale lost its reply. Read back the setting before retrying.'),
+                  'Nightingale didn’t respond. Check its boot settings before trying again.'),
             if (run.retry.isNotEmpty && !run.running)
               const Text('Only unchanged or cancelled devices can be retried.'),
             if (run.hosts.any((h) => run.result(h) == Outcome.consumed))
@@ -310,7 +310,7 @@ class _AdminScreenState extends State<AdminScreen> {
                           run.checkState();
                           report(run);
                         }),
-                    child: const Text('Read back')),
+                    child: const Text('Check boot settings')),
               if (run.retry.isNotEmpty)
                 FilledButton(
                     onPressed: _confirm,
@@ -371,7 +371,7 @@ class _AdminScreenState extends State<AdminScreen> {
       if (plan == null) fleetToggle(),
     ]);
     return Scaffold(
-      appBar: AppBar(title: const Text('Boot rehearsal'), actions: const [
+      appBar: AppBar(title: const Text('Boot options'), actions: const [
         Padding(padding: EdgeInsets.only(right: 18), child: OfflineLabel()),
       ]),
       body: SafeArea(

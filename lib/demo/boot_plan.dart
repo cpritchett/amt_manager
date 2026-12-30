@@ -11,7 +11,7 @@ enum NextBoot {
 
 enum Outcome {
   queued('Queued'),
-  staging('Staging…'),
+  staging('Applying…'),
   verified('Verified'),
   unknown('Check state'),
   unchanged('Unchanged'),
@@ -47,7 +47,7 @@ class SampleHost {
   }
 }
 
-/// Purely in-memory rehearsal. The simulation cannot dispatch a command.
+/// In-memory boot simulation. The simulation cannot dispatch a command.
 class BootPlan {
   BootPlan(Iterable<SampleHost> selection, this.target)
       : hosts = List.unmodifiable(selection.where((h) => h.blocked == null)) {

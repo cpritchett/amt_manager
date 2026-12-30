@@ -34,34 +34,34 @@ Select **Remote consoles**, open its menu again and choose **Make default**. Swi
 
 Demo views and the launch choice disappear when you close the demo. The regular app [remembers your launch view](homelab.md#choose-a-launch-view) on this device.
 
-## Rehearse a one-time boot change
+## Try a one-time boot change
 
-Clear filters, then select **Rehearse boot**. At large text sizes, use the tuning icon beside **Offline demo**. Only devices visible when you opened the page are included. Select a device name to inspect the sample network, DNS, provisioning mode and normal boot order. Checkboxes select targets separately. Eligibility is specific to these fictional machines.
+Clear filters, then select **Boot options**. At large text sizes, use the tuning icon beside **Offline demo**. Only devices visible when you opened the page are included. Select a device name to inspect the sample network, DNS, provisioning mode and normal boot order. Checkboxes select targets separately. Eligibility is specific to these fictional machines.
 
-1. Keep **Atlas** and **Nightingale** selected. Compare the reasons the other four machines are excluded. Try selecting just one eligible machine and check the names and addresses under **Review**. Cancel to go back without staging anything.
-2. Choose **Network (PXE)**, review and choose **Stage in demo**. **Cancel remaining** stops unfinished work. Atlas confirms its change. Nightingale loses its first reply. Select **Read back** to learn whether the change took effect. Retry includes only unchanged or cancelled machines and requires a fresh confirmation.
+1. Keep **Atlas** and **Nightingale** selected. Compare the reasons the other four machines are excluded. Try selecting just one eligible machine and check the names and addresses under **Review**. Cancel to go back without applying changes.
+2. Choose **Network (PXE)**, review and choose **Apply in demo**. **Cancel remaining** stops unfinished work. Atlas confirms its change. Nightingale loses its first reply. Select **Check boot settings** to learn whether the change took effect. Retry includes only unchanged or cancelled machines and requires a fresh confirmation.
 3. **Simulate restart** consumes the verified overrides. Inspect the next boot again to see the original local disk. **Reset demo** clears this run.
-4. Repeat with **BIOS setup**. This time Nightingale applied the setting before losing the reply. Read-back confirms it and skips a second attempt.
+4. Repeat with **BIOS setup**. This time Nightingale applied the setting before losing the reply. Checking the setting confirms the change and avoids a second attempt.
 
 All changes disappear when you leave the page. The demo has no connection to a management controller. Its fixture behavior does not establish capabilities or recovery behavior for real firmware.
 
-## Practice a recovery
+## Try the recovery options
 
-Open **Rehearse boot → Device lab** with filters cleared. These exercises are independent of the boot plan. Each confirmation identifies the target and effect. No real credentials, keys or network addresses are requested.
+Open **Boot options → Device lab** with filters cleared. These exercises are independent of the boot plan. Each confirmation identifies the target and effect. No real credentials, keys or network addresses are requested.
 
 - On Atlas, **Switch subnet** changes both the sample IP and DNS. The route drops. Verify the new route or restore DHCP before making another change.
 - Add and verify a recovery administrator. Only then can you retire the original. Restore it to keep two working administrators.
-- Stage a replacement device root, rotate the leaf and restore the old chain. This leaves the app's local pin store alone.
+- Add a replacement device root, replace the device certificate and restore the old chain. This leaves the app's local pin store alone.
 - Choose Juniper to grant simulated console consent before applying the audit policy. Compare the unavailable controls on Beacon and Orion. The fixture rules are examples, not firmware claims.
 
 ## Review a larger fleet
 
-Choose **Add 24 sample devices** in the boot rehearsal. Seventeen additional
+Choose **Add 24 sample devices** under **Boot options**. Seventeen additional
 machines qualify. Review the exact targets, start the run, interrupt it and check
 the per-device outcomes before retrying. The sample fleet is separate from discovery.
 
 **Activity** shows the latest 100 demo events, including changes, lost replies,
-read-back and cancellations. Choose **Copy JSON** to put the simulated report on
+status checks and cancellations. Choose **Copy JSON** to put the simulated report on
 the clipboard. History stays in memory unless you start the offline entrypoint with
 
 ```sh

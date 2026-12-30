@@ -49,7 +49,7 @@ void main() {
     expect(() => d.apply(Change.renew), throwsStateError);
     d.apply(Change.trust);
     d.apply(Change.renew);
-    expect(d.chain, 'New leaf verified');
+    expect(d.chain, 'New certificate verified');
     d.apply(Change.revert);
     expect(d.chain, 'Original chain');
   });
@@ -66,7 +66,7 @@ void main() {
     }
   });
   test(
-      'large rehearsal excludes unavailable devices and retries only unfinished work',
+      'large fleet excludes unavailable devices and retries only unfinished work',
       () async {
     final fleet = trainingFleet();
     expect(fleet, hasLength(24));
@@ -123,18 +123,20 @@ void main() {
       }
 
       if (width == 340) {
-        await t.tap(find.byTooltip('Rehearse boot'));
+        await t.tap(find.byTooltip('Boot options'));
         await t.pumpAndSettle();
       } else {
-        await press('Rehearse boot');
+        await press('Boot options');
       }
       await press('Device lab');
+      expect(find.text('Online · Intel AMT'), findsOneWidget);
       await press('Switch subnet');
       await press('Cancel');
       expect(h.rows, isEmpty);
       await press('Switch subnet');
       await press('Apply in demo');
       expect(find.text('Add recovery admin'), findsNothing);
+      expect(find.text('Online · Intel AMT'), findsNothing);
       await press('Restore original route');
       await press('Apply in demo');
       expect(h.rows, hasLength(2));

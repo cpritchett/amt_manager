@@ -193,7 +193,7 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
         _action(
             Icons.code_rounded,
             'Script preview',
-            'Rehearse a read-only workflow',
+            'Try a script on sample data',
             () => Navigator.push(
                 context,
                 MaterialPageRoute<void>(

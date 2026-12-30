@@ -10,7 +10,7 @@ enum Change {
   move('Switch subnet',
       'Move to the test VLAN and change DNS. The management connection will drop.'),
   reconnect('Verify new route',
-      'Read back the address and DNS over the alternate route.'),
+      'Check the address and DNS using the new route.'),
   restore('Restore original route',
       'Use the recovery console to restore DHCP and the original resolver.'),
   backup('Add recovery admin',
@@ -21,16 +21,16 @@ enum Change {
       'Leave the verified recovery administrator in control.'),
   reinstate(
       'Restore original admin', 'Enable the original administrator again.'),
-  trust('Stage new root',
+  trust('Add trusted root',
       'Add the replacement device root alongside the original. Local pins stay unchanged.'),
-  renew('Rotate leaf',
-      'Issue a replacement leaf and check its chain against the staged root.'),
+  renew('Replace certificate',
+      'Verify the new device certificate against the new root.'),
   revert('Restore original chain',
-      'Restore the original leaf before removing the staged root.'),
+      'Restore the original device certificate before removing the new root.'),
   consent('Grant local consent',
       'Simulate approval at the console for this session only.'),
   provision('Apply lab policy',
-      'Stage the sample audit policy after checking provisioning and consent.'),
+      'Apply the sample audit policy after checking provisioning and consent.'),
   undo('Remove lab policy', 'Restore the previous audit policy.');
 
   const Change(this.label, this.effect);
@@ -68,12 +68,12 @@ class LabDevice {
   String get admins => _retired
       ? 'Recovery only'
       : !_backup
-          ? 'Original only'
+          ? 'One administrator'
           : _verified
-              ? 'Two verified'
+              ? 'Two verified admins'
               : 'Verify recovery login';
   String get chain => _renewed
-      ? 'New leaf verified'
+      ? 'New certificate verified'
       : _root
           ? 'Both roots trusted'
           : 'Original chain';
@@ -81,7 +81,7 @@ class LabDevice {
       ? 'Awaiting consent'
       : _policy
           ? 'Audit policy applied'
-          : 'Ready for policy';
+          : 'No lab policy applied';
   String? reason(Change action) {
     if (excluded != null) return excluded;
     if (needsConsent) {
@@ -100,7 +100,7 @@ class LabDevice {
       Change.retire when !_retired => null,
       Change.reinstate when _retired => null,
       Change.trust when !_root => null,
-      Change.renew when !_root => 'Stage the replacement root first',
+      Change.renew when !_root => 'Add the replacement root first',
       Change.renew when !_renewed => null,
       Change.revert when _root => null,
       Change.provision when !_policy => null,

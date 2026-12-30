@@ -112,7 +112,7 @@ class _LabScreenState extends State<LabScreen> {
           Icons.verified_user_outlined,
           'Device certificates',
           d.chain,
-          'Stage a replacement root before rotation. App pins stay unchanged.',
+          'Trust the new root first. App pins stay unchanged.',
           [Change.trust, Change.renew, Change.revert]),
       section(
           Icons.tune_rounded,
@@ -187,7 +187,7 @@ class _LabScreenState extends State<LabScreen> {
                                                                 ? 'Recovery needed'
                                                                 : d.needsConsent
                                                                     ? 'Consent required'
-                                                                    : 'Ready for rehearsal'),
+                                                                    : 'Online · ${d.host.profile.label}'),
                                                         style: theme.textTheme
                                                             .bodyMedium
                                                             ?.copyWith(
@@ -246,7 +246,7 @@ class _LabScreenState extends State<LabScreen> {
                                 }),
                               const SizedBox(height: 14),
                               Text(
-                                  'These settings are separate from the boot exercise. Leaving the rehearsal resets them.',
+                                  'These changes only affect the demo. They reset when you leave Boot options.',
                                   style: theme.textTheme.bodySmall
                                       ?.copyWith(color: c.onSurfaceVariant)),
                             ]))))));
@@ -286,7 +286,7 @@ class _HistoryScreenState extends State<_HistoryScreen> {
                         const Padding(
                             padding: EdgeInsets.symmetric(vertical: 30),
                             child: Text(
-                                'Rehearse a change to see its outcome here.'))
+                                'Changes you make in the demo will appear here.'))
                       else ...[
                         Wrap(spacing: 12, children: [
                           OutlinedButton.icon(
