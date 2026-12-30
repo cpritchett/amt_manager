@@ -78,6 +78,28 @@ impl Limits {
             Err(status) => status,
         }
     }
+
+    pub fn admit_upgrade(&self) -> Result<tokio::sync::SemaphorePermit<'_>, StatusCode> {
+        self.upgrades.admit(Instant::now())
+    }
+}
+
+/// Reject body-carrying headers on methods that must not include a request body
+/// (e.g. GET upgrade requests), without waiting on `to_bytes`.
+pub fn has_disallowed_body_headers(headers: &HeaderMap) -> bool {
+    if headers.contains_key(axum::http::header::TRANSFER_ENCODING) {
+        return true;
+    }
+    headers
+        .get_all(axum::http::header::CONTENT_LENGTH)
+        .iter()
+        .any(|value| {
+            value
+                .to_str()
+                .ok()
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                != Some(0)
+        })
 }
 
 pub async fn enforce(
@@ -87,7 +109,6 @@ pub async fn enforce(
 ) -> Response {
     let budget = match request.uri().path() {
         "/health" => &limits.public,
-        "/ws/kvm" | "/ws/serial" => &limits.upgrades,
         "/api/discover" => &limits.discovery,
         "/api/wsman/proxy" => &limits.proxy,
         "/api/power" => &limits.power,
@@ -104,6 +125,9 @@ pub async fn enforce(
     } else {
         0
     };
+    if max == 0 && has_disallowed_body_headers(&parts.headers) {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    }
     // Enforce on actual bytes, including chunked requests and optional JSON.
     let bytes = match tokio::time::timeout(Duration::from_secs(10), to_bytes(body, max)).await {
         Ok(Ok(bytes)) => bytes,
