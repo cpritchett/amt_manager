@@ -22,6 +22,14 @@ For a trusted build from this checkout, run `python scripts/check-packaged-sqlit
 
 To check recovery, remove SQLite from a disposable copy of the bundle and launch it. Expect **Can’t open local storage** when the store fails. Device connections stay blocked until the app can read its saved settings and trust pins. Restore the complete installation, check directory permissions and choose **Try again**. Restart if the loader requires it. Keep the original database and keys.
 
+### Test a desktop upgrade
+
+Use trusted, extracted Linux packages under a disposable non-root account with Python 3.11+, Xvfb, xauth and libgles2 installed. Run `xvfb-run -a python3 scripts/check-desktop-launch.py old-bundle new-bundle`. Omit the second path to test reinstalling the same version. The probe runs the applications, so isolate the account from personal data and use only your own builds.
+
+The probe copies each bundle, starts with an empty profile, checks the database schema and the path of the loaded Rust library, then writes a synthetic preference while the app is stopped. The Linux run also removes the core from the disposable copy and checks the relay fallback message before restoring it. Both replacement and another cold start must preserve the preference and pass SQLite's integrity check. This exercises process termination and restart. It does not test a platform installer, keychain access or a signed upgrade.
+
+The Windows check runs only on a disposable GitHub-hosted runner. Windows uses the account's real Documents folder. The probe refuses pre-existing databases and relies on runner disposal to remove the synthetic profile. Never spoof runner variables on a workstation. No devices, credentials or tokens are required.
+
 ## Repeat a clean installation
 
 1. Use a disposable OS account or test device. Record the commit, OS, architecture, install method and app version. Preserve the original installation and its matching [key backups](credential-recovery.md). Keep the network isolated from real controllers.
