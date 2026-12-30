@@ -1,0 +1,18 @@
+documentation:
+  - changed-files:
+      - any-glob-to-all-files: ['{docs/**,theme/**,*.md,book.toml}']
+dependencies:
+  - changed-files:
+      - any-glob-to-any-file: ['pubspec.lock', '*/Cargo.lock', '.github/dependabot.yml']
+'area: client':
+  - changed-files:
+      - any-glob-to-any-file: ['lib/**', 'test/**', 'tool/visual/**']
+'area: native':
+  - changed-files:
+      - any-glob-to-any-file: ['rust-core/**', 'android/**', 'ios/**', 'linux/**', 'macos/**', 'windows/**']
+'area: relay':
+  - changed-files:
+      - any-glob-to-any-file: ['relay-server/**']
+'area: automation':
+  - changed-files:
+      - any-glob-to-any-file: ['.github/**', 'scripts/**']

@@ -12,6 +12,48 @@ cargo clippy --locked --manifest-path rust-core/Cargo.toml --all-targets -- -D w
 cargo clippy --locked --manifest-path relay-server/Cargo.toml --all-targets -- -D warnings
 ```
 
+## Pull request checks
+
+The [quality workflow](https://github.com/nlistgarten/amt_manager/blob/main/.github/workflows/quality.yml) runs on Ubuntu for PRs to `main`, pushes to `main`, manual runs and Tuesdays at 05:17 UTC. It checks workflow syntax, runs Flutter analysis, checks both Rust crates with Clippy, and runs the Rust core suite. It also runs the three tests that need a simulator or a live relay. The platform workflow runs the relay suite.
+
+### Review screenshots and coverage
+
+The Linux job opens the offline Atlas console at 1280 × 800 and 390 × 844. The reference images live in `tool/visual/goldens/`. When a screenshot fails, download **flutter-evidence** from the workflow run. Compare the actual and expected PNGs and inspect the differences before accepting any change. The artifact also includes the Flutter LCOV report and expires after 14 days.
+
+Reproduce on Ubuntu 24.04 x64 with Flutter 3.50.4. Use the SDK fonts and the committed lockfile. Rendering can differ on other hosts. For an intentional change only, run the comparison with `--update-goldens`, inspect both images, then rerun without that flag. Commit only the approved PNGs with the UI change.
+
+```sh
+flutter pub get --enforce-lockfile
+flutter test --no-pub tool/visual/console_test.dart
+flutter test --no-pub --coverage
+python3 scripts/flutter_coverage.py
+```
+
+The summary compares measured Dart lines in `lib/` against the Linux reference at `2fb9736` (2,872 of 4,063 lines, 70.69%). It excludes generated bridge files and counts each line once. Files missing from LCOV are outside the denominator. A drop greater than one percentage point is a warning. Inspect uncovered lines before updating the reference with a reviewed test run. Empty coverage fails the job.
+
+Only successful quality runs on `main` after pushes or on the weekly schedule save public Pub packages and Cargo archives under a key derived from all three lockfiles. PRs only restore. Keep credentials, binaries, build outputs and signing material out of the cache. Bump the key prefix in `quality.yml` to discard a bad cache. Release packaging never consumes this cache.
+
+### Activate dependency review
+
+The owner must verify access to the dependency graph in repository security settings, then set the repository variable `DEPENDENCY_REVIEW_ENABLED` to `true` under **Settings → Secrets and variables → Actions → Variables**. Open a PR or push another revision to test it. Confirm **Review dependency changes** runs successfully before requiring it in a ruleset.
+
+Without that setting the job is skipped. Once enabled, an unavailable API or a new high or critical advisory in a dependency GitHub recognizes fails the PR check. This includes development tools. Inspect the job summary and update the affected package or its parent. Keep full lockfile scans for vulnerabilities disclosed after a merge.
+
+### Reproduce the loopback checks
+
+On Linux or macOS, use the [documented simulator checkout](simulator.md) and leave port 26992 free. From the app root, set `AMTSIM_SRC` to that checkout and use Go 1.27.5, Rust 1.101.0 and Flutter 3.50.4 to match CI.
+
+```sh
+export CARGO_TARGET_DIR="$PWD/build/loopback"
+flutter pub get --enforce-lockfile
+cargo build --locked --manifest-path rust-core/Cargo.toml
+cargo build --locked --manifest-path relay-server/Cargo.toml
+go -C "$AMTSIM_SRC" build -mod=readonly -o "$CARGO_TARGET_DIR/amtsim" ./cmd/amtsim
+bash scripts/check-loopback.sh "$CARGO_TARGET_DIR/amtsim"
+```
+
+The script starts a fresh simulator on loopback and stops it on exit. The Rust probe reads identity and power. Flutter loads the debug bridge, checks how the client handles missing profile data and exercises relay certificate replacement. Unknown profile and KVM resource messages are expected from the simulator. These checks cannot qualify physical AMT hardware.
+
 ## Check relay certificate renewal
 
 From the repository root on macOS or Linux, run the relay tests above to check the generated leaf, CA intermediate chain, restart and overload handling. Then test the app against a real, disposable HTTPS listener.

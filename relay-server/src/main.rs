@@ -441,12 +441,11 @@ fn load_tls_identity(data_dir: Option<&std::path::Path>) -> anyhow::Result<TlsId
 }
 
 fn server_config(tls: &TlsIdentity) -> anyhow::Result<rustls::ServerConfig> {
-    let mut reader = std::io::BufReader::new(tls.cert_pem.as_bytes());
-    let cert_chain: Vec<_> = rustls_pemfile::certs(&mut reader).collect::<Result<Vec<_>, _>>()?;
+    use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
+    let cert_chain =
+        CertificateDer::pem_slice_iter(tls.cert_pem.as_bytes()).collect::<Result<Vec<_>, _>>()?;
     anyhow::ensure!(!cert_chain.is_empty(), "empty relay certificate chain");
-    let private_key =
-        rustls_pemfile::private_key(&mut std::io::BufReader::new(tls.key_pem.as_bytes()))?
-            .ok_or_else(|| anyhow::anyhow!("no PEM private key in TLS identity"))?;
+    let private_key = PrivateKeyDer::from_pem_slice(tls.key_pem.as_bytes())?;
     Ok(rustls::ServerConfig::builder_with_provider(Arc::new(
         rustls::crypto::aws_lc_rs::default_provider(),
     ))
@@ -458,10 +457,8 @@ fn server_config(tls: &TlsIdentity) -> anyhow::Result<rustls::ServerConfig> {
 /// SHA-256 fingerprint of the first PEM certificate, formatted as colon-separated
 /// uppercase hex pairs (matches what most TLS inspection tools display).
 fn pem_fingerprint(cert_pem: &str) -> anyhow::Result<String> {
-    let mut reader = std::io::BufReader::new(cert_pem.as_bytes());
-    let cert = rustls_pemfile::certs(&mut reader)
-        .next()
-        .ok_or_else(|| anyhow::anyhow!("no PEM certificate found"))??;
+    use rustls::pki_types::{pem::PemObject, CertificateDer};
+    let cert = CertificateDer::from_pem_slice(cert_pem.as_bytes())?;
     use sha2::Digest;
     let digest = sha2::Sha256::digest(&cert);
     let parts: Vec<String> = digest.iter().map(|b| format!("{b:02X}")).collect();
