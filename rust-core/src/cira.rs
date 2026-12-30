@@ -386,6 +386,15 @@ pub enum ServerMessage {
     Unknown(u8),
 }
 
+/// Maximum allowed length of `OP_AUTH_REPLY` payload.
+const MAX_AUTH_DATA_LEN: usize = 4096;
+
+/// Maximum buffered bytes allowed during the CIRA handshake.
+const MAX_HANDSHAKE_ACC_BYTES: usize = 64 * 1024;
+
+/// Maximum authentication challenge rounds permitted per handshake.
+const MAX_AUTH_ROUNDS: usize = 4;
+
 impl ServerMessage {
     /// Parse exactly one framed message from `buf`.
     ///
@@ -402,7 +411,7 @@ impl ServerMessage {
         };
         match opcode {
             OP_START_REPLY => Ok(Self::parse_start_reply(buf)),
-            OP_AUTH_REPLY => Ok(Self::parse_auth_reply(buf)),
+            OP_AUTH_REPLY => Self::parse_auth_reply(buf),
             OP_SETTINGS_RESPONSE => {
                 if buf.len() < 23 {
                     return Ok((0, None));
@@ -423,7 +432,9 @@ impl ServerMessage {
                 // + accArray[8]`, payload = slice(10, cs). So the u16 LE
                 // length sits at offsets 8..9 and the payload starts at 10.
                 let payload_len = u16::from_le_bytes([buf[8], buf[9]]) as usize;
-                let total = 10 + payload_len;
+                let total = 10usize
+                    .checked_add(payload_len)
+                    .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "frame overflow"))?;
                 if buf.len() < total {
                     return Ok((0, None));
                 }
@@ -470,19 +481,30 @@ impl ServerMessage {
         (total, Some(Self::StartReply { status }))
     }
 
-    fn parse_auth_reply(buf: &[u8]) -> (usize, Option<Self>) {
+    fn parse_auth_reply(buf: &[u8]) -> io::Result<(usize, Option<Self>)> {
         // Header is 9 bytes; a success reply carries zero-length auth data,
         // so the minimum complete frame is exactly 9 bytes. The `total`
         // check below handles truncated auth data.
         if buf.len() < 9 {
-            return (0, None);
+            return Ok((0, None));
         }
         // Mirror of the original client's reads: status @1, authType @4,
         // u32 authDataLen @5..8, authData starts at offset 9.
-        let auth_data_len = u32::from_le_bytes([buf[5], buf[6], buf[7], buf[8]]) as usize;
-        let total = 9 + auth_data_len;
+        let raw_len = u32::from_le_bytes([buf[5], buf[6], buf[7], buf[8]]);
+        let auth_data_len = usize::try_from(raw_len).map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidData, "auth_data_len overflow")
+        })?;
+        if auth_data_len > MAX_AUTH_DATA_LEN {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "auth_data_len exceeds maximum",
+            ));
+        }
+        let total = 9usize.checked_add(auth_data_len).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "auth frame length overflow")
+        })?;
         if buf.len() < total {
-            return (0, None);
+            return Ok((0, None));
         }
         let status = buf[1];
         let auth_type = buf[4];
@@ -527,7 +549,7 @@ impl ServerMessage {
                 qop,
             }
         };
-        (total, Some(msg))
+        Ok((total, Some(msg)))
     }
 }
 
@@ -653,24 +675,28 @@ where
 
     // --- Wait for StartRedirectionSessionReply -----------------------------
     loop {
-        let n = stream.read(&mut chunk).await.map_err(|e| io_error(&e))?;
-        if n == 0 {
-            return Err(AmtError::NotAmt(
-                "device closed the connection during session start".to_string(),
-            ));
-        }
-        acc.extend_from_slice(&chunk[..n]);
-        if let Some(msg) = take_message(acc).map_err(|e| io_error(&e))? {
+        while let Some(msg) = take_message(acc).map_err(|e| io_error(&e))? {
             match msg {
-                ServerMessage::StartReply { status } if status == STATUS_SUCCESS => break,
+                ServerMessage::StartReply { status } if status == STATUS_SUCCESS => return Ok(()),
                 ServerMessage::StartReply { status } => {
                     return Err(AmtError::NotAmt(describe_start_status(status)));
                 }
                 _ => {}
             }
         }
+        let n = stream.read(&mut chunk).await.map_err(|e| io_error(&e))?;
+        if n == 0 {
+            return Err(AmtError::NotAmt(
+                "device closed the connection during session start".to_string(),
+            ));
+        }
+        if acc.len().saturating_add(n) > MAX_HANDSHAKE_ACC_BYTES {
+            return Err(AmtError::NotAmt(
+                "handshake buffer exceeded maximum size".to_string(),
+            ));
+        }
+        acc.extend_from_slice(&chunk[..n]);
     }
-    Ok(())
 }
 
 /// Run the digest authentication exchange against an open redirection port.
@@ -688,81 +714,107 @@ where
         .await
         .map_err(|e| io_error(&e))?;
     let mut chunk = [0u8; 4096];
+    let mut rounds = 0usize;
 
     loop {
+        while let Some(msg) = take_message(acc).map_err(|e| io_error(&e))? {
+            let ServerMessage::AuthReply {
+                status,
+                auth_type: reply_type,
+                methods,
+                realm,
+                nonce,
+                qop,
+            } = msg
+            else {
+                continue;
+            };
+
+            if status == STATUS_SUCCESS && reply_type != 0 {
+                return Ok(());
+            }
+
+            if reply_type != 0 && status == 1 {
+                rounds += 1;
+                if rounds > MAX_AUTH_ROUNDS {
+                    return Err(AmtError::Auth(
+                        "too many authentication challenges".to_string(),
+                    ));
+                }
+            } else if reply_type == 0 {
+                // Method list is distinct from challenge rounds; still bound
+                // total method-list frames via rounds so a peer cannot loop.
+                rounds += 1;
+                if rounds > MAX_AUTH_ROUNDS + 1 {
+                    return Err(AmtError::Auth(
+                        "too many authentication replies".to_string(),
+                    ));
+                }
+            }
+
+            // Dispatch order mirrors the original client exactly: an authType-0
+            // reply is ALWAYS the method list (even though it carries status 0),
+            // digest challenges arrive as types 3/4 with status 1, and only a
+            // status-0 reply with a non-zero authType is the final success.
+            if reply_type == 0 {
+                // Method list: prefer digest-with-cnonce, fall back to legacy.
+                let query = if methods.contains(&AUTH_METHOD_DIGEST_CNONCE) {
+                    build_auth_query_digest(username)
+                } else if methods.contains(&AUTH_METHOD_DIGEST_LEGACY) {
+                    build_auth_query_legacy(username)
+                } else {
+                    return Err(AmtError::Auth(
+                        "device offers no supported digest authentication method".to_string(),
+                    ));
+                };
+                stream.write_all(&query).await.map_err(|e| io_error(&e))?;
+                continue;
+            }
+            if status == STATUS_SUCCESS {
+                return Ok(());
+            }
+            if status != 1 {
+                return Err(AmtError::Auth(format!(
+                    "authentication rejected with status {status}"
+                )));
+            }
+            if (reply_type == AUTH_METHOD_DIGEST_LEGACY || reply_type == AUTH_METHOD_DIGEST_CNONCE)
+                && !nonce.is_empty()
+            {
+                // Digest challenge: respond with the computed digest.
+                let cnonce = generate_cnonce();
+                let response = build_auth_response(
+                    reply_type,
+                    username,
+                    password,
+                    &realm,
+                    &nonce,
+                    &cnonce,
+                    qop.as_deref(),
+                );
+                stream
+                    .write_all(&response)
+                    .await
+                    .map_err(|e| io_error(&e))?;
+            } else {
+                return Err(AmtError::Auth(format!(
+                    "unexpected auth reply (status {status}, type {reply_type})"
+                )));
+            }
+        }
         let n = stream.read(&mut chunk).await.map_err(|e| io_error(&e))?;
         if n == 0 {
             return Err(AmtError::NotAmt(
                 "device closed the connection during authentication".to_string(),
             ));
         }
+        if acc.len().saturating_add(n) > MAX_HANDSHAKE_ACC_BYTES {
+            return Err(AmtError::Auth(
+                "handshake buffer exceeded maximum size".to_string(),
+            ));
+        }
         acc.extend_from_slice(&chunk[..n]);
-        let Some(msg) = take_message(acc).map_err(|e| io_error(&e))? else {
-            continue;
-        };
-        let ServerMessage::AuthReply {
-            status,
-            auth_type: reply_type,
-            methods,
-            realm,
-            nonce,
-            qop,
-        } = msg
-        else {
-            continue;
-        };
-
-        // Dispatch order mirrors the original client exactly: an authType-0
-        // reply is ALWAYS the method list (even though it carries status 0),
-        // digest challenges arrive as types 3/4 with status 1, and only a
-        // status-0 reply with a non-zero authType is the final success.
-        if reply_type == 0 {
-            // Method list: prefer digest-with-cnonce, fall back to legacy.
-            let query = if methods.contains(&AUTH_METHOD_DIGEST_CNONCE) {
-                build_auth_query_digest(username)
-            } else if methods.contains(&AUTH_METHOD_DIGEST_LEGACY) {
-                build_auth_query_legacy(username)
-            } else {
-                return Err(AmtError::Auth(
-                    "device offers no supported digest authentication method".to_string(),
-                ));
-            };
-            stream.write_all(&query).await.map_err(|e| io_error(&e))?;
-            continue;
-        }
-        if status == STATUS_SUCCESS {
-            break;
-        }
-        if status != 1 {
-            return Err(AmtError::Auth(format!(
-                "authentication rejected with status {status}"
-            )));
-        }
-        if (reply_type == AUTH_METHOD_DIGEST_LEGACY || reply_type == AUTH_METHOD_DIGEST_CNONCE)
-            && !nonce.is_empty()
-        {
-            // Digest challenge: respond with the computed digest.
-            let cnonce = generate_cnonce();
-            let response = build_auth_response(
-                reply_type,
-                username,
-                password,
-                &realm,
-                &nonce,
-                &cnonce,
-                qop.as_deref(),
-            );
-            stream
-                .write_all(&response)
-                .await
-                .map_err(|e| io_error(&e))?;
-        } else {
-            return Err(AmtError::Auth(format!(
-                "unexpected auth reply (status {status}, type {reply_type})"
-            )));
-        }
     }
-    Ok(())
 }
 
 /// Query for a digest challenge using auth type 3 (legacy digest, no
@@ -1225,5 +1277,106 @@ mod tests {
             other => panic!("expected NotAmt, got {other:?}"),
         }
         server.await.unwrap();
+    }
+
+    #[test]
+    fn auth_reply_rejects_oversized_and_u32_max_length() {
+        let mut max_frame = vec![OP_AUTH_REPLY, 1, 0, 0, 4];
+        max_frame.extend_from_slice(&u32::MAX.to_le_bytes());
+        assert!(ServerMessage::parse(&max_frame).is_err());
+
+        let mut big_frame = vec![OP_AUTH_REPLY, 1, 0, 0, 4];
+        big_frame.extend_from_slice(
+            &(u32::try_from(MAX_AUTH_DATA_LEN).expect("fits u32") + 1).to_le_bytes(),
+        );
+        assert!(ServerMessage::parse(&big_frame).is_err());
+    }
+
+    #[tokio::test]
+    async fn handshake_drains_coalesced_frames_without_deadlock() {
+        let (mut client, mut peer) = tokio::io::duplex(256);
+        let mut acc = Vec::new();
+        let mut coalesced = vec![OP_RECORDING_NOTICE];
+        coalesced.extend_from_slice(&start_reply(STATUS_SUCCESS));
+        peer.write_all(&coalesced).await.unwrap();
+
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            wait_for_start_reply(&mut client, Protocol::Kvm, &mut acc),
+        )
+        .await
+        .expect("wait_for_start_reply deadlocked on coalesced frames")
+        .expect("start reply should succeed");
+        assert_eq!(acc, [] as [u8; 0]);
+
+        let mut coalesced_auth = vec![OP_SERVER_KEEPALIVE, 0, 0, 0, 0, 0, 0, 0];
+        let mut ok_reply = vec![OP_AUTH_REPLY, STATUS_SUCCESS, 0, 0, AUTH_METHOD_DIGEST_CNONCE];
+        ok_reply.extend_from_slice(&0u32.to_le_bytes());
+        coalesced_auth.extend_from_slice(&ok_reply);
+        peer.write_all(&coalesced_auth).await.unwrap();
+
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            authenticate(&mut client, "admin", "secret", &mut acc),
+        )
+        .await
+        .expect("authenticate deadlocked on coalesced frames")
+        .expect("auth should succeed");
+    }
+
+    #[tokio::test]
+    async fn authenticate_rejects_excessive_challenge_rounds() {
+        let (mut client, mut peer) = tokio::io::duplex(1024);
+        let mut acc = Vec::new();
+        let mut challenge = Vec::new();
+        let mut tlv = Vec::new();
+        push_len_prefixed(&mut tlv, b"Digest:realm");
+        push_len_prefixed(&mut tlv, b"nonce123");
+        push_len_prefixed(&mut tlv, b"auth");
+        for _ in 0..=MAX_AUTH_ROUNDS {
+            challenge.push(OP_AUTH_REPLY);
+            challenge.extend_from_slice(&[1, 0, 0, AUTH_METHOD_DIGEST_CNONCE]);
+            push_u32_le(&mut challenge, u32::try_from(tlv.len()).unwrap());
+            challenge.extend_from_slice(&tlv);
+        }
+        peer.write_all(&challenge).await.unwrap();
+
+        let err = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            authenticate(&mut client, "admin", "secret", &mut acc),
+        )
+        .await
+        .expect("authenticate looped infinitely")
+        .expect_err("excessive challenges must fail");
+        assert!(matches!(err, AmtError::Auth(_)));
+    }
+
+    #[tokio::test]
+    async fn handshake_rejects_oversized_accumulator() {
+        let (mut client, mut peer) = tokio::io::duplex(4096);
+        let mut acc = vec![OP_INCOMING_DATA, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff];
+        // Wait: OP_INCOMING_DATA max payload is u16::MAX (65_535 < 65_536); use
+        // a truncated frame at MAX_HANDSHAKE_ACC_BYTES so read overflows by 1.
+        acc.clear();
+        acc.resize(MAX_HANDSHAKE_ACC_BYTES, 0);
+        acc[0] = OP_INCOMING_DATA;
+        acc[8] = 0xff;
+        acc[9] = 0xff;
+        peer.write_all(&[0u8]).await.unwrap();
+        let err = wait_for_start_reply(&mut client, Protocol::Kvm, &mut acc)
+            .await
+            .expect_err("oversized start acc must fail");
+        assert!(matches!(err, AmtError::NotAmt(_)));
+
+        let (mut client2, mut peer2) = tokio::io::duplex(4096);
+        let mut acc2 = vec![0u8; MAX_HANDSHAKE_ACC_BYTES];
+        acc2[0] = OP_INCOMING_DATA;
+        acc2[8] = 0xff;
+        acc2[9] = 0xff;
+        peer2.write_all(&[0u8]).await.unwrap();
+        let err2 = authenticate(&mut client2, "admin", "secret", &mut acc2)
+            .await
+            .expect_err("oversized auth acc must fail");
+        assert!(matches!(err2, AmtError::Auth(_)));
     }
 }
