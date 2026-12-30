@@ -485,14 +485,40 @@ async fn collect_replies(
     timeout: Duration,
     parse: impl Fn(std::net::SocketAddr, &[u8]) -> Option<DeviceInfo>,
 ) -> Result<Vec<DeviceInfo>, AmtError> {
+    use std::io::ErrorKind;
+
     let mut replies = Replies::default();
+    let mut logged_error = false;
     let mut buf = [0; 4097];
     let deadline = tokio::time::Instant::now() + timeout.min(Duration::from_secs(30));
     while !replies.full() && tokio::time::Instant::now() < deadline {
         let Ok(result) = tokio::time::timeout_at(deadline, socket.receive(&mut buf)).await else {
             break;
         };
-        let (len, sender) = result?;
+        // A UDP socket may report an earlier destination's ICMP error on
+        // the next receive. Keep listening within the original work budget.
+        let (len, sender) = match result {
+            Ok(packet) => packet,
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    ErrorKind::ConnectionRefused
+                        | ErrorKind::ConnectionReset
+                        | ErrorKind::HostUnreachable
+                        | ErrorKind::NetworkUnreachable
+                        | ErrorKind::Interrupted
+                        | ErrorKind::TimedOut
+                ) =>
+            {
+                replies.processed += 1;
+                if !logged_error {
+                    log::debug!("Ignoring transient discovery receive error: {}", err.kind());
+                    logged_error = true;
+                }
+                continue;
+            }
+            Err(err) => return Err(err.into()),
+        };
         replies.accept(|| {
             if len == buf.len() {
                 None
@@ -723,6 +749,55 @@ mod tests {
         }
         assert_eq!(replies.devices.len(), MAX_RESULTS);
         replies.accept(|| panic!("producer still running"));
+    }
+
+    struct ReceiveErrors {
+        attempts: std::cell::Cell<usize>,
+        kind: std::io::ErrorKind,
+    }
+
+    impl DatagramSource for ReceiveErrors {
+        async fn receive(&self, buf: &mut [u8]) -> std::io::Result<(usize, std::net::SocketAddr)> {
+            tokio::task::yield_now().await;
+            let attempt = self.attempts.get() + 1;
+            assert!(attempt <= MAX_DATAGRAMS, "receive budget exceeded");
+            self.attempts.set(attempt);
+            if attempt != 2 {
+                return Err(self.kind.into());
+            }
+            let reply =
+                b"HTTP/1.1 200 OK\r\nServer: Intel\r\nLOCATION: https://192.0.2.1:16993/\r\n\r\n";
+            buf[..reply.len()].copy_from_slice(reply);
+            Ok((reply.len(), "192.0.2.1:1900".parse().unwrap()))
+        }
+    }
+
+    #[tokio::test]
+    async fn receive_errors_count_toward_the_limit_without_losing_later_replies() {
+        let scope = parse_ipv4_range("192.0.2.0/24").unwrap();
+        let source = ReceiveErrors {
+            attempts: std::cell::Cell::new(0),
+            kind: std::io::ErrorKind::ConnectionRefused,
+        };
+        let devices = collect_replies(&source, Duration::from_secs(5), |sender, bytes| {
+            ssdp_reply(scope, sender.ip(), bytes)
+        })
+        .await
+        .unwrap();
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].host, "192.0.2.1");
+        assert_eq!(source.attempts.get(), MAX_DATAGRAMS);
+    }
+
+    #[tokio::test]
+    async fn fatal_receive_errors_stop_immediately() {
+        let source = ReceiveErrors {
+            attempts: std::cell::Cell::new(0),
+            kind: std::io::ErrorKind::PermissionDenied,
+        };
+        let result = collect_replies(&source, Duration::from_secs(5), |_, _| None).await;
+        assert!(matches!(result, Err(AmtError::Network(e)) if e.kind() == source.kind));
+        assert_eq!(source.attempts.get(), 1);
     }
 
     struct Fixture(tokio::sync::Mutex<tokio::sync::mpsc::Receiver<Vec<u8>>>);
