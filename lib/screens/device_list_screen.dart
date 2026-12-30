@@ -482,7 +482,7 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
                                           ? 'Scan incomplete'
                                           : FlowText.empty.of(context),
                                   subtitle: state.isLoading
-                                      ? 'Waiting for the reviewed scan to finish.'
+                                      ? 'Devices will appear here when the scan finishes.'
                                       : 'Scan your management network or add a device by hostname or IP address.'))
                             else if (pending == 0)
                               SliverToBoxAdapter(
@@ -605,8 +605,7 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
                                   : 'Configure an HTTPS relay in Settings first.',
                           style: Theme.of(ctx).textTheme.titleMedium),
                       const SizedBox(height: 12),
-                      Text(
-                          range ?? 'Automatic local subnet and local multicast',
+                      Text(range ?? 'Local subnet and multicast discovery',
                           style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
                               color: Theme.of(ctx).colorScheme.primary)),
                       if (!direct) const SizedBox(height: 12),

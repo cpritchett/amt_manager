@@ -136,8 +136,7 @@ void main() {
     expect(relay.requests, isEmpty);
     await tap('Scan network');
     await tap('Scan local network');
-    expect(find.text('Automatic local subnet and local multicast'),
-        findsOneWidget);
+    expect(find.text('Local subnet and multicast discovery'), findsOneWidget);
     await tap('Cancel');
     expect(relay.requests, isEmpty);
     await tap('Scan network');
