@@ -18,6 +18,7 @@ import '../widgets/capability_filter.dart';
 import '../widgets/certificate_dialog.dart';
 import '../widgets/circuit_board.dart';
 import '../widgets/device_card.dart';
+import '../widgets/discovery_progress.dart';
 import '../widgets/empty_state.dart';
 import '../widgets/flow_text.dart';
 import '../widgets/hardware.dart';
@@ -357,13 +358,10 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
               ),
             if (state.isLoading) ...[
               const SizedBox(height: 12),
-              const LinearProgressIndicator(
-                  semanticsLabel: 'Discovering AMT devices'),
-              Align(
-                  alignment: Alignment.centerRight,
-                  child: TextButton(
-                      onPressed: ref.read(devicesProvider.notifier).discardScan,
-                      child: const Text('Discard scan results')))
+              DiscoveryProgress(
+                stage: state.stage,
+                onStop: ref.read(devicesProvider.notifier).discardScan,
+              ),
             ],
             if (state.error != null) ...[
               const SizedBox(height: 12),
@@ -470,23 +468,17 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
                               _inventory(devices,
                                   wide: wide, reorder: reorder, gutter: gutter)
                             else if (!filtered)
-                              SliverFillRemaining(
-                                  hasScrollBody: false,
-                                  child: EmptyState(
-                                      illustration: const LabIllustration(),
-                                      action: demo
-                                          ? null
-                                          : Wrap(
-                                              alignment: WrapAlignment.center,
-                                              children: [actions]),
-                                      title: state.isLoading
-                                          ? 'Looking for devices'
-                                          : state.failedScan != null
-                                              ? 'Scan incomplete'
-                                              : FlowText.empty.of(context),
-                                      subtitle: state.isLoading
-                                          ? 'Waiting for the reviewed scan to finish.'
-                                          : 'Scan your management network or add a device by hostname or IP address.'))
+                              _fillRemaining(EmptyState(
+                                  illustration: const LabIllustration(),
+                                  action: demo ? null : actions,
+                                  title: state.isLoading
+                                      ? 'Looking for devices'
+                                      : state.failedScan != null
+                                          ? 'Scan incomplete'
+                                          : FlowText.empty.of(context),
+                                  subtitle: state.isLoading
+                                      ? 'Devices will appear here when the scan finishes.'
+                                      : 'Scan your management network or add a device by hostname or IP address.'))
                             else if (pending == 0)
                               SliverToBoxAdapter(
                                   child: EmptyState(
@@ -506,6 +498,17 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
                       ))),
             )));
   }
+
+  // Wrapped scan actions can be taller than their intrinsic height after
+  // a failure adds a retry banner. Let the empty state scroll in that case.
+  Widget _fillRemaining(Widget child) => SliverLayoutBuilder(
+      builder: (context, constraints) => SliverToBoxAdapter(
+          child: ConstrainedBox(
+              constraints: BoxConstraints(
+                  minHeight: (constraints.viewportMainAxisExtent -
+                          constraints.precedingScrollExtent)
+                      .clamp(0.0, double.infinity)),
+              child: child)));
 
   Widget _inventory(List<AmtDevice> devices,
       {required bool wide, required bool reorder, required double gutter}) {
@@ -561,8 +564,9 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
   Future<void> _reviewScope(String range) async {
     final direct = DiscoveryService.direct;
     final validation = DiscoveryService.validateScanRange(range);
-    final canonical =
-        validation == null ? DiscoveryService.canonicalizeScanRange(range) : null;
+    final canonical = validation == null
+        ? DiscoveryService.canonicalizeScanRange(range)
+        : null;
     String? relay;
     try {
       if (!direct) relay = await ref.read(storageProvider).getRelayServerUrl();
@@ -575,7 +579,6 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
         (endpoint != null &&
             endpoint.scheme == 'https' &&
             endpoint.host.isNotEmpty);
-    final canStart = configured && validation == null;
     final proceed = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
@@ -594,29 +597,33 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
                           style: Theme.of(ctx).textTheme.titleMedium),
                       const SizedBox(height: 12),
                       if (validation != null)
-                        Text(
-                          validation,
-                          style: TextStyle(
-                            color: Theme.of(ctx).colorScheme.error,
-                          ),
-                        )
+                        Text(validation,
+                            style: TextStyle(
+                                color: Theme.of(ctx).colorScheme.error))
                       else
-                        Text(canonical ??
-                            'Automatic local subnet and local multicast'),
+                        Text(
+                            canonical ?? 'Local subnet and multicast discovery',
+                            style: Theme.of(ctx)
+                                .textTheme
+                                .titleMedium
+                                ?.copyWith(
+                                    color: Theme.of(ctx).colorScheme.primary)),
+                      if (!direct) const SizedBox(height: 12),
                       if (!direct)
                         const Text(
                             'Use a current relay. Older versions may also send local multicast. The relay returns its full inventory.'),
                       const SizedBox(height: 12),
                       const Text(
-                          'Only scan networks you administer. Discarding results keeps the current list. Requests already sent may finish.'),
+                          'Only scan networks you administer. If you stop the scan, your device list won’t change. If you use a relay, it may still finish the scan.'),
                     ]),
                 actions: [
                   TextButton(
                       onPressed: () => Navigator.pop(ctx, false),
                       child: const Text('Cancel')),
                   FilledButton(
-                      onPressed:
-                          canStart ? () => Navigator.pop(ctx, true) : null,
+                      onPressed: configured && validation == null
+                          ? () => Navigator.pop(ctx, true)
+                          : null,
                       child: const Text('Start scan')),
                 ]));
     if (mounted && proceed == true) {
@@ -637,7 +644,9 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
           Future<void> scan({required bool local}) async {
             final range = local ? '' : rangeController.text.trim();
             if (!local) {
-              final validation = DiscoveryService.validateScanRange(range);
+              final validation = range.isEmpty
+                  ? 'Enter a range or choose Scan local network'
+                  : DiscoveryService.validateScanRange(range);
               if (validation != null) {
                 setDialogState(() => errorText = validation);
                 return;

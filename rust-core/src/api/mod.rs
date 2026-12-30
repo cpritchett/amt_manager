@@ -2,6 +2,8 @@
 
 use flutter_rust_bridge::frb;
 
+pub mod stop;
+
 use crate::amt;
 use crate::db;
 
@@ -91,6 +93,18 @@ pub async fn discover_devices(
     discover::discover_amd_devices(timeout_secs, range.as_deref())
         .await
         .map_err(|e| e.to_string())
+}
+
+/// Run the existing discovery operation with a caller-owned stop signal.
+/// Dropping the operation releases its sockets without publishing partial results.
+#[frb]
+pub async fn discover_until_stopped(
+    timeout_secs: u64,
+    range: Option<String>,
+    stop: &stop::DiscoveryStop,
+) -> Result<Vec<DeviceInfo>, String> {
+    stop.until_stopped(discover_devices(timeout_secs, range))
+        .await
 }
 
 /// Test connection to an AMT device and retrieve detailed info

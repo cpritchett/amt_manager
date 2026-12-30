@@ -3,6 +3,7 @@
 
 // ignore_for_file: invalid_use_of_internal_member, unused_import, unnecessary_import
 
+import 'api/stop.dart';
 import 'db/secrets.dart';
 import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
@@ -23,6 +24,15 @@ Future<List<DeviceInfo>> discoverDevices(
         {required BigInt timeoutSecs, String? range}) =>
     RustLib.instance.api
         .crateApiDiscoverDevices(timeoutSecs: timeoutSecs, range: range);
+
+/// Run the existing discovery operation with a caller-owned stop signal.
+/// Dropping the operation releases its sockets without publishing partial results.
+Future<List<DeviceInfo>> discoverUntilStopped(
+        {required BigInt timeoutSecs,
+        String? range,
+        required DiscoveryStop stop}) =>
+    RustLib.instance.api.crateApiDiscoverUntilStopped(
+        timeoutSecs: timeoutSecs, range: range, stop: stop);
 
 /// Test connection to an AMT device and retrieve detailed info
 Future<DeviceInfo> testConnection(
