@@ -29,11 +29,13 @@ class _Client extends Fake implements http.Client {
   final reply = Completer<http.Response>();
   int closes = 0;
   int reads = 0;
+  Object? postedBody;
   @override
   void close() => closes++;
   @override
   Future<http.Response> post(Uri url,
       {Map<String, String>? headers, Object? body, Encoding? encoding}) {
+    postedBody = body;
     started.complete();
     return reply.future;
   }
@@ -52,14 +54,17 @@ class _Trust extends Fake implements RelayTrust {
 }
 
 void main() {
-  test('stop during relay POST closes once and never reads inventory',
+  test('stopping a normalized scan closes once and never reads inventory',
       () async {
     final trust = _Trust();
     final phases = <DiscoveryStage>[];
     final run = DiscoveryRun(phases.add);
     final service = DiscoveryService(storage: _Storage(), trust: trust);
-    final result = service.discover(relay: _url, run: run);
+    final result =
+        service.discover(range: ' 192.0.2.077 / 024 ', relay: _url, run: run);
     await trust.client.started.future;
+    expect(jsonDecode(trust.client.postedBody! as String),
+        {'range': '192.0.2.0/24'});
     run.cancel();
     run.cancel();
     expect(trust.client.closes, 1);
@@ -68,6 +73,19 @@ void main() {
     expect(trust.client.reads, 0);
     expect(trust.client.closes, 1);
     expect(phases, [DiscoveryStage.relay]);
+  });
+
+  test('an invalid range never starts a cancellable relay scan', () async {
+    final trust = _Trust();
+    final phases = <DiscoveryStage>[];
+    final service = DiscoveryService(storage: _Storage(), trust: trust);
+    await expectLater(
+        service.discover(
+            range: '192.0.2.5/15', relay: _url, run: DiscoveryRun(phases.add)),
+        throwsFormatException);
+    expect(phases, isEmpty);
+    expect(trust.client.started.isCompleted, isFalse);
+    expect(trust.client.reads, 0);
   });
 
   test('new run after cancellation can reach inventory and close normally',

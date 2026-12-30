@@ -25,6 +25,7 @@ class DiscoveryService {
   Future<List<AmtDevice>> discover(
       {String? range, required String? relay, DiscoveryRun? run}) async {
     run?.check();
+    final scope = canonicalScanRange(range);
     if (direct) {
       if (relay != null) throw Failure.relay;
       final stop = DiscoveryStop.create();
@@ -32,7 +33,7 @@ class DiscoveryService {
         run?.attach(stop.cancel);
         run?.stage(DiscoveryStage.local);
         final devices = await discoverUntilStopped(
-            timeoutSecs: BigInt.from(5), range: range, stop: stop);
+            timeoutSecs: BigInt.from(5), range: scope, stop: stop);
         run?.check();
         return devices.map(_fromRustDeviceInfo).toList();
       } finally {
@@ -44,7 +45,7 @@ class DiscoveryService {
       throw Failure.relay;
     }
     run?.check();
-    return _discoverViaRelay(relay, range: range, run: run);
+    return _discoverViaRelay(relay, range: scope, run: run);
   }
 
   /// Map a Rust [`DeviceInfo`] onto the client's [`AmtDevice`] model.
@@ -89,7 +90,7 @@ class DiscoveryService {
           .post(
             Uri.parse('$relayUrl/api/discover'),
             headers: headers,
-            body: jsonEncode({'range': range?.trim()}),
+            body: jsonEncode({'range': range}),
           )
           .timeout(const Duration(seconds: 45));
       Failure.checkRelay(scan.statusCode);
@@ -116,45 +117,76 @@ class DiscoveryService {
   /// Validate a scan target accepted by the native discovery scanner.
   /// Returns an error message, or null when [range] is valid.
   static String? validateScanRange(String range) {
-    final value = range.trim();
+    try {
+      canonicalScanRange(range);
+      return null;
+    } on FormatException catch (error) {
+      return error.message;
+    }
+  }
+
+  /// Return the exact scope for review and transmission. Only the automatic
+  /// local option has no address. Bad input must never fall back to that scan.
+  static String? canonicalScanRange(String? range) {
+    final value = range?.trim() ?? '';
     if (value.isEmpty) return null;
 
     if (value.contains('-')) {
       final parts = value.split('-');
-      if (parts.length != 2) return 'Enter a valid IP range';
-      final min = _ipv4ToInt(parts[0].trim());
-      final max = _ipv4ToInt(parts[1].trim());
-      if (min == null || max == null) return 'Enter a valid IP range';
-      if (min > max) return 'The range start must be before the range end';
-      if (max - min + 1 > 65536) return 'A scan may cover at most 65,536 hosts';
-      return null;
+      const invalid = FormatException('Enter a valid IP range');
+      if (parts.length != 2) throw invalid;
+      final min = _ipv4ToInt(parts.first.trim());
+      final max = _ipv4ToInt(parts.last.trim());
+      if (min == null || max == null) throw invalid;
+      if (min > max) {
+        throw const FormatException(
+            'The range start must be before the range end');
+      }
+      if (max - min + 1 > 65536) {
+        throw const FormatException('A scan may cover at most 65,536 hosts');
+      }
+      return '${_address(min)}-${_address(max)}';
     }
 
     if (value.contains('/')) {
       final parts = value.split('/');
-      if (parts.length != 2) return 'Enter a valid CIDR subnet';
-      final ip = _ipv4ToInt(parts[0].trim());
-      final prefix = int.tryParse(parts[1].trim());
-      if (ip == null) return 'Enter a valid IPv4 address';
-      if (prefix == null || prefix < 16 || prefix > 32) {
-        return 'Subnet prefix must be between /16 and /32';
+      if (parts.length != 2) {
+        throw const FormatException('Enter a valid CIDR subnet');
       }
-      return null;
+      final ip = _ipv4ToInt(parts.first.trim());
+      if (ip == null) throw const FormatException('Enter a valid IPv4 address');
+      final bits = parts.last.trim();
+      final prefix =
+          _decimal.hasMatch(bits) ? int.tryParse(bits, radix: 10) : null;
+      if (prefix == null || prefix < 16 || prefix > 32) {
+        throw const FormatException(
+            'Subnet prefix must be between /16 and /32');
+      }
+      final hostBits = 32 - prefix;
+      final network = (ip >> hostBits) << hostBits;
+      return '${_address(network)}/$prefix';
     }
 
-    if (_ipv4ToInt(value) == null) {
-      return 'Enter an IPv4 address, subnet, or IP range';
+    final ip = _ipv4ToInt(value);
+    if (ip == null) {
+      throw const FormatException('Enter an IPv4 address, subnet, or IP range');
     }
-    return null;
+    return _address(ip);
   }
+
+  static final _decimal = RegExp(r'^[0-9]+$');
+
+  static String _address(int value) => [
+        for (final shift in [24, 16, 8, 0]) (value >> shift) & 255
+      ].join('.');
 
   static int? _ipv4ToInt(String value) {
     final octets = value.split('.');
     if (octets.length != 4) return null;
     var result = 0;
     for (final octet in octets) {
-      if (octet.isEmpty || octet.length > 3) return null;
-      final number = int.tryParse(octet);
+      if (octet.length > 3 || !_decimal.hasMatch(octet)) return null;
+      final number = int.tryParse(octet, radix: 10);
       if (number == null || number < 0 || number > 255) return null;
       result = (result << 8) | number;
     }
