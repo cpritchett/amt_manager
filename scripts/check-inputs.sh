@@ -29,5 +29,5 @@ gitleaks dir --redact=100 --no-banner --exit-code 17 "$tmp/fixture" >/dev/null 2
 [[ $status == 17 ]] || { echo 'Gitleaks did not flag the dummy token'; exit 1; }
 
 gitleaks git --redact=100 --no-banner .
-zizmor --offline --min-severity high .github/workflows
+zizmor --offline --min-severity low .github/workflows
 python3 scripts/check-advisories.py
