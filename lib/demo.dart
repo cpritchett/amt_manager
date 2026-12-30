@@ -5,6 +5,9 @@ library;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'demo/boot_plan.dart';
+import 'demo/admin_screen.dart';
+import 'providers/admin_preview.dart';
 import 'main.dart' show AmtManagerApp;
 import 'models/capabilities.dart';
 import 'models/device.dart';
@@ -23,17 +26,12 @@ class OfflineDemo extends StatelessWidget {
         overrides: [
           demoModeProvider.overrideWithValue(true),
           capabilitiesProvider
-              .overrideWith((ref, target) async => switch (target.id) {
-                    'Beacon' => const DeviceCapabilities(
-                        profile: ManagementProfile.standard),
-                    'Juniper' => const DeviceCapabilities(
-                        profile: ManagementProfile.amt,
-                        kvmState: Availability.disabled),
-                    'Workshop' => const DeviceCapabilities(),
-                    _ => const DeviceCapabilities(
-                        profile: ManagementProfile.amt,
-                        kvmState: Availability.enabled),
-                  }),
+              .overrideWith((ref, target) async => _capabilities(target.id)),
+          adminPreviewProvider
+              .overrideWithValue((devices) => AdminScreen(hosts: [
+                    for (final d in devices)
+                      SampleHost(d, _capabilities(d.id).profile),
+                  ])),
           kvmFactoryProvider.overrideWithValue(KvmPreview.new),
           devicesProvider.overrideWith(_SampleDevices.new),
         ],
@@ -107,3 +105,12 @@ class _SampleDevices extends DevicesNotifier {
     ]);
   }
 }
+
+DeviceCapabilities _capabilities(String id) => switch (id) {
+      'Beacon' => const DeviceCapabilities(profile: ManagementProfile.standard),
+      'Juniper' => const DeviceCapabilities(
+          profile: ManagementProfile.amt, kvmState: Availability.disabled),
+      'Workshop' => const DeviceCapabilities(),
+      _ => const DeviceCapabilities(
+          profile: ManagementProfile.amt, kvmState: Availability.enabled),
+    };

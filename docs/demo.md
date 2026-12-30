@@ -33,3 +33,14 @@ Set **Intel AMT** and **KVM enabled**, choose **Save view** and name it **Remote
 Select **Remote consoles**, open its menu again and choose **Make default**. Switch to **Media lab**, then choose **Preview launch**. The demo returns to the three remote consoles.
 
 Demo views and the launch choice disappear when you close the demo. The regular app [remembers your launch view](homelab.md#choose-a-launch-view) on this device.
+
+## Try a one-time boot change
+
+Clear filters, then select **Boot options**. At large text sizes, use the tuning icon beside **Offline demo**. Only devices visible when you opened the page are included. Select a device name to inspect the sample network, DNS, provisioning mode and normal boot order. Checkboxes select targets separately. The demo determines which devices you can select.
+
+1. Keep **Atlas** and **Nightingale** selected. Compare the reasons the other four machines are excluded. Try selecting just one eligible machine and check the names and addresses under **Review**. Cancel to go back without applying changes.
+2. Choose **Network (PXE)**, review and choose **Apply in demo**. **Cancel remaining** stops unfinished work. Atlas confirms its change. The first request to Nightingale gets no reply. Select **Check boot settings** to learn whether the change took effect. Review the list again to retry only the changes that were cancelled or didn’t take effect.
+3. Choose **Simulate restart**. The devices with confirmed changes boot from the network once. Check **Next boot** to see that they’ll use the local disk again. **Reset demo** clears this run.
+4. Repeat with **BIOS setup**. This time Nightingale applied the setting before losing the reply. Checking the setting confirms the change and avoids a second attempt.
+
+Leaving **Boot options** resets the simulated settings. The demo never contacts a real device. Actual boot options and recovery steps depend on the firmware.
