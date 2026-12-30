@@ -14,6 +14,9 @@ Close the app and stop the relay before copying data. Take a consistent SQLite b
 
 On Linux, also check [application support](qualification.md#repeat-a-clean-installation) for `amt_credentials.db` when the profile was created without an XDG Documents directory.
 
+On Unix, the native client creates new store directories with mode `0700` and the database with mode `0600`. It checks existing database, journal, WAL and shared-memory files on open. Existing parent directories keep their original permissions. On Windows, access follows the directory ACL. Choose a private local directory for `AMT_MANAGER_DB_PATH` and use the same database path across concurrent clients. Android uses Flutter secure storage.
+
+If the native store is busy, allow the other operation to finish and retry. The native list API returns account metadata only. Retrieving an individual credential still requires its device ID and access to the OS keyring.
 
 The database files contain readable metadata. Older Flutter files can also contain the master key, a token or an unencrypted certificate. Treat all copies as sensitive, even after migration. Removing a row does not erase earlier backups or journal pages.
 

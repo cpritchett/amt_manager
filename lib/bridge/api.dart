@@ -60,7 +60,7 @@ Future<CredentialEntry?> getCredentials({required String deviceId}) =>
 Future<void> deleteCredentials({required String deviceId}) =>
     RustLib.instance.api.crateApiDeleteCredentials(deviceId: deviceId);
 
-/// List all saved devices with their credentials status
+/// List saved account metadata. Password and certificate fields are always null.
 Future<List<CredentialEntry>> listDevices() =>
     RustLib.instance.api.crateApiListDevices();
 
