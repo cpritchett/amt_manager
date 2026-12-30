@@ -15,15 +15,15 @@ echo "Building Rust core for desktop..."
 case "$(uname -s)" in
   Darwin)
     echo "  Building for macOS..."
-    cargo build --release
+    cargo build --locked --release
     ;;
   Linux)
     echo "  Building for Linux..."
-    cargo build --release
+    cargo build --locked --release
     ;;
   MINGW*|MSYS*|CYGWIN*)
     echo "  Building for Windows..."
-    cargo build --release
+    cargo build --locked --release
     ;;
   *)
     echo "Unknown platform: $(uname -s)"
