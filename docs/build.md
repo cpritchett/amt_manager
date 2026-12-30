@@ -20,7 +20,7 @@ cargo build --locked --release --manifest-path rust-core/Cargo.toml
 On Windows and Linux, run the Cargo command above before the Flutter release build. Keep the default Cargo output directory, `rust-core/target/release/`. CMake installs the native library if it exists. Without it the client can only use a relay.
 
 - **Windows** needs Visual Studio with Desktop development with C++. Run `flutter build windows --release` and keep the entire `build/windows/x64/runner/Release/` directory together, including `amt_manager_core.dll`, Flutter, plugins and data.
-- **Linux** needs GTK and Secret Service development headers. On Ubuntu, install `clang cmake ninja-build pkg-config libgtk-3-dev libsecret-1-dev` with apt. Run `flutter build linux --release`. The x64 bundle is in `build/linux/x64/release/bundle/`, with `lib/libamt_manager_core.so`. Unlock the desktop keyring before using saved credentials.
+- **Linux** needs GTK and Secret Service development headers. On Ubuntu, install `clang cmake ninja-build pkg-config libgtk-3-dev libsecret-1-dev libdbus-1-dev` with apt. Run `flutter build linux --release`. The x64 bundle is in `build/linux/x64/release/bundle/`, with `lib/libamt_manager_core.so`. Unlock the desktop keyring before using saved credentials.
 
 ## Android
 
@@ -62,6 +62,7 @@ Both mobile release builds are unsigned. Use them for verification only. See [re
 The Flutter UI lives in `lib/`. `rust-core/` handles discovery, WS-MAN and console protocols. The Axum service in `relay-server/` uses the same core. Edit `rust-core/src/api/mod.rs` and regenerate the bridge with the version in `pubspec.lock`.
 
 ```sh
+cargo install cargo-expand --version 1.0.132 --locked
 cargo install flutter_rust_bridge_codegen --version 2.13.0 --locked
 flutter_rust_bridge_codegen generate
 ```

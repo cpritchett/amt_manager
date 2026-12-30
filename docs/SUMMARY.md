@@ -18,6 +18,7 @@
 # Development
 
 - [Build the app](build.md)
+- [Build inputs and security checks](build-inputs.md)
 - [Tests and contributions](testing.md)
 - [AMT simulator](simulator.md)
 - [Accessibility checks](interaction-checks.md)
