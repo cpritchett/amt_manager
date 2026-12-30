@@ -4,7 +4,7 @@ Use a clean checkout at the commit recorded in Actions. Download the app and its
 
 | Input | Source of truth |
 | --- | --- |
-| Flutter and bundled Dart | The [build workflow](https://github.com/nlistgarten/amt_manager/blob/main/.github/workflows/build-all.yml) checks Flutter 3.50.4 at `fd84ba6db81a704a5cc59ea539c3ecc244c930b3`. Run `flutter pub get --enforce-lockfile`. Pub verifies hosted packages against `pubspec.lock`. |
+| Flutter and bundled Dart | [SDK setup](https://github.com/nlistgarten/amt_manager/blob/main/scripts/setup-flutter.sh) verifies the Flutter 3.50.4 tag before checking out `fd84ba6db81a704a5cc59ea539c3ecc244c930b3`. Run `flutter pub get --enforce-lockfile`. Pub verifies hosted packages against `pubspec.lock`. |
 | Rust | Use Rust 1.101.0, Cargo and the target libraries for it. Both crates have separate lockfiles. Build with `--locked`. OpenH264 and bundled SQLite come from checksummed crates. |
 | Native bridge | Dart and Rust use 2.13.0. The [generation check](build.md) installs cargo-expand 1.0.132 and the matching generator with locked dependencies. All clients build the reviewed, committed output. |
 | Android | Zulu JDK 17.0.21+1.2, cargo-ndk 4.1.2 and NDK 28.2.13676358. See `android/settings.gradle.kts` for plugin versions and `android/gradle/wrapper/gradle-wrapper.properties` for the distribution checksum. |
