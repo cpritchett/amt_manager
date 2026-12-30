@@ -33,6 +33,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          fetch-depth: 0
           persist-credentials: false
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -40,6 +41,8 @@ jobs:
           toolchain: ${{ env.RUST_VERSION }}
       - name: Scan checked-in inputs
         run: bash scripts/check-inputs.sh
+      - name: Test Android rate limit handling offline
+        run: bash scripts/test-android-packages.sh
 
   bindings:
     name: Check generated bindings
@@ -324,8 +327,7 @@ jobs:
       
       - name: Build unsigned Android verification packages
         run: |
-          flutter build apk --release
-          flutter build appbundle --release
+          bash scripts/build-android-packages.sh
           mkdir build/verification
           cp build/app/outputs/flutter-apk/app-release.apk build/verification/
           cp build/app/outputs/bundle/release/app-release.aab build/verification/
