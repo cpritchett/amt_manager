@@ -13,7 +13,11 @@
 
 These are the workflow's expected paths. A green compile step alone does not verify packaging. If an artifact is missing, compare the job's output directory with its upload pattern. Reproduce failures using the [platform build guide](build.md).
 
-If Maven Central rate limits an Android dependency download (HTTP 429), the workflow waits 60 seconds and retries the affected package once. A failed App Bundle build doesn’t repeat a successful APK build. Other errors fail the step immediately. Run `bash scripts/test-android-packages.sh` to test the retry rules offline.
+If Maven Central rate limits an Android dependency download (HTTP 429), the workflow waits 60 seconds and retries the affected package once. A failed App Bundle build doesn’t repeat a successful APK build. Other errors fail the step immediately.
+
+If the rate limit affected Kotlin, the GitHub Actions retry uses [Google’s Maven Central mirror](https://docs.cloud.google.com/docs/buildpacks/java) first for `org.jetbrains.kotlin` plugin dependencies in Flutter’s own Gradle build. The script removes the temporary Gradle home when it exits. App repositories and local builds stay unchanged.
+
+Run `bash scripts/test-android-packages.sh` to test the retry rules offline.
 
 ## When Apple jobs run
 
