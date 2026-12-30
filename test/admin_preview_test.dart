@@ -141,12 +141,17 @@ void main() {
     expect(find.text('Review (2)'), findsOneWidget);
     await press('Review (2)');
     await press('Apply in demo');
+    expect(find.text('No reply'), findsOneWidget);
+    expect(find.text('Network (PXE) · 1 of 2 confirmed'), findsOneWidget);
     await press('Check boot settings');
+    expect(find.text('No reply'), findsNothing);
     await press('Retry (1)');
     expect(find.text('Atlas · 192.0.2.10'), findsNothing);
     await press('Apply in demo');
     await press('Simulate restart');
     expect(find.text('Booted'), findsNWidgets(2));
+    expect(find.text('Network (PXE) · 2 of 2 confirmed'), findsOneWidget);
+    expect(find.textContaining('normal boot order next time'), findsOneWidget);
     expect(t.takeException(), isNull);
   });
 }

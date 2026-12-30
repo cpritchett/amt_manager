@@ -9,8 +9,8 @@ import 'boot_plan.dart';
 enum Change {
   move('Switch subnet',
       'Move to the test VLAN and change DNS. The management connection will drop.'),
-  reconnect('Verify new route',
-      'Check the address and DNS using the new route.'),
+  reconnect(
+      'Verify new route', 'Check the address and DNS using the new route.'),
   restore('Restore original route',
       'Use the recovery console to restore DHCP and the original resolver.'),
   backup('Add recovery admin',
