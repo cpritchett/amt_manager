@@ -4,9 +4,12 @@ import '../models/capabilities.dart';
 import '../utils/theme.dart';
 import '../widgets/hardware.dart';
 import 'boot_plan.dart';
+import 'change_lab.dart';
+import 'lab_screen.dart';
 
 class AdminScreen extends StatefulWidget {
-  const AdminScreen({super.key, required this.hosts});
+  const AdminScreen({super.key, required this.hosts, this.history});
+  final LabHistory? history;
   final List<SampleHost> hosts;
 
   @override
@@ -16,12 +19,33 @@ class AdminScreen extends StatefulWidget {
 class _AdminScreenState extends State<AdminScreen> {
   late SampleHost focus = widget.hosts.first;
   late final selected = widget.hosts.where((h) => h.blocked == null).toSet();
+  late final history = widget.history ?? LabHistory();
+  late final devices = widget.hosts.map(LabDevice.new).toList();
+  final extra = trainingFleet();
+  bool expanded = false;
+  List<SampleHost> get hosts => [...widget.hosts, if (expanded) ...extra];
+  final recorded = <SampleHost, Outcome>{};
+
+  void report(BootPlan run) {
+    for (final host in run.hosts) {
+      final result = run.result(host)!;
+      if (result == Outcome.queued ||
+          result == Outcome.staging ||
+          recorded[host] == result) {
+        continue;
+      }
+      recorded[host] = result;
+      history.record(host.device.name, run.target.label, result.label);
+    }
+  }
+
   NextBoot target = NextBoot.network;
   BootPlan? plan;
 
   @override
   void dispose() {
     plan?.cancel();
+    if (plan != null) report(plan!);
     super.dispose();
   }
 
@@ -56,8 +80,11 @@ class _AdminScreenState extends State<AdminScreen> {
     if (!mounted || confirmed != true) return;
     final run = plan ??= BootPlan(hosts, target);
     await run.run(() {
+      report(run);
       if (mounted) setState(() {});
-    }, wait: () => Future<void>.delayed(const Duration(milliseconds: 1100)));
+    },
+        wait: () => Future<void>.delayed(
+            Duration(milliseconds: expanded ? 260 : 1100)));
   }
 
   Widget _row(SampleHost host, bool compact) {
@@ -153,7 +180,14 @@ class _AdminScreenState extends State<AdminScreen> {
       ('Management', focus.profile.label),
       ('Provisioning', focus.provisioning),
       ('Address', device.ipAddress),
-      ('IPv4', unknown ? 'Not reported' : 'DHCP · 192.0.2.0/24'),
+      (
+        'IPv4',
+        unknown
+            ? 'Not reported'
+            : focus.training
+                ? 'DHCP · 203.0.113.0/24'
+                : 'DHCP · 192.0.2.0/24'
+      ),
       ('DNS', unknown ? 'Not reported' : '192.0.2.53 · lab.example'),
       ('Next boot', next),
       ('Normal order', 'Local disk, then network'),
@@ -233,6 +267,22 @@ class _AdminScreenState extends State<AdminScreen> {
           ] else ...[
             Text(
                 '${target.label} · ${ready + restarted} of ${run.hosts.length} confirmed'),
+            if (expanded) ...[
+              const SizedBox(height: 10),
+              LinearProgressIndicator(
+                  value: run.hosts
+                          .where((h) => !{Outcome.queued, Outcome.staging}
+                              .contains(run.result(h)))
+                          .length /
+                      run.hosts.length),
+              const SizedBox(height: 8),
+              Wrap(spacing: 12, runSpacing: 6, children: [
+                for (final result in Outcome.values)
+                  if (run.hosts.any((h) => run.result(h) == result))
+                    Text(
+                        '${result.label} · ${run.hosts.where((h) => run.result(h) == result).length}'),
+              ]),
+            ],
             if (hasUnknown)
               const Text(
                   'Nightingale didn’t respond. Check its boot settings before trying again.'),
@@ -252,12 +302,18 @@ class _AdminScreenState extends State<AdminScreen> {
                   label: Text('Review (${selected.length})'))
             else if (run.running)
               OutlinedButton(
-                  onPressed: () => setState(run.cancel),
+                  onPressed: () => setState(() {
+                        run.cancel();
+                        report(run);
+                      }),
                   child: const Text('Cancel remaining'))
             else ...[
               if (hasUnknown)
                 FilledButton(
-                    onPressed: () => setState(run.checkState),
+                    onPressed: () => setState(() {
+                          run.checkState();
+                          report(run);
+                        }),
                     child: const Text('Check boot settings')),
               if (run.retry.isNotEmpty)
                 FilledButton(
@@ -265,10 +321,16 @@ class _AdminScreenState extends State<AdminScreen> {
                     child: Text('Retry (${run.retry.length})')),
               if (ready > 0 && !hasUnknown)
                 OutlinedButton(
-                    onPressed: () => setState(run.restart),
+                    onPressed: () => setState(() {
+                          run.restart();
+                          report(run);
+                        }),
                     child: const Text('Simulate restart')),
               TextButton(
-                  onPressed: () => setState(() => plan = null),
+                  onPressed: () => setState(() {
+                        plan = null;
+                        recorded.clear();
+                      }),
                   child: const Text('Reset demo')),
             ],
           ]),
@@ -278,17 +340,39 @@ class _AdminScreenState extends State<AdminScreen> {
   @override
   Widget build(BuildContext context) {
     final text = Theme.of(context).textTheme;
-    Widget list(bool compact) => _panel(Column(children: [
-          for (final host in widget.hosts) ...[
-            if (host != widget.hosts.first) const Divider(height: 1),
-            _row(host, compact),
-          ],
-        ]));
+    Widget fleetToggle() => TextButton.icon(
+        icon: Icon(
+            expanded ? Icons.remove_circle_outline : Icons.add_circle_outline),
+        label: Text(
+            expanded ? 'Remove 24 sample devices' : 'Add 24 sample devices'),
+        onPressed: () => setState(() {
+              expanded = !expanded;
+              if (expanded) {
+                selected.addAll(extra.where((h) => h.blocked == null));
+              } else {
+                selected.removeAll(extra);
+                if (extra.contains(focus)) focus = widget.hosts.first;
+              }
+            }));
+    Widget list(bool compact) {
+      final rows = Column(children: [
+        for (final host in hosts) ...[
+          if (host != widget.hosts.first) const Divider(height: 1),
+          _row(host, compact),
+        ],
+      ]);
+      if (!expanded) return _panel(rows);
+      return _panel(SizedBox(
+          height: MediaQuery.sizeOf(context).height * .55,
+          child: SingleChildScrollView(primary: false, child: rows)));
+    }
+
     final right =
         Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       _controls(),
       const SizedBox(height: 16),
       _details(),
+      if (plan == null) fleetToggle(),
     ]);
     return Scaffold(
       appBar: AppBar(title: const Text('Boot options'), actions: const [
@@ -303,9 +387,31 @@ class _AdminScreenState extends State<AdminScreen> {
                 child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Text('Next boot',
-                          style: text.headlineMedium?.copyWith(
-                              fontWeight: FontWeight.w800, letterSpacing: -1)),
+                      Wrap(
+                          alignment: WrapAlignment.spaceBetween,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            Text('Next boot',
+                                style: text.headlineMedium?.copyWith(
+                                    fontWeight: FontWeight.w800,
+                                    letterSpacing: -1)),
+                            Wrap(spacing: 8, children: [
+                              OutlinedButton.icon(
+                                  onPressed: plan?.running == true
+                                      ? null
+                                      : () => Navigator.push(
+                                          context,
+                                          MaterialPageRoute<void>(
+                                              builder: (_) => LabScreen(
+                                                  devices: devices,
+                                                  history: history))),
+                                  icon: const Icon(Icons.tune),
+                                  label: const Text('Device lab')),
+                              historyButton(context, history),
+                            ]),
+                          ]),
                       const SizedBox(height: 4),
                       const Text(
                           'Sample devices only. No commands leave this demo.'),
@@ -325,9 +431,14 @@ class _AdminScreenState extends State<AdminScreen> {
                                   crossAxisAlignment:
                                       CrossAxisAlignment.stretch,
                                   children: [
+                                      if (plan == null) fleetToggle(),
+                                      if (expanded) _controls(),
+                                      if (expanded) const SizedBox(height: 16),
                                       list(true),
-                                      const SizedBox(height: 16),
-                                      _controls(),
+                                      if (!expanded) ...[
+                                        const SizedBox(height: 16),
+                                        _controls()
+                                      ],
                                     ])),
                     ]))),
       )),

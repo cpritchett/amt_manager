@@ -25,7 +25,8 @@ enum Outcome {
 
 /// Explicit fixture policy, not a claim about a firmware generation or SKU.
 class SampleHost {
-  SampleHost(this.device, this.profile);
+  SampleHost(this.device, this.profile, {this.training = false});
+  final bool training;
   final AmtDevice device;
   final ManagementProfile profile;
   bool get needsConsent => device.id == 'Juniper';
@@ -39,7 +40,7 @@ class SampleHost {
     if (!device.isOnline) return 'Offline';
     if (profile == ManagementProfile.standard) return 'Boot change unsupported';
     if (needsConsent) return 'Consent required';
-    if (!{'Atlas', 'Nightingale'}.contains(device.id)) {
+    if (!training && !{'Atlas', 'Nightingale'}.contains(device.id)) {
       return 'Unavailable in this demo';
     }
     return null;

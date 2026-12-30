@@ -44,3 +44,28 @@ Clear filters, then select **Boot options**. At large text sizes, use the tuning
 4. Repeat with **BIOS setup**. This time Nightingale applied the setting before losing the reply. Checking the setting confirms the change and avoids a second attempt.
 
 Leaving **Boot options** resets the simulated settings. The demo never contacts a real device. Actual boot options and recovery steps depend on the firmware.
+
+## Try the recovery options
+
+Open **Boot options → Device lab** with filters cleared. These exercises are independent of the boot plan. Each confirmation identifies the target and effect. No real credentials, keys or network addresses are requested.
+
+- On Atlas, **Switch subnet** changes both the sample IP and DNS. The demo disconnects. Select **Reconnect** to use the new address or **Restore network settings** to go back.
+- Use **Add recovery admin** and **Verify recovery login** before you disable the original admin. You can enable the account again.
+- Trust a second root certificate, replace the device certificate and restore the original chain. The app keeps its saved fingerprints.
+- Choose Juniper to grant simulated console consent before applying the audit policy. Compare the unavailable controls on Beacon and Orion. Real devices may have different requirements.
+
+## Review a larger fleet
+
+Choose **Add 24 sample devices** under **Boot options**. You can change the next boot on 17 of them. Review the selected devices, start the changes, then choose **Cancel remaining**. Check each result before retrying. The sample fleet is separate from discovery.
+
+**Activity** shows the latest 100 demo events, including changes, lost replies,
+status checks and cancellations. Choose **Copy JSON** to put the simulated report on
+the clipboard. History stays in memory unless you start the offline entrypoint with
+
+```sh
+flutter run -t lib/demo.dart --dart-define=DEMO_HISTORY=true
+```
+
+That option keeps only the report in `amt-demo-history.json` under application
+support. It never restores or replays commands. **Clear history** removes the
+events. A damaged report is preserved and the demo falls back to session history.
