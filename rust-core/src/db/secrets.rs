@@ -122,56 +122,115 @@ pub struct SecretStore {
 }
 
 #[cfg(not(target_os = "android"))]
-static FIRST_OPEN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+fn open_database(path: &std::path::Path) -> Result<Connection, StoreError> {
+    use rusqlite::OpenFlags;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let mut directory = std::fs::DirBuilder::new();
+    directory.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        directory.mode(0o700);
+    }
+    directory.create(parent)?;
+    // Resolve system directory aliases (e.g. macOS /var) only. Never follow
+    // a symlink at the database itself or modify permissions on a shared parent.
+    let path = parent
+        .canonicalize()?
+        .join(path.file_name().ok_or(StoreError::Permissions)?);
+    #[cfg(unix)]
+    protect_files(&path)?;
+    let db = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+            | OpenFlags::SQLITE_OPEN_CREATE
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    db.busy_timeout(std::time::Duration::from_millis(750))?;
+    Ok(db)
+}
+
+#[cfg(all(unix, not(target_os = "android")))]
+fn protect_files(path: &std::path::Path) -> Result<(), StoreError> {
+    use std::fs::OpenOptions;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+    // SQLite derives journal and WAL permissions from the main file.
+    // Pre-create privately and repair stores from earlier versions before use.
+    match OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+    {
+        Ok(_) => (),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (),
+        Err(error) => return Err(error.into()),
+    }
+    for suffix in ["", "-journal", "-wal", "-shm"] {
+        let mut name = path.as_os_str().to_os_string();
+        name.push(suffix);
+        let meta = match std::fs::symlink_metadata(&name) {
+            Ok(meta) => meta,
+            Err(e) if !suffix.is_empty() && e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.into()),
+        };
+        if !meta.is_file() || meta.nlink() != 1 {
+            return Err(StoreError::Permissions);
+        }
+        if meta.mode() & 0o777 != 0o600 {
+            let file = OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(&name)?;
+            let actual = file.metadata()?;
+            if actual.ino() != meta.ino() || actual.dev() != meta.dev() || actual.nlink() != 1 {
+                return Err(StoreError::Permissions);
+            }
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
+    }
+    Ok(())
+}
 
 impl SecretStore {
-    /// Open or create the encrypted credential store at the default path.
-    pub async fn open_default() -> Result<Self, StoreError> {
-        Self::open(&default_db_path().to_string_lossy()).await
+    #[cfg(not(target_os = "android"))]
+    fn open_default() -> Result<Self, StoreError> {
+        Self::initialize(&default_db_path(), |populated| {
+            let entry = Entry::new("amt_manager", "master-key")?;
+            Self::resolve_key(
+                populated,
+                || entry.get_password(),
+                |key| entry.set_password(key),
+            )
+        })
     }
 
+    // A database write reservation covers the empty check, key creation and
+    // verified readback across processes. A second opener waits or retries.
     #[cfg(not(target_os = "android"))]
-    /// Open or create the encrypted credential store at an explicit path.
-    // Kept `async` so callers do not need to change if real async I/O is added.
-    // Newer Clippy versions split this diagnostic into two lints.
-    #[allow(unknown_lints)]
-    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
-    pub async fn open(db_path: &str) -> Result<Self, StoreError> {
-        if let Some(parent) = PathBuf::from(db_path).parent() {
-            if !parent.as_os_str().is_empty() && !parent.exists() {
-                std::fs::create_dir_all(parent).map_err(|e| {
-                    StoreError::Database(rusqlite::Error::SqliteFailure(
-                        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN),
-                        Some(format!("cannot create {}: {e}", parent.display())),
-                    ))
-                })?;
-            }
-        }
-
-        let db = Connection::open(db_path)?;
-        db.execute_batch(SCHEMA)?;
-
-        // Concurrent first opens in this process must agree on the same key.
-        let _guard = FIRST_OPEN
-            .lock()
-            .map_err(|_| StoreError::Decryption("Retry after restarting the app".into()))?;
-        let populated = db.query_row("SELECT EXISTS(SELECT 1 FROM credentials)", [], |row| {
+    fn initialize(
+        path: &std::path::Path,
+        resolve: impl FnOnce(bool) -> Result<Vec<u8>, StoreError>,
+    ) -> Result<Self, StoreError> {
+        let mut db = open_database(path)?;
+        let txn = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        txn.execute_batch(SCHEMA)?;
+        let populated = txn.query_row("SELECT EXISTS(SELECT 1 FROM credentials)", [], |row| {
             row.get(0)
         })?;
-        let entry = Entry::new("amt_manager", "master-key")?;
-        let master_key = Self::resolve_key(
-            populated,
-            || entry.get_password(),
-            |key| entry.set_password(key),
-        )?;
+        let master_key = resolve(populated)?;
+        txn.commit()?;
         Ok(Self { db, master_key })
     }
 
     // There is no Android keyring backend. Never substitute a file-backed
     // key or create a new native database on this platform.
     #[cfg(target_os = "android")]
-    #[allow(clippy::unused_async)]
-    pub async fn open(_db_path: &str) -> Result<Self, StoreError> {
+    fn open_default() -> Result<Self, StoreError> {
         Err(StoreError::UnsupportedKeyring)
     }
 
@@ -282,14 +341,53 @@ impl SecretStore {
 
 type CredentialRow = (String, String, String, Vec<u8>, Option<Vec<u8>>, i64);
 
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, StoreError> + Send + 'static,
+) -> Result<T, StoreError> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|_| StoreError::Worker)?
+}
+
 pub async fn save_credential(
     device_id: &str,
     username: &str,
     password: &str,
     cert_pem: Option<&str>,
 ) -> Result<String, StoreError> {
-    let store = SecretStore::open_default().await?;
+    let device_id = device_id.to_owned();
+    let username = username.to_owned();
+    let password = password.to_owned();
+    let cert_pem = cert_pem.map(str::to_owned);
+    blocking(move || {
+        save(
+            &SecretStore::open_default()?,
+            &device_id,
+            &username,
+            &password,
+            cert_pem.as_deref(),
+        )
+    })
+    .await
+}
 
+pub async fn get_credential(device_id: &str) -> Result<Option<CredentialEntry>, StoreError> {
+    let device_id = device_id.to_owned();
+    blocking(move || get(&SecretStore::open_default()?, &device_id)).await
+}
+
+pub async fn delete_credential(device_id: &str) -> Result<(), StoreError> {
+    let device_id = device_id.to_owned();
+    blocking(move || delete(&SecretStore::open_default()?, &device_id)).await
+}
+
+fn save(
+    store: &SecretStore,
+    device_id: &str,
+    username: &str,
+    password: &str,
+    cert_pem: Option<&str>,
+) -> Result<String, StoreError> {
     let id = Uuid::new_v4().to_string();
     let encrypted_password = store.encrypt_value(password)?;
     let encrypted_cert = match cert_pem {
@@ -306,9 +404,7 @@ pub async fn save_credential(
     Ok(id)
 }
 
-pub async fn get_credential(device_id: &str) -> Result<Option<CredentialEntry>, StoreError> {
-    let store = SecretStore::open_default().await?;
-
+fn get(store: &SecretStore, device_id: &str) -> Result<Option<CredentialEntry>, StoreError> {
     let row: Option<CredentialRow> = store
         .db
         .query_row(
@@ -348,9 +444,7 @@ pub async fn get_credential(device_id: &str) -> Result<Option<CredentialEntry>, 
     }))
 }
 
-pub async fn delete_credential(device_id: &str) -> Result<(), StoreError> {
-    let store = SecretStore::open_default().await?;
-
+fn delete(store: &SecretStore, device_id: &str) -> Result<(), StoreError> {
     store.db.execute(
         "DELETE FROM credentials WHERE device_id = ?1",
         params![device_id],
@@ -359,51 +453,44 @@ pub async fn delete_credential(device_id: &str) -> Result<(), StoreError> {
     Ok(())
 }
 
+// Keep the existing bridge layout. Only explicit single-device retrieval
+// can populate the optional secret fields. Listing never opens the keyring.
 pub async fn list_credentials() -> Result<Vec<CredentialEntry>, StoreError> {
-    let store = SecretStore::open_default().await?;
-
-    let mut stmt = store.db.prepare(
-        "SELECT id, device_id, username, password_encrypted, CAST(cert_pem AS BLOB), created_at
-         FROM credentials ORDER BY created_at DESC",
-    )?;
-
-    let rows = stmt.query_map(params![], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, String>(2)?,
-            row.get::<_, Vec<u8>>(3)?,
-            row.get::<_, Option<Vec<u8>>>(4)?,
-            row.get::<_, i64>(5)?,
-        ))
-    })?;
-
-    let rows = rows.collect::<Result<Vec<_>, _>>()?;
-    let mut entries = Vec::new();
-    for (id, device_id, username, password_encrypted, cert_pem, created_at) in rows {
-        let password = store.decrypt_value(&password_encrypted)?;
-        let cert = cert_pem
-            .as_deref()
-            .map(|blob| store.read_certificate(&id, blob))
-            .transpose()?;
-        entries.push(CredentialEntry {
-            id,
-            device_id,
-            username,
-            password: Some(password),
-            cert_pem: cert,
-            created_at,
-        });
-    }
-
-    Ok(entries)
+    #[cfg(target_os = "android")]
+    return Err(StoreError::UnsupportedKeyring);
+    #[cfg(not(target_os = "android"))]
+    blocking(|| {
+        let db = open_database(&default_db_path())?;
+        db.execute_batch(SCHEMA)?;
+        let mut stmt = db.prepare(
+            "SELECT id, device_id, username, created_at FROM credentials ORDER BY created_at DESC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(CredentialEntry {
+                id: row.get(0)?,
+                device_id: row.get(1)?,
+                username: row.get(2)?,
+                password: None,
+                cert_pem: None,
+                created_at: row.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    })
+    .await
 }
 
 // ============================================================================
 // Data Types
 // ============================================================================
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+impl std::fmt::Debug for CredentialEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CredentialEntry").finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 pub struct CredentialEntry {
     pub id: String,
     pub device_id: String,
@@ -423,8 +510,16 @@ pub enum StoreError {
     #[error("Native keyring unavailable on Android. Use Flutter secure storage.")]
     UnsupportedKeyring,
 
+    #[error("Credential storage is busy. Retry shortly.")]
+    Busy,
+    #[error("Cannot secure the credential database. Check file permissions.")]
+    Permissions,
+    #[error("Cannot access credential storage. Check file permissions.")]
+    File(#[from] std::io::Error),
+    #[error("Credential storage worker stopped. Retry the operation.")]
+    Worker,
     #[error("Database error: {0}")]
-    Database(#[from] rusqlite::Error),
+    Database(rusqlite::Error),
 
     #[error("Encryption error: {0}")]
     Encryption(#[from] aes_gcm::Error),
@@ -438,6 +533,17 @@ pub enum StoreError {
 
     #[error("UTF-8 error: {0}")]
     Utf8(#[from] std::string::FromUtf8Error),
+}
+
+impl From<rusqlite::Error> for StoreError {
+    fn from(error: rusqlite::Error) -> Self {
+        match error.sqlite_error_code() {
+            Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => {
+                Self::Busy
+            }
+            _ => Self::Database(error),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -632,3 +738,6 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
+
+#[cfg(all(test, not(target_os = "android")))]
+mod initialization;

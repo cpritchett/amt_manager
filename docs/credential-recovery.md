@@ -12,6 +12,10 @@ Close the app and stop the relay before copying data. Take a consistent SQLite b
 | Native Rust client (Windows, Linux, macOS and iOS) | `amt_secrets.db` in the platform app-data directory or the file selected by `AMT_MANAGER_DB_PATH` | OS keyring service `amt_manager`, account `master-key` |
 | Relay | `relay-state.json` in `RELAY_DATA_DIR` and the [power journal](power.md) | Matching `relay.key` or the supplied `RELAY_CRYPTO_KEY`, the TLS certificate chain and private key, and access to the shared `RELAY_AUTH_TOKEN` |
 
+On Unix, the native client creates new store directories with mode `0700` and the database with mode `0600`. It checks existing database, journal, WAL and shared-memory files on open. Existing parent directories keep their original permissions. On Windows, access follows the directory ACL. Choose a private local directory for `AMT_MANAGER_DB_PATH` and use the same database path across concurrent clients. Android uses Flutter secure storage.
+
+If the native store is busy, allow the other operation to finish and retry. The native list API returns account metadata only. Retrieving an individual credential still requires its device ID and access to the OS keyring.
+
 On Linux, also check [application support](qualification.md#repeat-a-clean-installation) for `amt_credentials.db` when the profile was created without an XDG Documents directory.
 
 
@@ -41,7 +45,9 @@ Before retiring compatibility, open every full credential in a protected copy, v
 
 Run the [recovery tests](testing.md#exercise-credential-recovery) on synthetic data first. There is no operator-facing bulk rotation command.
 
-The Flutter storage service writes a fresh key to a new secure slot, verifies it, then commits re-encrypted rows, the active slot and removal of the legacy fallback in one SQLite transaction. An interruption can leave an unused secure entry. The previous database still selects its original key. Keep the old key until the backup retention period ends.
+The first Flutter password or full credential read, or the next credential save, automatically migrates a database that still uses a fallback key. The app checks every password and certificate with the available keys, including mixed-key records. It writes a fresh key to a new secure slot, verifies it, then commits re-encrypted rows, the active slot and removal of the legacy fallback in one SQLite transaction. If the keychain is locked or any row is unreadable, the original rows and fallback remain. Unlock the keychain or restore the matching backup pair, then retry the same operation.
+
+Removing the fallback cannot erase old backups, SQLite journals, WAL files or unused pages. Protect and expire those copies under the same retention policy as the original database. An interruption can leave an unused secure entry. The previous database still selects its original key. Keep the old key until the backup retention period ends.
 
 The native and relay tests stage separate copies, re-encrypt records with a new key, simulate an interrupted write, then reopen both versions with their respective keys. Keep production writers stopped during an offline migration. Verify the staged pair before switching, and retain the original pair for rollback. Simply changing `RELAY_CRYPTO_KEY` leaves the old snapshot unreadable. [TLS renewal](relay.md) is a separate operation.
 
