@@ -7,6 +7,7 @@
 //! - KVM/SOL WebSocket relay for video and serial streams
 //! - Credential storage (encrypted at rest with AES-256-GCM)
 
+mod identity;
 mod limits;
 mod sessions;
 use amt_manager_core::cira::{self, Protocol, ServerMessage};
@@ -465,40 +466,13 @@ mod crypto {
 ///    on first run so credentials survive restarts.
 /// 3. An ephemeral random key (credentials do not survive restarts).
 fn load_crypto_key(data_dir: Option<&std::path::Path>) -> anyhow::Result<[u8; 32]> {
-    fn decode(input: &str) -> anyhow::Result<[u8; 32]> {
-        hex::decode(input.trim())
-            .ok()
-            .and_then(|bytes| bytes.try_into().ok())
-            .ok_or_else(|| {
-                anyhow::anyhow!("Invalid credential key. Restore the original 32-byte hex key.")
-            })
-    }
     if let Ok(key) = std::env::var("RELAY_CRYPTO_KEY") {
-        return decode(&key);
+        return identity::decode_key(&key);
     }
-    let Some(dir) = data_dir else {
-        return Ok(rand::random());
-    };
-    let path = dir.join("relay.key");
-    match std::fs::read_to_string(&path) {
-        Ok(key) => return decode(&key),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e.into()),
+    match data_dir {
+        Some(dir) => identity::credential_key(dir, &identity::sync_directory),
+        None => Ok(rand::random()),
     }
-    if state_file_path(dir).try_exists()? {
-        let stored: PersistedState = parse_snapshot(&std::fs::read(state_file_path(dir))?)?;
-        anyhow::ensure!(
-            stored.credentials.is_empty(),
-            "Restore the original relay.key before starting"
-        );
-    }
-    std::fs::create_dir_all(dir)?;
-    let key: [u8; 32] = rand::random();
-    let mut file = tempfile::NamedTempFile::new_in(dir)?;
-    std::io::Write::write_all(&mut file, hex::encode(key).as_bytes())?;
-    file.as_file().sync_all()?;
-    file.persist_noclobber(&path)?;
-    Ok(key)
 }
 
 /// Resolve the data directory used for persistence.
@@ -586,50 +560,7 @@ fn load_tls_identity(data_dir: Option<&std::path::Path>) -> anyhow::Result<TlsId
 
     // 2. Persistent self-signed certificate in the data directory.
     if let Some(dir) = data_dir {
-        let cert_path = dir.join("relay-cert.pem");
-        let key_path = dir.join("relay-key.pem");
-        anyhow::ensure!(
-            cert_path.try_exists()? == key_path.try_exists()?,
-            "Incomplete relay TLS identity. Restore both relay-cert.pem and relay-key.pem."
-        );
-        if cert_path.try_exists()? {
-            let cert_pem = std::fs::read_to_string(&cert_path)?;
-            let key_pem = std::fs::read_to_string(&key_path)?;
-            let fingerprint = pem_fingerprint(&cert_pem)?;
-            tracing::info!(
-                "Loaded self-signed TLS certificate from {} (SHA-256 {fingerprint})",
-                cert_path.display()
-            );
-            return Ok(TlsIdentity {
-                cert_pem,
-                key_pem,
-                fingerprint,
-            });
-        }
-        std::fs::create_dir_all(dir)?;
-        let cert = rcgen::generate_simple_self_signed(vec![
-            "localhost".to_string(),
-            "relay.local".to_string(),
-            "127.0.0.1".to_string(),
-        ])?;
-        let cert_pem = cert.cert.pem();
-        let key_pem = cert.key_pair.serialize_pem();
-        for (path, contents) in [(&key_path, &key_pem), (&cert_path, &cert_pem)] {
-            let mut file = tempfile::NamedTempFile::new_in(dir)?;
-            std::io::Write::write_all(&mut file, contents.as_bytes())?;
-            file.as_file().sync_all()?;
-            file.persist_noclobber(path)?;
-        }
-        let fingerprint = pem_fingerprint(&cert_pem)?;
-        tracing::info!(
-            "Generated self-signed TLS certificate at {} (SHA-256 {fingerprint})",
-            cert_path.display()
-        );
-        return Ok(TlsIdentity {
-            cert_pem,
-            key_pem,
-            fingerprint,
-        });
+        return identity::local_tls(dir, &identity::sync_directory);
     }
 
     // 3. No data directory: generate an ephemeral certificate.
@@ -646,6 +577,20 @@ fn load_tls_identity(data_dir: Option<&std::path::Path>) -> anyhow::Result<TlsId
         key_pem,
         fingerprint,
     })
+}
+
+fn server_config(tls: &TlsIdentity) -> anyhow::Result<rustls::ServerConfig> {
+    use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
+    let cert_chain =
+        CertificateDer::pem_slice_iter(tls.cert_pem.as_bytes()).collect::<Result<Vec<_>, _>>()?;
+    anyhow::ensure!(!cert_chain.is_empty(), "empty relay certificate chain");
+    let private_key = PrivateKeyDer::from_pem_slice(tls.key_pem.as_bytes())?;
+    Ok(rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()?
+    .with_no_client_auth()
+    .with_single_cert(cert_chain, private_key)?)
 }
 
 /// SHA-256 fingerprint of the first PEM certificate, formatted as colon-separated
@@ -742,8 +687,7 @@ async fn flush_state(state: &RelayState) -> anyhow::Result<()> {
         serde_json::to_writer_pretty(&mut file, &snapshot)?;
         file.as_file().sync_all()?;
         file.persist(state_file_path(&dir))?;
-        #[cfg(unix)]
-        std::fs::File::open(dir)?.sync_all()?;
+        identity::sync_directory(&dir)?;
         Ok(())
     })
     .await?
@@ -831,18 +775,7 @@ async fn main() -> anyhow::Result<()> {
 
     let app = router(state.clone());
     // TLS is always on. Build a rustls server config from the loaded identity.
-    use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
-    let cert_chain =
-        CertificateDer::pem_slice_iter(tls.cert_pem.as_bytes()).collect::<Result<Vec<_>, _>>()?;
-    anyhow::ensure!(!cert_chain.is_empty(), "empty relay certificate chain");
-    let private_key = PrivateKeyDer::from_pem_slice(tls.key_pem.as_bytes())?;
-    let tls_config = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::aws_lc_rs::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .expect("ring provider supports TLS 1.2 and 1.3")
-    .with_no_client_auth()
-    .with_single_cert(cert_chain, private_key)?;
+    let tls_config = server_config(&tls)?;
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls_config));
 
     tracing::info!("AMT Manager Relay Server starting on https://{addr} (TLS)");
