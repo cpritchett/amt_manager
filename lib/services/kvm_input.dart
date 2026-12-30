@@ -30,8 +30,8 @@ class KvmInputEncoder {
   /// JS client used). Single-character labels map to their ASCII code and
   /// need no table entry.
   static const Map<String, int> _keysyms = <String, int>{
-    'pause': 19,
-    'caps lock': 20,
+    'pause': 0xff13,
+    'caps lock': 0xffe5,
     'escape': 0xff1b,
     ',': 44,
     '-': 45,
@@ -43,8 +43,8 @@ class KvmInputEncoder {
     '\\': 92,
     ']': 93,
     '`': 96,
-    'num lock': 144,
-    'scroll lock': 145,
+    'num lock': 0xff7f,
+    'scroll lock': 0xff14,
     'backspace': 0xff08,
     'tab': 0xff09,
     'enter': 0xff0d,
@@ -76,7 +76,7 @@ class KvmInputEncoder {
     'control': 0xffe3,
     'alt left': 0xffe9,
     'alt right': 0xffea,
-    'alt graph': 0xffe8, // AltGr
+    'alt graph': 0xfe03, // AltGr
     'alt': 0xffe9,
     'meta': 0xffe7, // Windows / Command key
     'f1': 0xffbe,
@@ -100,11 +100,13 @@ class KvmInputEncoder {
   /// client's `charCodeAt(3) + (noShift ? 32 : 0)` rule). Returns null for
   /// unmappable keys.
   static int? keysymForKey(String keyLabel, {bool shift = false}) {
-    final String key = shift ? keyLabel : keyLabel.toLowerCase();
-    if (key.length == 1) {
-      return key.codeUnits.first;
+    final runes = keyLabel.runes;
+    if (runes.length == 1) {
+      final resolved = shift ? keyLabel : keyLabel.toLowerCase();
+      final cp = resolved.runes.first;
+      return cp <= 0xff ? cp : (0x01000000 | cp);
     }
-    return _keysyms[key];
+    return _keysyms[keyLabel.toLowerCase()];
   }
 
   /// Encode a key press (`isDown: true`) or release (`isDown: false`).
@@ -131,7 +133,8 @@ class KvmInputEncoder {
   }
 
   /// Clamp a coordinate into the uint16 range RFB allows.
-  static int _clampCoord(double value) => value.clamp(0, 0xFFFF).round();
+  static int _clampCoord(double value) =>
+      value.isFinite ? value.clamp(0, 0xFFFF).round() : 0;
 
   /// Encode a pointer event with the given [buttonMask].
   static Uint8List encodePointer(

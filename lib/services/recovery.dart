@@ -39,7 +39,7 @@ enum Failure implements Exception {
     if (detail.contains('certificate') || detail.contains('fingerprint')) {
       return trust;
     }
-    if (RegExp(r'401|403|permission|authenticat|credentials|access denied')
+    if (RegExp(r'\b(?:401|403)\b|permission|authenticat|credentials|access denied')
         .hasMatch(detail)) {
       return denied;
     }
