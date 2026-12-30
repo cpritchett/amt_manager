@@ -59,6 +59,12 @@ For API clients, send only `host` and `port` to the authenticated `POST /api/dev
 | `RELAY_CRYPTO_KEY` | Optional 64 hex digits for stored credentials. Otherwise the relay generates `relay.key`. |
 | `RELAY_TLS_CERT` and `RELAY_TLS_KEY` | Supply both PEM paths together or let the relay create `relay-cert.pem` and `relay-key.pem`. |
 
+## First startup and recovery
+
+On first launch the relay syncs each new file before publishing its name without overwriting existing files. On Unix it also syncs the containing directory. On other platforms it relies on the filesystem for directory durability after the file sync. Keep the data directory on reliable local storage and restrict it to the relay account.
+
+While creating a self-signed identity, the relay keeps the private key in `.relay-tls.pending` until both PEM files are durable. **Treat this file as a private key.** If setup stops, preserve the whole directory, correct the storage problem and restart the same version. It can finish an interrupted setup with the staged key and reuse any certificate it published. Conflicting files or an incomplete pair without a pending key require recovery from a matching backup. Never delete a key to force startup.
+
 ## Certificates and planned renewal
 
 For an operator identity, set `RELAY_TLS_CERT` to a PEM file with the leaf first, followed by its intermediates, and `RELAY_TLS_KEY` to the matching PEM private key. For a generated identity, keep both files together. An incomplete pair stops startup. Compare the fingerprint on the server with the one shown on the client before the first approval. The public health endpoint alone cannot establish trust.
