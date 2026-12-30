@@ -26,7 +26,7 @@
 use std::io;
 
 use md5::{Digest as Md5Digest, Md5};
-use rand::RngCore;
+use rand::Rng;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 
