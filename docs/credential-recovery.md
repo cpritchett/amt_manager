@@ -12,6 +12,10 @@ Close the app and stop the relay before copying data. Take a consistent SQLite b
 | Native Rust client (Windows, Linux, macOS and iOS) | `amt_secrets.db` in the platform app-data directory or the file selected by `AMT_MANAGER_DB_PATH` | OS keyring service `amt_manager`, account `master-key` |
 | Relay | `relay-state.json` in `RELAY_DATA_DIR` and the [power journal](power.md) | Matching `relay.key` or the supplied `RELAY_CRYPTO_KEY`, the TLS certificate chain and private key, and access to the shared `RELAY_AUTH_TOKEN` |
 
+On Unix, the native client creates new store directories with mode `0700` and the database with mode `0600`. It checks existing database, journal, WAL and shared-memory files on open. Existing parent directories keep their original permissions. On Windows, access follows the directory ACL. Choose a private local directory for `AMT_MANAGER_DB_PATH` and use the same database path across concurrent clients. Android uses Flutter secure storage.
+
+If the native store is busy, allow the other operation to finish and retry. The native list API returns account metadata only. Retrieving an individual credential still requires its device ID and access to the OS keyring.
+
 The database files contain readable metadata. Older Flutter files can also contain the master key, a token or an unencrypted certificate. Treat all copies as sensitive, even after migration. Removing a row does not erase earlier backups or journal pages.
 
 ## What changes during an upgrade

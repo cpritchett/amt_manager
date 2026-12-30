@@ -131,7 +131,7 @@ pub async fn delete_credentials(device_id: String) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-/// List all saved devices with their credentials status
+/// List saved account metadata. Password and certificate fields are always null.
 #[frb]
 pub async fn list_devices() -> Result<Vec<CredentialEntry>, String> {
     db::secrets::list_credentials()

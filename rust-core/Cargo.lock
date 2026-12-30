@@ -108,6 +108,7 @@ dependencies = [
  "flutter_rust_bridge",
  "hex",
  "keyring",
+ "libc",
  "log",
  "md-5",
  "once_cell",
