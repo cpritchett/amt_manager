@@ -9,6 +9,7 @@
 - [Remote consoles](console.md)
 - [Power and recovery](power.md)
 - [Recover credentials](credential-recovery.md)
+- [Restore and troubleshoot](recovery.md)
 
 # Running a relay
 
