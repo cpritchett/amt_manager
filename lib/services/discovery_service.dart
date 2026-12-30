@@ -1,36 +1,50 @@
 import 'dart:convert';
 
 import '../bridge/api.dart';
+import '../bridge/api/stop.dart';
 import '../bridge/frb_generated.dart';
 import '../models/device.dart';
 
+import 'discovery_run.dart';
 import 'recovery.dart';
 import 'relay_trust.dart';
 import 'storage_service.dart';
 
 /// Service for discovering AMT devices on the local network
 class DiscoveryService {
-  static final DiscoveryService _instance = DiscoveryService._internal();
-  factory DiscoveryService() => _instance;
-  DiscoveryService._internal();
+  DiscoveryService({StorageService? storage, RelayTrust? trust})
+      : _storage = storage ?? StorageService(),
+        _trust = trust ?? RelayTrust.instance;
 
-  final StorageService _storage = StorageService();
+  final StorageService _storage;
+  final RelayTrust _trust;
   static bool get direct => RustLib.instance.initialized;
 
   /// Bind this request to the reviewed path. A native error must never
   /// trigger discovery from a different network.
   Future<List<AmtDevice>> discover(
-      {String? range, required String? relay}) async {
+      {String? range, required String? relay, DiscoveryRun? run}) async {
+    run?.check();
     if (direct) {
       if (relay != null) throw Failure.relay;
-      final devices =
-          await discoverDevices(timeoutSecs: BigInt.from(5), range: range);
-      return devices.map(_fromRustDeviceInfo).toList();
+      final stop = DiscoveryStop.create();
+      try {
+        run?.attach(stop.cancel);
+        run?.stage(DiscoveryStage.local);
+        final devices = await discoverUntilStopped(
+            timeoutSecs: BigInt.from(5), range: range, stop: stop);
+        run?.check();
+        return devices.map(_fromRustDeviceInfo).toList();
+      } finally {
+        run?.detach();
+        stop.dispose();
+      }
     }
     if (relay == null || relay != await _storage.getRelayServerUrl()) {
       throw Failure.relay;
     }
-    return _discoverViaRelay(relay, range: range);
+    run?.check();
+    return _discoverViaRelay(relay, range: range, run: run);
   }
 
   /// Map a Rust [`DeviceInfo`] onto the client's [`AmtDevice`] model.
@@ -57,21 +71,35 @@ class DiscoveryService {
 
   /// Discover AMT devices via the relay server (mobile / fallback mode).
   Future<List<AmtDevice>> _discoverViaRelay(String relayUrl,
-      {String? range}) async {
-    final client = await RelayTrust.instance.clientFor(relayUrl);
+      {String? range, DiscoveryRun? run}) async {
+    final client = await _trust.clientFor(relayUrl);
+    var closed = false;
+    void close() {
+      if (closed) return;
+      closed = true;
+      client.close();
+    }
+
     try {
+      run?.attach(close);
+      run?.check();
+      final headers = await _storage.relayHeaders();
+      run?.stage(DiscoveryStage.relay);
       final scan = await client
           .post(
             Uri.parse('$relayUrl/api/discover'),
-            headers: await _storage.relayHeaders(),
+            headers: headers,
             body: jsonEncode({'range': range?.trim()}),
           )
           .timeout(const Duration(seconds: 45));
       Failure.checkRelay(scan.statusCode);
+      run?.stage(DiscoveryStage.inventory);
+      final inventoryHeaders = await _storage.relayHeaders();
+      run?.check();
       final response = await client
-          .get(Uri.parse('$relayUrl/api/devices'),
-              headers: await _storage.relayHeaders())
+          .get(Uri.parse('$relayUrl/api/devices'), headers: inventoryHeaders)
           .timeout(const Duration(seconds: 15));
+      run?.check();
       Failure.checkRelay(response.statusCode);
       final data = jsonDecode(response.body) as Map<String, dynamic>;
       return (data['devices'] as List)
@@ -80,7 +108,8 @@ class DiscoveryService {
     } catch (e) {
       throw Failure.from(e, viaRelay: true);
     } finally {
-      client.close();
+      run?.detach();
+      close();
     }
   }
 

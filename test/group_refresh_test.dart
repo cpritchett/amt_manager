@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:amt_manager/demo.dart';
 import 'package:amt_manager/services/discovery_service.dart';
+import 'package:amt_manager/services/discovery_run.dart';
 import 'package:amt_manager/models/capabilities.dart';
 import 'package:amt_manager/models/device.dart';
 import 'package:amt_manager/providers/capability_provider.dart';
@@ -13,9 +14,12 @@ import 'package:material_ui/material_ui.dart';
 class _Scan extends Fake implements DiscoveryService {
   final result = Completer<List<AmtDevice>>();
   int calls = 0;
+  int stops = 0;
   @override
-  Future<List<AmtDevice>> discover({String? range, required String? relay}) {
+  Future<List<AmtDevice>> discover(
+      {String? range, required String? relay, DiscoveryRun? run}) {
     calls++;
+    run?.attach(() => stops++);
     return result.future;
   }
 }
@@ -62,12 +66,27 @@ void main() {
     final pending = container.read(devicesProvider.notifier).refresh();
     expect(scan.calls, 1);
     saved.discardScan();
+    saved.discardScan();
+    expect(scan.stops, 1);
     await saved.refresh();
     expect(scan.calls, 1);
     scan.result.complete([]);
     await pending;
     expect(container.read(devicesProvider).devices, saved.rows);
     expect(container.read(devicesProvider).isLoading, isFalse);
+  });
+
+  test('disposing the inventory stops an outstanding scan', () async {
+    final scan = _Scan();
+    final container = ProviderContainer(overrides: [
+      discoveryProvider.overrideWithValue(scan),
+      devicesProvider.overrideWith(_Saved.new),
+    ]);
+    final pending = container.read(devicesProvider.notifier).refresh();
+    container.dispose();
+    expect(scan.stops, 1);
+    scan.result.complete([]);
+    await pending;
   });
 
   test('overlaps keep saved identity, pin and port, suppress duplicates', () {
@@ -100,6 +119,7 @@ void main() {
     expect(calls, ['id-1', 'id-2', 'id-3']);
     expect(find.textContaining('No KVM'), findsOneWidget);
     expect(find.text('2 of 3 verified'), findsOneWidget);
+    expect(find.text('2 verified · 1 unknown'), findsOneWidget);
     await t.tap(find.text('Retry unresolved (1)'));
     await t.pumpAndSettle();
     expect(calls, ['id-1', 'id-2', 'id-3', 'id-3']);
@@ -122,6 +142,7 @@ void main() {
     await t.pumpAndSettle();
     expect(calls, ['id-1']);
     expect(find.textContaining('Cancelled'), findsNWidgets(2));
+    expect(find.text('1 verified · 2 cancelled'), findsOneWidget);
     saved.removeLast();
     await t.pumpAndSettle();
     await t.tap(find.text('Retry unresolved (1)'));
