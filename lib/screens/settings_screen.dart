@@ -1,6 +1,9 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import '../bridge/frb_generated.dart';
 import '../providers/storage_provider.dart';
+import '../widgets/support_report.dart';
 
 /// Settings screen for app configuration
 class SettingsScreen extends ConsumerStatefulWidget {
@@ -18,6 +21,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   bool _saving = false;
   String? _urlError;
   bool _loadFailed = false;
+  bool _relayConfigured = false;
   Map<String, String> _relayPins = const {};
   Map<String, String> _devicePins = const {};
 
@@ -37,6 +41,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       if (!mounted) return;
       setState(() {
         _relayController.text = url ?? '';
+        _relayConfigured = url?.trim().isNotEmpty ?? false;
         _tokenController.text = token ?? '';
         _devicePins = pins;
         _relayPins = relays;
@@ -79,6 +84,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       } else {
         await storage.setRelayServerUrl(url);
       }
+      _relayConfigured = url.isNotEmpty;
       await storage.setRelayToken(token);
       if (!mounted) return;
       _relayController.text = url;
@@ -142,7 +148,33 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Settings')),
+      appBar: AppBar(
+        title: const Text('Settings'),
+        actions: [
+          TextButton.icon(
+            icon: const Icon(Icons.description_outlined, size: 19),
+            label: const Text('Support'),
+            onPressed: () {
+              final report = SupportReport(
+                platform: defaultTargetPlatform,
+                native: RustLib.instance.initialized,
+                settings: _isLoading
+                    ? SettingsRead.loading
+                    : _loadFailed
+                        ? SettingsRead.unavailable
+                        : SettingsRead.ready,
+                relayConfigured: _relayConfigured,
+                relayPins: _relayPins.isNotEmpty,
+                devicePins: _devicePins.isNotEmpty,
+              );
+              showDialog<void>(
+                  context: context,
+                  builder: (_) => SupportReportDialog(report: report));
+            },
+          ),
+          const SizedBox(width: 8),
+        ],
+      ),
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())
           : _loadFailed
@@ -300,7 +332,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                           'Passwords and certificates are encrypted individually. Device metadata remains readable. Unlock the system keychain to access credentials. Older databases may contain a fallback key. Protect backups accordingly.'),
                     ]))),
         const SizedBox(height: 24),
-        Text('AMT Manager 0.0.1  ·  Apache 2.0',
+        Text('$appVersionLabel  ·  Apache 2.0',
             textAlign: TextAlign.center,
             style: theme.textTheme.bodySmall!
                 .copyWith(color: theme.colorScheme.onSurfaceVariant)),
