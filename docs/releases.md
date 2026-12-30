@@ -48,10 +48,11 @@ build. Run `python3 -B scripts/test-build-plan.py` locally to check the rules.
 Flutter tests run on Linux via the dedicated quality workflow, or in the
 desktop build if that workflow is absent.
 
-`verify-packages` needs every platform build. On a PR where the planner skips
-a platform it stays skipped instead of failing on a missing download; tag,
-branch, scheduled and manual runs produce the complete set and rehearse the
-full release.
+**Verify release packages** runs only after the input checks, generated
+bindings check and all six builds succeed. If a build is skipped, fails or
+is canceled while waiting for a runner, verification and publication stay
+skipped. If all builds succeed but an archive is missing or incomplete,
+verification fails and blocks publication.
 
 To request the complete matrix on a PR, have a maintainer apply the `ci:apple`
 label **before the next push**. Adding a label alone does not start a run. To

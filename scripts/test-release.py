@@ -89,10 +89,17 @@ class CandidateTests(unittest.TestCase):
             path.write_bytes(original)
 
     def test_missing_artifact(self):
-        (self.root / "amt_manager-android/app-release.aab").unlink()
-        with self.assertRaisesRegex(ValueError, "app-release.aab"):
-            prepare(self.root, self.out)
-        self.assertFalse(self.out.exists())
+        for kind, filename in (verify["PUBLIC"] | verify["PRIVATE"]).items():
+            group = "android" if kind == "android-bundle" else kind
+            path = self.root / ("amt_manager-" + group) / filename
+            original = path.read_bytes()
+            with self.subTest(kind=kind):
+                path.unlink()
+                with self.assertRaises(ValueError) as error:
+                    prepare(self.root, self.out)
+                self.assertIn(filename, str(error.exception))
+                self.assertFalse(self.out.exists())
+            path.write_bytes(original)
 
     def test_incomplete_windows(self):
         with zipfile.ZipFile(self.root / "amt_manager-windows/amt_manager-windows.zip", "w") as z:
