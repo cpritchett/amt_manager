@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -15,7 +13,6 @@ import '../providers/storage_provider.dart';
 import '../services/amt_service.dart';
 import '../services/discovery_service.dart';
 import '../services/manual_device_service.dart';
-import '../services/relay_trust.dart';
 import '../services/storage_service.dart';
 import '../widgets/capability_filter.dart';
 import '../widgets/certificate_dialog.dart';
@@ -806,7 +803,7 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
       try {
         final host = hostController.text.trim();
         final deviceId = ManualDeviceService.stableDeviceId(host);
-        final temporaryDevice = AmtDevice(
+        var temporaryDevice = AmtDevice(
           id: deviceId,
           name: nameController.text.trim().isEmpty
               ? host
@@ -825,70 +822,43 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
         final existingDevice = ref
             .read(devicesProvider)
             .devices
-            .where((d) => d.id == deviceId)
+            .where((d) =>
+                d.id == deviceId ||
+                (d.ipAddress.toLowerCase() == host.toLowerCase() &&
+                    d.managementPort == port))
             .firstOrNull;
         if (existingDevice != null) {
           final update = await _confirmUpdateExistingDevice(context);
           if (!context.mounted || isCancelled()) return;
           if (!update) return;
+          temporaryDevice = temporaryDevice.copyWith(id: existingDevice.id);
         }
         dialogState(() => connecting = true);
-        // Validate credentials first; the stored device is only updated or
-        // added after a successful connection below.
-        await AmtService().validateCredentials(
-          temporaryDevice,
-          username,
-          password,
-        );
-
+        final service = AmtService();
         final storage = StorageService();
-
-        if (isCancelled() || !context.mounted) return;
-
-        // Keep the dialog open while connecting so the user sees progress,
-        // cannot resubmit, and can cancel the pending connection.
-        dialogState(() => errorText = null);
-        bool connected = false;
+        Future<void> validate() =>
+            service.validateCredentials(temporaryDevice, username, password);
         try {
-          // Pass the typed credentials through so the connection test does
-          // not depend on stored credentials, which do not exist yet for a
-          // first-time add.
-          connected = await ref.read(devicesProvider.notifier).connectToDevice(
-                temporaryDevice,
-                overrideUsername: username,
-                overridePassword: password,
-              );
+          await validate();
         } on CertificatePinRequiredException catch (pinError) {
           if (isCancelled() || !context.mounted) return;
-          // The device needs its certificate confirmed before it can be
-          // used. Show the certificate dialog directly, which also
-          // re-attempts the connection once the pin is stored.
           final confirmed = await _promptCertificatePin(context, pinError);
           if (isCancelled() || !context.mounted) return;
-          if (confirmed) {
-            connected =
-                await ref.read(devicesProvider.notifier).connectToDevice(
-                      temporaryDevice,
-                      overrideUsername: username,
-                      overridePassword: password,
-                    );
+          if (!confirmed) {
+            dialogState(() => connecting = false);
+            return;
           }
+          await validate();
         }
-        // If the user cancelled while the connection was in flight, leave
-        // the dialog up so they can adjust and retry; just drop this result.
-        if (isCancelled()) return;
-        if (!context.mounted) return;
-        if (!connected) {
-          dialogState(() => connecting = false);
-          final error = ref.read(devicesProvider).error ?? 'Connection failed';
-          _showFullError(context, 'Device connection failed', error);
-          return;
-        }
+        if (isCancelled() || !context.mounted) return;
 
         // After verification the write cannot be cancelled partway through.
         dialogState(() => saving = true);
+        final registeredId =
+            await service.registerDevice(temporaryDevice, username, password);
+        if (!context.mounted) return;
         final AmtDevice device;
-        if (existingDevice != null) {
+        if (existingDevice != null && existingDevice.id == registeredId) {
           // Update the existing entry in place so its position and any
           // stored pin are preserved.
           device = await ref.read(devicesProvider.notifier).updateDevice(
@@ -896,6 +866,7 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
               );
         } else {
           device = await ref.read(devicesProvider.notifier).addManualDevice(
+                registeredId: registeredId,
                 host: host,
                 name: nameController.text,
                 httpsPort: port,
@@ -920,28 +891,6 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
             _showFullError(context, 'Credential storage failed', e);
           }
           return;
-        }
-
-        try {
-          final relayUrl = await storage.getRelayServerUrl();
-          if (relayUrl != null) {
-            final client = await RelayTrust.instance.clientFor(relayUrl);
-            await client
-                .post(
-                  Uri.parse('$relayUrl/api/credentials'),
-                  headers: await storage.relayHeaders(),
-                  body: jsonEncode({
-                    'host': device.ipAddress,
-                    'port': device.managementPort,
-                    'username': username,
-                    'password': password,
-                    'useTls': device.useTls,
-                  }),
-                )
-                .timeout(const Duration(seconds: 10));
-          }
-        } catch (_) {
-          // Local credentials are still usable for direct desktop connections.
         }
 
         if (isCancelled() || !context.mounted) return;

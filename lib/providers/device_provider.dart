@@ -201,6 +201,7 @@ class DevicesNotifier extends Notifier<DevicesState> {
   /// Returns the added device, or throws when the input is invalid.
   Future<AmtDevice> addManualDevice({
     required String host,
+    String? registeredId,
     String? name,
     int httpsPort = 16993,
     bool useTls = true,
@@ -209,6 +210,7 @@ class DevicesNotifier extends Notifier<DevicesState> {
     final error = ManualDeviceService.validateHost(host);
     if (error != null) throw Exception(error);
     final device = await _manualDevices.addDevice(
+      registeredId: registeredId,
       host: host,
       name: name,
       httpsPort: httpsPort,

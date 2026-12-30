@@ -31,14 +31,14 @@ Future<DeviceInfo> testConnection(
         required String username,
         required String password,
         required bool useTls,
-        required bool skipCertCheck}) =>
+        String? certificatePin}) =>
     RustLib.instance.api.crateApiTestConnection(
         host: host,
         port: port,
         username: username,
         password: password,
         useTls: useTls,
-        skipCertCheck: skipCertCheck);
+        certificatePin: certificatePin);
 
 /// Save credentials for a device (encrypted at rest)
 Future<String> saveCredentials(
@@ -71,14 +71,16 @@ Future<KvmSession> startKvmSession(
         required int port,
         required String username,
         required String password,
-        required bool useTls}) =>
+        required bool useTls,
+        String? certificatePin}) =>
     RustLib.instance.api.crateApiStartKvmSession(
         deviceId: deviceId,
         host: host,
         port: port,
         username: username,
         password: password,
-        useTls: useTls);
+        useTls: useTls,
+        certificatePin: certificatePin);
 
 /// Open an H.264 decode session and return its handle id.
 ///
@@ -125,12 +127,16 @@ Future<void> endKvmSession(
         required int port,
         required String username,
         required String password,
+        required bool useTls,
+        String? certificatePin,
         required String sessionId}) =>
     RustLib.instance.api.crateApiEndKvmSession(
         host: host,
         port: port,
         username: username,
         password: password,
+        useTls: useTls,
+        certificatePin: certificatePin,
         sessionId: sessionId);
 
 /// Start an IDER (media redirection) session
@@ -140,6 +146,8 @@ Future<IderSession> startIderSession(
         required int port,
         required String username,
         required String password,
+        required bool useTls,
+        String? certificatePin,
         required String isoPath}) =>
     RustLib.instance.api.crateApiStartIderSession(
         deviceId: deviceId,
@@ -147,6 +155,8 @@ Future<IderSession> startIderSession(
         port: port,
         username: username,
         password: password,
+        useTls: useTls,
+        certificatePin: certificatePin,
         isoPath: isoPath);
 
 /// Detach IDER media
@@ -155,12 +165,16 @@ Future<void> endIderSession(
         required int port,
         required String username,
         required String password,
+        required bool useTls,
+        String? certificatePin,
         required String sessionId}) =>
     RustLib.instance.api.crateApiEndIderSession(
         host: host,
         port: port,
         username: username,
         password: password,
+        useTls: useTls,
+        certificatePin: certificatePin,
         sessionId: sessionId);
 
 /// Start a Serial-over-LAN session
@@ -170,6 +184,8 @@ Future<SerialSession> startSerialSession(
         required int port,
         required String username,
         required String password,
+        required bool useTls,
+        String? certificatePin,
         required int baudRate}) =>
     RustLib.instance.api.crateApiStartSerialSession(
         deviceId: deviceId,
@@ -177,6 +193,8 @@ Future<SerialSession> startSerialSession(
         port: port,
         username: username,
         password: password,
+        useTls: useTls,
+        certificatePin: certificatePin,
         baudRate: baudRate);
 
 /// End a Serial-over-LAN session
@@ -185,12 +203,16 @@ Future<void> endSerialSession(
         required int port,
         required String username,
         required String password,
+        required bool useTls,
+        String? certificatePin,
         required String sessionId}) =>
     RustLib.instance.api.crateApiEndSerialSession(
         host: host,
         port: port,
         username: username,
         password: password,
+        useTls: useTls,
+        certificatePin: certificatePin,
         sessionId: sessionId);
 
 /// Open a live Serial-over-LAN stream against the device's CIRA redirection
