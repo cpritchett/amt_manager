@@ -640,8 +640,8 @@ pub async fn power_command(
         command,
         retry_of,
     };
-    let pin = certificate_pin.unwrap_or_default();
-    let reply = if use_tls && (pin.len() != 64 || !pin.bytes().all(|c| c.is_ascii_hexdigit())) {
+    let pin = crate::sol::pin_bytes(certificate_pin.as_deref()).map(hex::encode);
+    let reply = if use_tls && pin.is_err() {
         power::reject(
             dir,
             Caller::Local,
@@ -651,7 +651,7 @@ pub async fn power_command(
         .await?
     } else {
         let policy = if use_tls {
-            CertPolicy::PinOnly(pin)
+            CertPolicy::PinOnly(pin.map_err(|error| error.to_string())?)
         } else {
             CertPolicy::SystemTrust
         };

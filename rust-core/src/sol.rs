@@ -361,12 +361,7 @@ pub fn is_closed(session_id: u64) -> Result<bool, String> {
 // TLS (port 16995)
 // ============================================================================
 
-/// Construct a TLS client for a previously approved AMT leaf certificate.
-/// Both direct streams and the relay use this verifier.
-///
-/// # Errors
-/// Rejects missing or malformed SHA-256 pins and unsupported TLS settings.
-pub fn build_tls_config(pin: Option<&str>) -> Result<Arc<rustls::ClientConfig>, AmtError> {
+pub(crate) fn pin_bytes(pin: Option<&str>) -> Result<[u8; 32], AmtError> {
     let normalized: String = pin
         .unwrap_or_default()
         .chars()
@@ -375,6 +370,16 @@ pub fn build_tls_config(pin: Option<&str>) -> Result<Arc<rustls::ClientConfig>, 
     let mut digest = [0u8; 32];
     hex::decode_to_slice(normalized, &mut digest)
         .map_err(|_| AmtError::Auth("A verified SHA-256 certificate pin is required".into()))?;
+    Ok(digest)
+}
+
+/// Construct a TLS client for a previously approved AMT leaf certificate.
+/// Both direct streams and the relay use this verifier.
+///
+/// # Errors
+/// Rejects missing or malformed SHA-256 pins and unsupported TLS settings.
+pub fn build_tls_config(pin: Option<&str>) -> Result<Arc<rustls::ClientConfig>, AmtError> {
+    let digest = pin_bytes(pin)?;
     let verifier = Arc::new(PinVerifier { pin: digest });
     let config = rustls::ClientConfig::builder_with_provider(Arc::new(
         // The ring provider is deprecated upstream (no post-quantum support),
@@ -508,5 +513,17 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod pin_tests {
+    #[test]
+    fn power_and_serial_accept_the_same_fingerprint_forms() {
+        let pin = "aB: ".repeat(31) + "Ab";
+        assert_eq!(super::pin_bytes(Some(&pin)).unwrap(), [0xab; 32]);
+        for bad in [None, Some("ab"), Some("zz".repeat(32).as_str())] {
+            assert!(super::pin_bytes(bad).is_err());
+        }
     }
 }
