@@ -12,7 +12,7 @@ on:
     tags: ['v*']
   pull_request:
     branches: [main]
-  # Run the complete matrix monthly, including Apple jobs. No tag, no release.
+  # Run the complete matrix monthly. No tag, no release.
   schedule:
     - cron: '43 4 1 * *'
   workflow_dispatch:
@@ -49,6 +49,8 @@ jobs:
         run: bash scripts/test-android-packages.sh
 
   bindings:
+    needs: plan
+    if: needs.plan.outputs.bindings != 'false'
     name: Check generated bindings
     runs-on: ubuntu-24.04
     steps:
@@ -75,8 +77,8 @@ jobs:
           test -z "$(git ls-files --others --exclude-standard -- lib/bridge)"
 
   build-desktop-macos:
-    needs: apple-plan
-    if: needs.apple-plan.outputs.macos != 'false'
+    needs: plan
+    if: needs.plan.outputs.macos != 'false'
     name: Build macOS Desktop
     runs-on: macos-26
     steps:
@@ -144,29 +146,36 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  apple-plan:
-    name: Plan Apple builds
+  plan:
+    name: Plan builds
     runs-on: ubuntu-24.04
     permissions:
       contents: read
     outputs:
+      bindings: ${{ steps.plan.outputs.bindings }}
+      linux: ${{ steps.plan.outputs.linux }}
+      windows: ${{ steps.plan.outputs.windows }}
+      android: ${{ steps.plan.outputs.android }}
       macos: ${{ steps.plan.outputs.macos }}
       ios: ${{ steps.plan.outputs.ios }}
+      relay: ${{ steps.plan.outputs.relay }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 2
           persist-credentials: false
       - name: Test scheduling rules
-        run: python3 -B scripts/test-apple-builds.py
-      - name: Select Apple platforms
+        run: python3 -B scripts/test-build-plan.py
+      - name: Select build jobs
         id: plan
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-          FULL_APPLE: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:apple') }}
-        run: python3 scripts/apple_builds.py
+          FULL_BUILD: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:apple') }}
+        run: python3 scripts/build_plan.py
 
   build-desktop-linux:
+    needs: plan
+    if: needs.plan.outputs.linux != 'false'
     name: Build Linux Desktop
     runs-on: ubuntu-24.04
     steps:
@@ -265,6 +274,8 @@ jobs:
           xvfb-run -a bash scripts/test-linux-profile.sh build/linux/x64/release/bundle/amt_manager
 
   build-desktop-windows:
+    needs: plan
+    if: needs.plan.outputs.windows != 'false'
     name: Build Windows Desktop
     runs-on: windows-2025
     steps:
@@ -346,6 +357,8 @@ jobs:
           python scripts/check-desktop-launch.py "$env:RUNNER_TEMP/desktop"
 
   build-android:
+    needs: plan
+    if: needs.plan.outputs.android != 'false'
     name: Build Android
     runs-on: ubuntu-24.04
     steps:
@@ -434,8 +447,8 @@ jobs:
           retention-days: 30
 
   build-ios:
-    needs: apple-plan
-    if: needs.apple-plan.outputs.ios != 'false'
+    needs: plan
+    if: needs.plan.outputs.ios != 'false'
     name: Build iOS
     runs-on: macos-26
     steps:
@@ -514,6 +527,8 @@ jobs:
           retention-days: 30
 
   build-relay-server:
+    needs: plan
+    if: needs.plan.outputs.relay != 'false'
     name: Build Relay Server
     runs-on: ubuntu-24.04
     steps:
@@ -558,6 +573,10 @@ jobs:
   verify-packages:
     name: Rehearse release
     needs: [inputs, bindings, build-desktop-macos, build-desktop-linux, build-desktop-windows, build-android, build-ios, build-relay-server]
+    # Verify only a complete artifact set. On pull requests where the planner
+    # intentionally skips a platform this job stays skipped instead of failing
+    # on a missing download; release pushes, tags and manual runs stay complete.
+    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && !contains(needs.*.result, 'skipped') }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
