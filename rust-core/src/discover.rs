@@ -49,6 +49,10 @@ const MIN_RMCP_RESPONSE_LEN: usize = 20;
 
 /// Maximum number of hosts a single scan may cover.
 const MAX_HOSTS: u64 = 65_536;
+/// Maximum unique devices returned by one scan, including both protocols.
+pub const MAX_RESULTS: usize = 256;
+const MAX_DATAGRAMS: usize = 4096;
+static SCAN: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 
 // ============================================================================
 // Public API
@@ -73,7 +77,12 @@ pub async fn discover_amd_devices(
     timeout_secs: u64,
     range: Option<&str>,
 ) -> Result<Vec<DeviceInfo>, AmtError> {
-    let timeout = Duration::from_secs(timeout_secs.max(1));
+    // Do not queue overlapping discovery work. Dropping the scan releases
+    // the permit, socket and bounded accumulator together.
+    let _permit = SCAN
+        .try_acquire()
+        .map_err(|_| AmtError::Discovery("Discovery already running".into()))?;
+    let timeout = Duration::from_secs(timeout_secs.clamp(1, 30));
     let mut devices = Vec::new();
 
     // Explicit ranges must never broaden into local multicast, even on
@@ -81,27 +90,33 @@ pub async fn discover_amd_devices(
     if range.is_some() {
         return discover_rmcp(range, timeout).await;
     }
-    match discover_rmcp(None, timeout).await {
+    let local =
+        local_subnet_cidr().ok_or_else(|| AmtError::Discovery("No local IPv4 scope".into()))?;
+    let scope = parse_ipv4_range(&local)
+        .ok_or_else(|| AmtError::Discovery("Invalid local IPv4 scope".into()))?;
+    match discover_rmcp(Some(&local), timeout).await {
         Ok(found) => devices.extend(found),
         Err(err) => log::warn!("RMCP discovery failed: {err}"),
     }
 
     // SSDP adds devices that advertise a descriptor document.
-    match discover_ssdp(timeout).await {
+    if devices.len() == MAX_RESULTS {
+        return Ok(devices);
+    }
+    match ssdp_in_scope(timeout, scope).await {
         Ok(found) => {
-            let seen: HashSet<String> = devices.iter().map(|d| d.host.clone()).collect();
+            let mut seen: HashSet<String> = devices.iter().map(|d| d.host.clone()).collect();
             for device in found {
-                if !seen.contains(&device.host) {
+                if devices.len() == MAX_RESULTS {
+                    break;
+                }
+                if seen.insert(device.host.clone()) {
                     devices.push(device);
                 }
             }
         }
         Err(err) => log::warn!("SSDP discovery failed: {err}"),
     }
-
-    // Final de-duplication guard.
-    let mut seen = HashSet::new();
-    devices.retain(|d| seen.insert(d.host.clone()));
 
     log::info!("Discovery found {} device(s)", devices.len());
     Ok(devices)
@@ -135,7 +150,10 @@ impl Ipv4Range {
     /// Number of addresses in the range.
     #[must_use]
     pub fn len(self) -> u64 {
-        u64::from(self.max - self.min + 1)
+        if self.max < self.min {
+            return 0;
+        }
+        u64::from(self.max) - u64::from(self.min) + 1
     }
 
     /// Whether the range covers no addresses (never true for parsed ranges).
@@ -356,7 +374,7 @@ pub fn parse_rmcp_presence(data: &[u8], address: Ipv4Addr) -> Option<RmcpPresenc
     // Bytes 12..16 must be 00 00 01 57 for an AMT presence response, or the
     // RMCP flag bit must be set in byte 21 (as in the reference scanner).
     let amt_signature = data[12] == 0 && data[13] == 0 && data[14] == 1 && data[15] == 0x57;
-    let rmcp_flag = data[21] & 0x20 != 0;
+    let rmcp_flag = data.get(21).is_some_and(|&b| b & 0x20 != 0);
     if !amt_signature && !rmcp_flag {
         return None;
     }
@@ -407,15 +425,16 @@ pub async fn discover_rmcp(
     let socket = TokioUdpSocket::bind("0.0.0.0:0").await?;
     socket.set_broadcast(true)?;
 
-    let packet = build_rmcp_ping(0);
-    let mut targets = Vec::new();
+    let tag = 0;
+    let packet = build_rmcp_ping(tag);
+    let mut targets = HashSet::new();
 
     for addr in parsed.iter() {
         let target = SocketAddrV4::new(addr, RMCP_PORT);
         // Fire two probes per host, matching the reference implementation.
         for _ in 0..2 {
             if socket.send_to(&packet, target).await.is_ok() {
-                targets.push(addr);
+                targets.insert(addr);
             }
         }
     }
@@ -424,39 +443,90 @@ pub async fn discover_rmcp(
         return Ok(Vec::new());
     }
 
-    let mut results: Vec<RmcpPresence> = Vec::new();
-    let mut seen: HashSet<Ipv4Addr> = HashSet::new();
-    let mut buffer = [0u8; 256];
-    let deadline = tokio::time::Instant::now() + timeout;
+    collect_replies(&socket, timeout, |sender, bytes| {
+        rmcp_reply(&targets, tag, sender, bytes)
+    })
+    .await
+}
 
-    while tokio::time::Instant::now() < deadline {
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        if remaining.is_zero() {
+fn rmcp_reply(
+    targets: &HashSet<Ipv4Addr>,
+    tag: u8,
+    sender: std::net::SocketAddr,
+    bytes: &[u8],
+) -> Option<DeviceInfo> {
+    let std::net::SocketAddr::V4(src) = sender else {
+        return None;
+    };
+    if src.port() != RMCP_PORT || !targets.contains(src.ip()) {
+        return None;
+    }
+    let reply = parse_rmcp_presence(bytes, *src.ip())?;
+    if !matches!(reply.port, AMT_HTTP_PORT | AMT_HTTPS_PORT) || reply.tag != tag {
+        return None;
+    }
+    Some(reply.to_device_info())
+}
+
+trait DatagramSource {
+    async fn receive(&self, buffer: &mut [u8]) -> std::io::Result<(usize, std::net::SocketAddr)>;
+}
+
+impl DatagramSource for TokioUdpSocket {
+    async fn receive(&self, buffer: &mut [u8]) -> std::io::Result<(usize, std::net::SocketAddr)> {
+        self.recv_from(buffer).await
+    }
+}
+
+// Receive and validate inline. There is no task or channel per reply, even
+// if the caller is slow. Count dropped datagrams against the work limit.
+async fn collect_replies(
+    socket: &impl DatagramSource,
+    timeout: Duration,
+    parse: impl Fn(std::net::SocketAddr, &[u8]) -> Option<DeviceInfo>,
+) -> Result<Vec<DeviceInfo>, AmtError> {
+    let mut replies = Replies::default();
+    let mut buf = [0; 4097];
+    let deadline = tokio::time::Instant::now() + timeout.min(Duration::from_secs(30));
+    while !replies.full() && tokio::time::Instant::now() < deadline {
+        let Ok(result) = tokio::time::timeout_at(deadline, socket.receive(&mut buf)).await else {
             break;
-        }
-
-        match tokio::time::timeout(remaining, socket.recv_from(&mut buffer)).await {
-            Ok(Ok((nbytes, src))) => {
-                let ip = match src.ip() {
-                    IpAddr::V4(v4) => v4,
-                    IpAddr::V6(_) => Ipv4Addr::UNSPECIFIED,
-                };
-
-                if let Some(presence) = parse_rmcp_presence(&buffer[..nbytes], ip) {
-                    if seen.insert(ip) {
-                        results.push(presence);
-                    }
-                }
+        };
+        let (len, sender) = result?;
+        replies.accept(|| {
+            if len == buf.len() {
+                None
+            } else {
+                parse(sender, &buf[..len])
             }
-            Ok(Err(err)) => {
-                // A single unreachable host should not abort the scan.
-                log::debug!("RMCP recv error: {err}");
-            }
-            Err(_) => break,
-        }
+        });
+    }
+    Ok(replies.devices)
+}
+
+#[derive(Default)]
+struct Replies {
+    processed: usize,
+    seen: HashSet<String>,
+    devices: Vec<DeviceInfo>,
+}
+
+impl Replies {
+    fn full(&self) -> bool {
+        self.processed >= MAX_DATAGRAMS || self.devices.len() >= MAX_RESULTS
     }
 
-    Ok(results.iter().map(RmcpPresence::to_device_info).collect())
+    fn accept(&mut self, parse: impl FnOnce() -> Option<DeviceInfo>) {
+        if self.full() {
+            return;
+        }
+        self.processed += 1;
+        if let Some(device) = parse() {
+            if self.seen.insert(device.host.clone()) {
+                self.devices.push(device);
+            }
+        }
+    }
 }
 
 // ============================================================================
@@ -470,6 +540,13 @@ pub async fn discover_rmcp(
 /// Returns [`AmtError::Network`] when the multicast socket cannot be bound;
 /// send failures are treated as "no devices" rather than errors.
 pub async fn discover_ssdp(timeout: Duration) -> Result<Vec<DeviceInfo>, AmtError> {
+    let scope = local_subnet_cidr()
+        .and_then(|local| parse_ipv4_range(&local))
+        .ok_or_else(|| AmtError::Discovery("No local IPv4 scope".into()))?;
+    ssdp_in_scope(timeout, scope).await
+}
+
+async fn ssdp_in_scope(timeout: Duration, scope: Ipv4Range) -> Result<Vec<DeviceInfo>, AmtError> {
     let socket = TokioUdpSocket::bind("0.0.0.0:0").await?;
 
     let mx = timeout.as_secs().min(5).to_string();
@@ -483,73 +560,66 @@ pub async fn discover_ssdp(timeout: Duration) -> Result<Vec<DeviceInfo>, AmtErro
         return Ok(Vec::new());
     }
 
-    let mut devices = Vec::new();
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut buffer = [0u8; 4096];
-    let deadline = tokio::time::Instant::now() + timeout;
-
-    while tokio::time::Instant::now() < deadline {
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        if remaining.is_zero() {
-            break;
-        }
-
-        match tokio::time::timeout(remaining, socket.recv_from(&mut buffer)).await {
-            Ok(Ok((nbytes, _src))) => {
-                let response = String::from_utf8_lossy(&buffer[..nbytes]);
-                let is_amt = response.to_ascii_lowercase().contains("intel");
-
-                if !is_amt {
-                    continue;
-                }
-
-                let Some(location) = extract_header(&response, "LOCATION") else {
-                    continue;
-                };
-
-                let host = host_from_url(&location).unwrap_or_default();
-                if host.is_empty() || !seen.insert(host.clone()) {
-                    continue;
-                }
-
-                let port = port_from_url(&location).unwrap_or(AMT_HTTPS_PORT);
-                devices.push(DeviceInfo {
-                    id: stable_device_id(&host),
-                    host,
-                    port,
-                    version: "Unknown".to_string(),
-                    mode: "Out-of-band".to_string(),
-                    status: "Unknown".to_string(),
-                    mac_address: String::new(),
-                    serial_number: String::new(),
-                    manufacturer: "Intel".to_string(),
-                    model: "AMT Device".to_string(),
-                    firmware_version: String::new(),
-                    cert_fingerprint: String::new(),
-                    has_credentials: false,
-                });
-            }
-            Ok(Err(err)) => log::debug!("SSDP recv error: {err}"),
-            Err(_) => break,
-        }
-    }
-
-    Ok(devices)
+    collect_replies(&socket, timeout, |sender, data| {
+        ssdp_reply(scope, sender.ip(), data)
+    })
+    .await
 }
 
-/// Extract a header value from an HTTP-ish block, case-insensitively.
-fn extract_header(block: &str, name: &str) -> Option<String> {
-    let prefix = name.to_ascii_lowercase();
-    for line in block.lines() {
-        let lower = line.to_ascii_lowercase();
-        if let Some(rest) = lower.strip_prefix(&prefix) {
-            let rest = rest.trim_start_matches([':', ' ']);
-            if !rest.is_empty() {
-                return Some(rest.trim().to_string());
-            }
-        }
+fn ssdp_reply(scope: Ipv4Range, sender: IpAddr, data: &[u8]) -> Option<DeviceInfo> {
+    let IpAddr::V4(ip) = sender else {
+        return None;
+    };
+    if !(scope.min..=scope.max).contains(&u32::from(ip))
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || ip.is_broadcast()
+    {
+        return None;
     }
-    None
+    let response = std::str::from_utf8(data).ok()?;
+    if !response.starts_with("HTTP/1.1 200 ") || !response.to_ascii_lowercase().contains("intel") {
+        return None;
+    }
+    let location = reqwest::Url::parse(&extract_header(response, "LOCATION")?).ok()?;
+    let host = ip.to_string();
+    if !location.username().is_empty()
+        || location.password().is_some()
+        || location.host_str()? != host
+    {
+        return None;
+    }
+    let port = match (location.scheme(), location.port()) {
+        ("https", Some(AMT_HTTPS_PORT)) => AMT_HTTPS_PORT,
+        ("http", Some(AMT_HTTP_PORT)) => AMT_HTTP_PORT,
+        _ => return None,
+    };
+    Some(DeviceInfo {
+        id: stable_device_id(&host),
+        host,
+        port,
+        version: "Unknown".to_string(),
+        mode: "Out-of-band".to_string(),
+        status: "Unknown".to_string(),
+        mac_address: String::new(),
+        serial_number: String::new(),
+        manufacturer: "Intel".to_string(),
+        model: "AMT Device".to_string(),
+        firmware_version: String::new(),
+        cert_fingerprint: String::new(),
+        has_credentials: false,
+    })
+}
+
+fn extract_header(block: &str, name: &str) -> Option<String> {
+    let mut values = block
+        .lines()
+        .take_while(|line| !line.is_empty())
+        .filter_map(|line| line.split_once(':'))
+        .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.trim());
+    let value = values.next()?;
+    (!value.is_empty() && values.next().is_none()).then(|| value.to_owned())
 }
 
 /// Pull the hostname out of an `http://host:port/path` URL.
@@ -604,6 +674,97 @@ pub enum AmtError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_matching_standard_endpoints_are_retained() {
+        let scope = parse_ipv4_range("192.0.2.0/24").unwrap();
+        let input = |sender: &str, location: &str| {
+            let wire = format!("HTTP/1.1 200 OK\r\nServer: Intel\r\nLOCATION: {location}\r\n\r\n");
+            ssdp_reply(scope, sender.parse().unwrap(), wire.as_bytes())
+        };
+        for invalid in [
+            "https://192.0.2.9:16993/",
+            "http://192.0.2.1:16993/",
+            "https://192.0.2.1:9999/",
+            "https://host.invalid:16993/",
+            "https://user@192.0.2.1:16993/",
+        ] {
+            assert!(input("192.0.2.1", invalid).is_none());
+        }
+        assert!(input("198.51.100.1", "https://198.51.100.1:16993/").is_none());
+        let mut replies = Replies::default();
+        for _ in 0..=MAX_DATAGRAMS {
+            replies.accept(|| input("192.0.2.1", "https://192.0.2.1:16993/"));
+        }
+        assert_eq!(replies.devices.len(), 1);
+        assert_eq!(replies.devices[0].cert_fingerprint, "");
+        assert_eq!(replies.processed, MAX_DATAGRAMS);
+    }
+
+    #[tokio::test]
+    async fn bounded_in_memory_replies_do_not_queue_after_saturation_or_cancel() {
+        let mut replies = Replies::default();
+        let scope = parse_ipv4_range("192.0.2.0/23").unwrap();
+        for suffix in 0..=MAX_RESULTS {
+            let ip = Ipv4Addr::from(scope.min + u32::try_from(suffix).unwrap());
+            let wire =
+                format!("HTTP/1.1 200 OK\r\nServer: Intel\r\nLOCATION: http://{ip}:16992/\r\n\r\n");
+            replies.accept(|| ssdp_reply(scope, ip.into(), wire.as_bytes()));
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(replies.devices.len(), MAX_RESULTS);
+        replies.accept(|| panic!("producer still running"));
+    }
+
+    struct Fixture(tokio::sync::Mutex<tokio::sync::mpsc::Receiver<Vec<u8>>>);
+    impl DatagramSource for Fixture {
+        async fn receive(&self, buf: &mut [u8]) -> std::io::Result<(usize, std::net::SocketAddr)> {
+            let data = self.0.lock().await.recv().await.unwrap();
+            buf[..data.len()].copy_from_slice(&data);
+            Ok((data.len(), "192.0.2.1:623".parse().unwrap()))
+        }
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_stalled_reader_drops_its_only_pending_datagram() {
+        let targets = HashSet::from([Ipv4Addr::new(192, 0, 2, 1)]);
+        let mut data = vec![0; 22];
+        data[21] = 0x20;
+        data[16..18].copy_from_slice(&AMT_HTTPS_PORT.to_be_bytes());
+        for src in ["192.0.2.2:623", "192.0.2.1:1234"] {
+            assert!(rmcp_reply(&targets, 0, src.parse().unwrap(), &data).is_none());
+        }
+        let src = "192.0.2.1:623".parse().unwrap();
+        assert!(rmcp_reply(&targets, 0, src, &data).is_some());
+        assert!(rmcp_reply(&targets, 1, src, &data).is_none());
+        data[16..18].copy_from_slice(&9999u16.to_be_bytes());
+        assert!(rmcp_reply(&targets, 0, src, &data).is_none());
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        tx.try_send(data).unwrap();
+        assert!(tx.try_send(Vec::new()).is_err());
+        let fixture = Fixture(tokio::sync::Mutex::new(rx));
+        let gate = tokio::sync::Semaphore::new(1);
+        {
+            let stalled = async {
+                let _slot = gate.try_acquire().unwrap();
+                let socket = fixture;
+                collect_replies(&socket, Duration::from_secs(5), |src, bytes| {
+                    rmcp_reply(&targets, 0, src, bytes)
+                })
+                .await
+            };
+            tokio::pin!(stalled);
+            tokio::select! {
+                biased;
+                _ = &mut stalled => unreachable!(),
+                () = tokio::task::yield_now() => {}
+            }
+            assert!(gate.try_acquire().is_err());
+            assert_eq!(tx.capacity(), 1);
+        }
+        assert!(tx.is_closed());
+        assert!(gate.try_acquire().is_ok());
+    }
 
     #[tokio::test]
     async fn invalid_explicit_scope_does_not_fall_back_to_local_discovery() {
