@@ -1,6 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
+import 'package:amt_manager/services/h264_decoder_service.dart';
+import 'package:amt_manager/widgets/kvm_video_view.dart';
 import 'package:amt_manager/services/kvm_service.dart';
 import 'package:amt_manager/screens/terminal_screen.dart';
 import 'package:amt_manager/providers/device_provider.dart';
@@ -12,6 +15,18 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
+
+class _FailedDecoder implements H264Backend {
+  int closes = 0;
+  @override
+  BigInt open() => BigInt.one;
+  @override
+  bool feed(BigInt id, Uint8List payload) => true;
+  @override
+  DecodedPicture? nextFrame(BigInt id) => throw StateError('decoder closed');
+  @override
+  void close(BigInt id) => closes++;
+}
 
 class _Devices extends DevicesNotifier {
   @override
@@ -121,6 +136,35 @@ void main() {
     expect(relay.requests, [
       for (var i = 0; i < 3; i++) ...['/api/serial/start', '/api/serial/stop']
     ]);
+  });
+
+  testWidgets('polling failure moves the relay display to statistics only',
+      (tester) async {
+    final relay = _Relay();
+    final backend = _FailedDecoder();
+    final service = KvmService(
+        relay: relay,
+        storage: _Storage(),
+        decoder: H264DecoderService(backend: backend));
+    await service.startSession('d1', 'https://relay.example');
+    await tester.pumpWidget(MaterialApp(
+        home: KvmVideoView(service: service, desktop: (_, image) => image)));
+    expect(service.decodingActive, isTrue);
+    expect(find.text('Waiting for video…'), findsOneWidget);
+    relay.socket.incoming.add([0x81, 0, 0, 1, 0]);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 33));
+    await tester.pump();
+    expect(service.statsOnly, isTrue);
+    expect(service.decoder, isNull);
+    expect(find.text('Video decoding is unavailable on this client.'),
+        findsOneWidget);
+    relay.socket.incoming.add([0x81, 0, 0, 1, 0]);
+    await tester.pump();
+    expect(service.frameCount, 2);
+    await tester.pumpWidget(const SizedBox());
+    await service.stopSession();
+    expect(backend.closes, 1);
   });
 
   test('relay input and remote close use the same session', () async {

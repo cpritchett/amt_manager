@@ -30,89 +30,117 @@ class DecodedPicture {
   });
 }
 
-/// Client-side wrapper around the Rust openh264 decode session.
-///
-/// RUD video payloads are fed in with [feed]; decoded pictures arrive on
-/// [frames] as RGBA byte buffers ready for rendering. Decoding happens in
-/// rust-core (openh264) so no platform player or texture widget is needed.
-class H264DecoderService {
-  BigInt? _sessionId;
-  final StreamController<DecodedPicture> _frames =
-      StreamController<DecodedPicture>.broadcast();
-  Timer? _pollTimer;
-  int _lastSequence = -1;
+/// The synchronous native session operations used by the decoder.
+abstract interface class H264Backend {
+  BigInt? open();
+  bool feed(BigInt id, Uint8List payload);
+  DecodedPicture? nextFrame(BigInt id);
+  void close(BigInt id);
+}
 
-  /// Stream of decoded pictures for rendering.
+class _NativeBackend implements H264Backend {
+  const _NativeBackend();
+
+  @override
+  BigInt? open() =>
+      RustLib.instance.initialized ? bridge.h264OpenSession() : null;
+
+  @override
+  bool feed(BigInt id, Uint8List payload) =>
+      bridge.h264SessionFeed(sessionId: id, data: payload);
+
+  @override
+  DecodedPicture? nextFrame(BigInt id) {
+    final frame = bridge.h264SessionNextFrame(sessionId: id);
+    if (frame == null) return null;
+    return DecodedPicture(
+      width: frame.width,
+      height: frame.height,
+      rgba: frame.rgba,
+      sequence: frame.sequence.toInt(),
+      keyframe: frame.keyframe,
+    );
+  }
+
+  @override
+  void close(BigInt id) => bridge.h264SessionClose(sessionId: id);
+}
+
+/// Client-side wrapper around a Rust openh264 decode session.
+class H264DecoderService {
+  H264DecoderService({H264Backend? backend})
+      : _backend = backend ?? const _NativeBackend();
+
+  final H264Backend _backend;
+  BigInt? _sessionId;
+  var _frames = StreamController<DecodedPicture>.broadcast();
+  Timer? _pollTimer;
+  bool _pictureReady = false;
+  int? _lastSequence;
+
+  /// Each session ends its stream on close or polling failure.
+  /// Subscribe again after a successful reopen.
   Stream<DecodedPicture> get frames => _frames.stream;
 
-  /// Whether a decode session is currently open.
   bool get isOpen => _sessionId != null;
 
-  /// Open a decode session backed by the Rust core.
-  ///
-  /// Returns false when the Rust core is unavailable (relay-only fallback
-  /// mode); callers should degrade to stats-only display in that case.
+  /// Opening twice reuses the live session. An unavailable native backend
+  /// returns false so the caller can show stream statistics alone.
   bool open() {
     if (isOpen) return true;
-    if (!RustLib.instance.initialized) return false;
-    _sessionId = bridge.h264OpenSession();
-    _lastSequence = -1;
-    // Poll for new pictures at ~30 Hz. AMT KVM delivers at most ~30 fps,
-    // and polling avoids needing a Rust→Dart stream channel for now.
-    _pollTimer ??=
-        Timer.periodic(const Duration(milliseconds: 33), (_) => _poll());
+    final id = _backend.open();
+    if (id == null) return false;
+    if (_frames.isClosed) {
+      _frames = StreamController<DecodedPicture>.broadcast();
+    }
+    _sessionId = id;
+    _pollTimer = Timer.periodic(const Duration(milliseconds: 33), _poll);
     return true;
   }
 
-  /// Feed one RUD video payload into the decoder.
   void feed(Uint8List payload) {
     final id = _sessionId;
     if (id == null) return;
     try {
-      bridge.h264SessionFeed(sessionId: id, data: payload);
+      // Keep a pending picture across intervening partial slices. Multiple
+      // pictures before the next tick coalesce into a single native read.
+      if (_backend.feed(id, payload)) _pictureReady = true;
     } catch (_) {
-      // Corrupt slices are recoverable; wait for the next keyframe.
+      // Corrupt slices are recoverable. Wait for the next keyframe.
     }
   }
 
-  /// Close the session and stop polling.
-  Future<void> close() async {
+  /// Relinquish ownership before calling into native code or notifying
+  /// listeners. An old stream finishing cannot close a reopened session.
+  Future<void> close() {
     final id = _sessionId;
     _sessionId = null;
     _pollTimer?.cancel();
     _pollTimer = null;
+    _lastSequence = null;
+    _pictureReady = false;
+    final done = _frames.close();
     if (id != null) {
       try {
-        bridge.h264SessionClose(sessionId: id);
+        _backend.close(id);
       } catch (_) {
-        // Session already gone on the Rust side; ignore.
+        // The native side may have already discarded a failed session.
       }
     }
-    await _frames.close();
+    return done;
   }
 
-  void _poll() {
+  void _poll(Timer timer) {
     final id = _sessionId;
-    if (id == null) return;
+    if (timer != _pollTimer || id == null || !_pictureReady) return;
+    _pictureReady = false;
     try {
-      final frame = bridge.h264SessionNextFrame(sessionId: id);
-      if (frame == null) return;
-      final seq = frame.sequence.toInt();
-      if (seq == _lastSequence) return;
-      _lastSequence = seq;
-      if (!_frames.isClosed) {
-        _frames.add(DecodedPicture(
-          width: frame.width,
-          height: frame.height,
-          rgba: frame.rgba,
-          sequence: seq,
-          keyframe: frame.keyframe,
-        ));
-      }
+      final frame = _backend.nextFrame(id);
+      if (frame == null || frame.sequence == _lastSequence) return;
+      _lastSequence = frame.sequence;
+      _frames.add(frame);
     } catch (_) {
-      // Session torn down underneath us; stop polling.
-      _pollTimer?.cancel();
-      _pollTimer = null;
+      unawaited(close());
     }
   }
 }
