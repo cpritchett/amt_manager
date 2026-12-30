@@ -147,26 +147,74 @@ void main() {
       expect((await rows()).last['cert_pem_encrypted'], invalid);
     }
   });
-  test('mixed legacy keys rotate atomically and retain a rollback point',
+  test(
+      'first read migrates a legacy-only store and a reopen does not rotate it again',
       () async {
     await save('a');
     final oldKey = secure.remove('master_key')!;
     await store.setConfig('master_key_fallback', oldKey);
+    await db.update('credentials', {'cert_pem_encrypted': cert});
+    final before = await rows();
+    locked = true;
+    await expectLater(
+        store.getPassword('a'), throwsA(isA<PlatformException>()));
+    locked = false;
+    dropWrite = true;
+    await expectLater(store.getPassword('a'), throwsStateError);
+    expect(await rows(), before);
+    expect(await store.getConfig('master_key_fallback'), oldKey);
+    expect(await store.getConfig('credential_key_slot'), isNull);
+    dropWrite = false;
     expect(await store.getPassword('a'), fixture);
-    expect(secure['master_key'], oldKey);
+    final slot = await store.getConfig('credential_key_slot');
+    expect(secure[slot], isNotNull);
+    expect(secure[slot], isNot(oldKey));
+    expect(await store.getConfig('master_key_fallback'), isNull);
+    final migrated = await rows();
+    expect(migrated.toString(), isNot(contains('BEGIN CERTIFICATE')));
+    await db.close();
+    await store.init();
+    db = await store.database;
+    expect((await store.getCredential('a'))!.certPemEncrypted, cert);
+    expect(await store.getPassword('a'), fixture);
+    expect(await store.getConfig('credential_key_slot'), slot);
+    expect(await rows(), migrated);
+  });
+
+  test('an unreadable certificate in a different row prevents legacy cleanup',
+      () async {
+    await save('a');
+    await save('b');
+    final fallback = secure.remove('master_key')!;
+    await store.setConfig('master_key_fallback', fallback);
+    await db.update('credentials', {'cert_pem_encrypted': 'unreadable'},
+        where: "id='b'");
+    final before = await rows();
+    await expectLater(store.getPassword('a'), throwsStateError);
+    expect(await rows(), before);
+    expect(await store.getConfig('master_key_fallback'), fallback);
+    expect(secure, isEmpty);
+  });
+
+  test('mixed legacy keys rotate atomically and retain a rollback point',
+      () async {
+    await save('a');
+    final oldKey = secure.remove('master_key')!;
+
     // A second old installation has a different secure key.
     secure['master_key'] = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=';
     await save('b');
+    await store.setConfig('master_key_fallback', oldKey);
     final before = await rows();
     await db.execute(
         "CREATE TRIGGER interrupt BEFORE UPDATE ON credentials WHEN OLD.id = 'b' BEGIN SELECT RAISE(ABORT, 'interrupted'); END");
     await expectLater(
-        store.rotateCredentialKey(), throwsA(isA<DatabaseException>()));
+        store.getPassword('a'), throwsA(isA<DatabaseException>()));
     await db.execute('DROP TRIGGER interrupt');
     expect(await rows(), before);
     expect(await store.getConfig('credential_key_slot'), isNull);
     expect(await store.getConfig('master_key_fallback'), oldKey);
-    await store.rotateCredentialKey();
+    expect((await store.getCredential('a'))!.certPemEncrypted, cert);
     final slot = await store.getConfig('credential_key_slot');
     expect(secure[slot], isNotNull);
     await store.setConfig('credential_key_slot', 'relay_auth_token');
