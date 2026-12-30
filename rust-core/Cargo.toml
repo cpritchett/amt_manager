@@ -46,6 +46,9 @@ once_cell = "1.21.4"
 # payloads with zlib).
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dependencies.rand]
 version = "0.9"
 features = ["std", "std_rng"]
