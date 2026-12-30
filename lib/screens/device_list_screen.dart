@@ -607,7 +607,7 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
     final proceed = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
-                title: const Text('Review network scope'),
+                title: const Text('Confirm network scan'),
                 scrollable: true,
                 content: Column(
                     mainAxisSize: MainAxisSize.min,
@@ -627,7 +627,7 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
                       if (!direct) const SizedBox(height: 12),
                       if (!direct)
                         const Text(
-                            'Use a current relay. Older versions may also send local multicast. The relay returns its full inventory.'),
+                            'The relay returns its full device list. Use the latest version. Older versions may also send local multicast requests.'),
                       const SizedBox(height: 12),
                       const Text(
                           'Only scan networks you administer. If you stop the scan, your device list won’t change. If you use a relay, it may still finish the scan.'),
@@ -681,7 +681,7 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   const Text(
-                    'Scan a specific network, subnet, IP address, or IP range.',
+                    'Enter a subnet, IP address or range, or scan your local network.',
                   ),
                   const SizedBox(height: 16),
                   TextField(
@@ -739,8 +739,8 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
       builder: (ctx) => AlertDialog(
         title: const Text('Device already exists'),
         content: const Text(
-          'A device with this address is already in your list. '
-          'Do you want to update it with the new details?',
+          'This address is already in your device list. '
+          'Update the saved device with these details?',
         ),
         actions: [
           TextButton(

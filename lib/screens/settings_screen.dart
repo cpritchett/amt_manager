@@ -70,7 +70,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             uri.hasQuery ||
             uri.hasFragment)) {
       setState(() => _urlError =
-          'Enter an HTTPS address without credentials, query or fragment.');
+          'Enter an HTTPS address without a username, password, query string or fragment.');
       return;
     }
     setState(() {
@@ -223,9 +223,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     labelText: 'Server URL',
                     hintText: 'https://localhost:3001',
                     prefixIcon: const Icon(Icons.cloud_outlined),
-                    helperText: 'The relay always serves TLS. Use https:// — '
-                        'the first connection asks you to confirm the '
-                        'server certificate fingerprint.',
+                    helperText:
+                        'Use an https:// address. The first time you connect, '
+                        'verify the relay’s certificate fingerprint.',
                   ),
                 ),
                 const SizedBox(height: 12),
@@ -236,8 +236,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   enableSuggestions: false,
                   obscureText: !_showToken,
                   decoration: InputDecoration(
-                    labelText: 'Auth token',
-                    hintText: 'Must match RELAY_AUTH_TOKEN on the relay',
+                    labelText: 'Access token',
+                    hintText: 'Enter the relay’s RELAY_AUTH_TOKEN',
                     prefixIcon: const Icon(Icons.vpn_key),
                     suffixIcon: IconButton(
                       icon: Icon(
@@ -329,7 +329,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       Text('Local storage', style: heading),
                       const SizedBox(height: 8),
                       const Text(
-                          'Passwords and certificates are encrypted individually. Device metadata remains readable. Unlock the system keychain to access credentials. Older databases may contain a fallback key. Protect backups accordingly.'),
+                          'AMT Manager encrypts each password and certificate. Device details remain readable. Unlock your system keychain to use saved credentials. Keep backups secure because older databases may contain a fallback key.'),
                     ]))),
         const SizedBox(height: 24),
         Text('$appVersionLabel  ·  Apache 2.0',

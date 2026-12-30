@@ -152,10 +152,10 @@ class _GroupRefreshScreenState extends ConsumerState<GroupRefreshScreen> {
                                     ),
                                   const SizedBox(height: 6),
                                   Text(_reviewing
-                                      ? '${demo ? 'Offline sample.' : 'Saved devices in this view.'} Choose up to $_limit to refresh management profile and KVM status. No settings will change.'
+                                      ? '${demo ? 'Offline demo. ' : ''}Choose up to $_limit devices to check their management profiles and KVM status. No settings will change.'
                                       : _busy
-                                          ? 'Checks run one at a time. The current read can finish after cancellation.'
-                                          : 'Only unknown and cancelled checks can be retried.'),
+                                          ? 'Devices are checked one at a time. If you cancel, the current check may still finish.'
+                                          : 'You can retry cancelled checks and devices with an unknown status.'),
                                   const SizedBox(height: 14),
                                   if (_busy)
                                     LinearProgressIndicator(

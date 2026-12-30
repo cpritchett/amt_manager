@@ -1,8 +1,8 @@
 # Review a script offline
 
-Run the [demo](demo.md), open **Atlas → Script preview** and choose **Console readiness**. Inspect the sample reads and source. **Run preview** reports controller status and whether KVM is enabled. Try **Beacon** for a machine without KVM or **Orion** for the offline branch. **Event count** shows how to skip a log read when a controller is offline.
+Run the [demo](demo.md), open **Atlas → Script preview** and choose **Check KVM availability**. Review the script and the data it can read. **Run preview** reports controller status and whether KVM is enabled. Try **Beacon** for a machine without KVM or **Orion** for the offline branch. **Count events** shows how to skip a log read when a controller is offline.
 
-**Paste for review** reads plain text once and discards the previous plan. The preview validates the whole input, including skipped lines. Only an accepted plan enables **Run preview**. **Copy steps** exports normalized source without sample data or results. Never paste credentials or sensitive information. System clipboard history may sync to other machines.
+**Paste script** reads plain text once and discards the previous plan. The preview validates the whole input, including skipped lines. Only an accepted plan enables **Run preview**. **Copy steps** exports normalized source without sample data or results. Never paste credentials or sensitive information. System clipboard history may sync to other machines.
 
 ## Compatibility target
 
@@ -21,7 +21,7 @@ MeshCommander’s [command table and interpreter](https://github.com/Ylianst/Mes
 
 ## Examples
 
-### Console readiness
+### Check KVM availability
 
 ```text
 set expected 0
@@ -34,7 +34,7 @@ print kvm
 :done
 ```
 
-### Event count
+### Count events
 
 ```text
 pullsystemstatus

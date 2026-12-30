@@ -52,11 +52,11 @@ Future<bool> _promptForRelayTrust(String host, String fingerprint) async {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('First connection to $host over TLS.'),
+          Text('Verify the TLS certificate for $host.'),
           const SizedBox(height: 12),
           const Text(
-            'Verify this fingerprint matches the one shown by the relay '
-            'server at startup, then confirm:',
+            'Compare this fingerprint with the one the relay shows at startup. '
+            'Only continue if they match.',
           ),
           const SizedBox(height: 8),
           SelectableText(
@@ -65,8 +65,8 @@ Future<bool> _promptForRelayTrust(String host, String fingerprint) async {
           ),
           const SizedBox(height: 12),
           const Text(
-            'The fingerprint will be pinned. If it changes later, the '
-            'connection will be refused.',
+            'AMT Manager will save this fingerprint and block future '
+            'connections if it changes.',
           ),
         ],
       ),
