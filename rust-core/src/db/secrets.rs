@@ -550,9 +550,13 @@ impl From<rusqlite::Error> for StoreError {
 mod tests {
     use super::*;
 
+    fn random_key() -> Vec<u8> {
+        random::<[u8; 32]>().to_vec()
+    }
+
     fn test_store() -> SecretStore {
         let conn = Connection::open_in_memory().unwrap();
-        SecretStore::with_master_key(conn, vec![7u8; 32]).unwrap()
+        SecretStore::with_master_key(conn, random_key()).unwrap()
     }
 
     #[test]
@@ -570,7 +574,7 @@ mod tests {
         let encrypted = store_a.encrypt_value("secret").unwrap();
 
         let conn = Connection::open_in_memory().unwrap();
-        let store_b = SecretStore::with_master_key(conn, vec![9u8; 32]).unwrap();
+        let store_b = SecretStore::with_master_key(conn, random_key()).unwrap();
         assert!(store_b.decrypt_value(&encrypted).is_err());
     }
 
@@ -677,8 +681,8 @@ mod tests {
         std::fs::create_dir(&dir).unwrap();
         let original = dir.join("original.db");
         let staged = dir.join("staged.db");
-        let open = |path: &std::path::Path, byte| {
-            SecretStore::with_master_key(Connection::open(path).unwrap(), vec![byte; 32]).unwrap()
+        let open = |path: &std::path::Path, key: &[u8]| {
+            SecretStore::with_master_key(Connection::open(path).unwrap(), key.to_vec()).unwrap()
         };
         let read = |store: &SecretStore| {
             store
@@ -691,7 +695,10 @@ mod tests {
                 .unwrap()
         };
         let pem = include_str!("../../../test/fixtures/legacy-cert.pem");
-        let old = open(&original, 7);
+        let key_old = random_key();
+        let key_new = random_key();
+        let key_other = random_key();
+        let old = open(&original, &key_old);
         old.db
             .execute(
                 "INSERT INTO credentials(id,device_id,username,password_encrypted,cert_pem)
@@ -704,8 +711,8 @@ mod tests {
             .unwrap();
         drop(old);
         std::fs::copy(&original, &staged).unwrap();
-        let old = open(&original, 7);
-        let next = open(&staged, 9);
+        let old = open(&original, &key_old);
+        let next = open(&staged, &key_new);
         let (password, cert) = read(&old);
         for commit in [false, true] {
             let tx = next.db.unchecked_transaction().unwrap();
@@ -728,12 +735,12 @@ mod tests {
         }
         drop(old);
         drop(next);
-        for (file, key) in [(&original, 7), (&staged, 9)] {
+        for (file, key) in [(&original, &key_old), (&staged, &key_new)] {
             let store = open(file, key);
             let (password, cert) = read(&store);
             assert_eq!(store.decrypt_value(&password).unwrap(), "synthetic");
             assert_eq!(store.decrypt_value(&cert).unwrap(), pem);
-            assert!(open(file, 16 - key).decrypt_value(&password).is_err());
+            assert!(open(file, &key_other).decrypt_value(&password).is_err());
         }
         std::fs::remove_dir_all(dir).unwrap();
     }

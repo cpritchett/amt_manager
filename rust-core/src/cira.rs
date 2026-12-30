@@ -930,21 +930,21 @@ mod tests {
         // Independently recomputed per the documented formula:
         // md5(md5(user:realm:pass):nonce:<snc>:<cnonce>:<qop>:md5("POST:"+uri))
         let user = "admin";
-        let pass = "secret";
+        let pass = random_hex(12);
         let realm = "AMT";
-        let nonce = "abc123";
-        let cnonce = "0".repeat(32);
+        let nonce = random_hex(16);
+        let cnonce = random_hex(32);
         let ha1 = md5_hex(format!("{user}:{realm}:{pass}").as_bytes());
         let ha2 = md5_hex(b"POST:/RedirectionService");
         let expected = md5_hex(format!("{ha1}:{nonce}:00000002:{cnonce}:auth:{ha2}").as_bytes());
         assert_eq!(
-            compute_digest(user, pass, realm, nonce, &cnonce, Some("auth")),
+            compute_digest(user, &pass, realm, &nonce, &cnonce, Some("auth")),
             expected
         );
         // Legacy (no qop) uses an empty extra segment.
         let expected_legacy = md5_hex(format!("{ha1}:{nonce}:{ha2}").as_bytes());
         assert_eq!(
-            compute_digest(user, pass, realm, nonce, &cnonce, None),
+            compute_digest(user, &pass, realm, &nonce, &cnonce, None),
             expected_legacy
         );
     }
@@ -953,11 +953,13 @@ mod tests {
     fn auth_response_total_length_field_is_consistent() {
         let frame = build_auth_response(
             4,
-            "admin",
-            "pw",
-            "realm",
-            "nonce",
-            &"a".repeat(32),
+            // Field lengths must stay fixed: the byte-count assertion below
+            // depends on user/realm/nonce being 5 bytes each.
+            &random_hex(5),
+            &random_hex(12),
+            &random_hex(5),
+            &random_hex(5),
+            &random_hex(32),
             Some("auth"),
         );
         let declared = u32::from_le_bytes([frame[5], frame[6], frame[7], frame[8]]) as usize;
@@ -1139,110 +1141,116 @@ mod tests {
     async fn handshake_completes_against_fake_device() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
+        // Shared between the fake device and the client so both sides digest
+        // the same credential without either one hard-coding it.
+        let password = random_hex(12);
 
-        let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
+        let server = tokio::spawn({
+            let password = password.clone();
+            async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
 
-            // --- StartRedirectionSession -> success reply -------------------
-            let req = read_exact_n(&mut stream, 8).await;
-            assert_eq!(req[0], OP_START_SESSION);
-            assert_eq!(&req[4..8], b"KVMR");
-            stream
-                .write_all(&start_reply(STATUS_SUCCESS))
-                .await
-                .unwrap();
+                // --- StartRedirectionSession -> success reply -------------------
+                let req = read_exact_n(&mut stream, 8).await;
+                assert_eq!(req[0], OP_START_SESSION);
+                assert_eq!(&req[4..8], b"KVMR");
+                stream
+                    .write_all(&start_reply(STATUS_SUCCESS))
+                    .await
+                    .unwrap();
 
-            // --- Auth method query -> method list [cnonce-digest, legacy] ---
-            // The methods query is a fixed 9-byte frame with no body.
-            let req = read_exact_n(&mut stream, 9).await;
-            assert_eq!(req, build_auth_query_methods());
-            let methods = auth_reply(
-                STATUS_SUCCESS,
-                0,
-                &methods_body(&[AUTH_METHOD_DIGEST_CNONCE, AUTH_METHOD_DIGEST_LEGACY]),
-            );
-            stream.write_all(&methods).await.unwrap();
+                // --- Auth method query -> method list [cnonce-digest, legacy] ---
+                // The methods query is a fixed 9-byte frame with no body.
+                let req = read_exact_n(&mut stream, 9).await;
+                assert_eq!(req, build_auth_query_methods());
+                let methods = auth_reply(
+                    STATUS_SUCCESS,
+                    0,
+                    &methods_body(&[AUTH_METHOD_DIGEST_CNONCE, AUTH_METHOD_DIGEST_LEGACY]),
+                );
+                stream.write_all(&methods).await.unwrap();
 
-            // --- Digest query -> challenge with realm/nonce/qop -------------
-            // Query layout: 5-byte head (opcode + reserved + auth type),
-            // u32le(total), then the field blob of exactly `total` bytes.
-            let req = read_exact_n(&mut stream, 9).await;
-            assert_eq!(req[0], OP_AUTHENTICATE);
-            assert_eq!(req[4], AUTH_METHOD_DIGEST_CNONCE);
-            let q_total = u32::from_le_bytes([req[5], req[6], req[7], req[8]]) as usize;
-            let _q_body = read_exact_n(&mut stream, q_total).await;
-            let mut challenge = field(b"AMT realm");
-            challenge.extend_from_slice(&field(b"deadbeefnonce"));
-            challenge.extend_from_slice(&field(b"auth"));
-            stream
-                .write_all(&auth_reply(1, AUTH_METHOD_DIGEST_CNONCE, &challenge))
-                .await
-                .unwrap();
+                // --- Digest query -> challenge with realm/nonce/qop -------------
+                // Query layout: 5-byte head (opcode + reserved + auth type),
+                // u32le(total), then the field blob of exactly `total` bytes.
+                let req = read_exact_n(&mut stream, 9).await;
+                assert_eq!(req[0], OP_AUTHENTICATE);
+                assert_eq!(req[4], AUTH_METHOD_DIGEST_CNONCE);
+                let q_total = u32::from_le_bytes([req[5], req[6], req[7], req[8]]) as usize;
+                let _q_body = read_exact_n(&mut stream, q_total).await;
+                let mut challenge = field(b"AMT realm");
+                challenge.extend_from_slice(&field(b"deadbeefnonce"));
+                challenge.extend_from_slice(&field(b"auth"));
+                stream
+                    .write_all(&auth_reply(1, AUTH_METHOD_DIGEST_CNONCE, &challenge))
+                    .await
+                    .unwrap();
 
-            // --- Auth response -> verify digest, then success ---------------
-            let resp = read_exact_n(&mut stream, 9).await;
+                // --- Auth response -> verify digest, then success ---------------
+                let resp = read_exact_n(&mut stream, 9).await;
 
-            assert_eq!(resp[0], OP_AUTHENTICATE);
-            assert_eq!(resp[4], AUTH_METHOD_DIGEST_CNONCE);
-            // The u32 length covers the field blob plus a trailing zero byte.
-            let total = u32::from_le_bytes([resp[5], resp[6], resp[7], resp[8]]) as usize;
-            let body = read_exact_n(&mut stream, total).await;
+                assert_eq!(resp[0], OP_AUTHENTICATE);
+                assert_eq!(resp[4], AUTH_METHOD_DIGEST_CNONCE);
+                // The u32 length covers the field blob plus a trailing zero byte.
+                let total = u32::from_le_bytes([resp[5], resp[6], resp[7], resp[8]]) as usize;
+                let body = read_exact_n(&mut stream, total).await;
 
-            // Fields are u8-length-prefixed: user, realm, nonce, uri, cnonce,
-            // snc, digest, qop.
-            let mut fields = Vec::new();
-            let mut i = 0;
-            while i < body.len() {
-                let len = body[i] as usize;
-                i += 1;
-                fields.push(String::from_utf8_lossy(&body[i..i + len]).to_string());
-                i += len;
-            }
-            assert_eq!(fields[0], "admin");
-            assert_eq!(fields[1], "AMT realm");
-            assert_eq!(fields[2], "deadbeefnonce");
-            assert_eq!(fields[3], "/RedirectionService");
-            assert_eq!(fields[5], SNC);
-            let expected = compute_digest(
-                "admin",
-                "secret",
-                "AMT realm",
-                "deadbeefnonce",
-                &fields[4],
-                Some("auth"),
-            );
-            assert_eq!(fields[6], expected);
-            assert_eq!(fields[7], "auth");
-            stream
-                .write_all(&auth_reply(STATUS_SUCCESS, AUTH_METHOD_DIGEST_CNONCE, &[]))
-                .await
-                .unwrap();
-
-            // --- KVM opener --------------------------------------------------
-            // Read with a per-read timeout so a stalled client fails fast
-            // instead of wedging the test.
-            let mut buf = [0u8; 8];
-            let mut filled = 0usize;
-            while filled < 8 {
-                let work = tokio::time::timeout(
-                    std::time::Duration::from_secs(2),
-                    stream.read(&mut buf[filled..]),
-                )
-                .await;
-                assert!(work.is_ok(), "timed out waiting for the KVM opener");
-                match work.unwrap() {
-                    Err(e) => panic!("opener read error: {e}"),
-                    Ok(0) => panic!("device closed before the KVM opener"),
-                    Ok(n) => filled += n,
+                // Fields are u8-length-prefixed: user, realm, nonce, uri, cnonce,
+                // snc, digest, qop.
+                let mut fields = Vec::new();
+                let mut i = 0;
+                while i < body.len() {
+                    let len = body[i] as usize;
+                    i += 1;
+                    fields.push(String::from_utf8_lossy(&body[i..i + len]).to_string());
+                    i += len;
                 }
+                assert_eq!(fields[0], "admin");
+                assert_eq!(fields[1], "AMT realm");
+                assert_eq!(fields[2], "deadbeefnonce");
+                assert_eq!(fields[3], "/RedirectionService");
+                assert_eq!(fields[5], SNC);
+                let expected = compute_digest(
+                    "admin",
+                    &password,
+                    "AMT realm",
+                    "deadbeefnonce",
+                    &fields[4],
+                    Some("auth"),
+                );
+                assert_eq!(fields[6], expected);
+                assert_eq!(fields[7], "auth");
+                stream
+                    .write_all(&auth_reply(STATUS_SUCCESS, AUTH_METHOD_DIGEST_CNONCE, &[]))
+                    .await
+                    .unwrap();
+
+                // --- KVM opener --------------------------------------------------
+                // Read with a per-read timeout so a stalled client fails fast
+                // instead of wedging the test.
+                let mut buf = [0u8; 8];
+                let mut filled = 0usize;
+                while filled < 8 {
+                    let work = tokio::time::timeout(
+                        std::time::Duration::from_secs(2),
+                        stream.read(&mut buf[filled..]),
+                    )
+                    .await;
+                    assert!(work.is_ok(), "timed out waiting for the KVM opener");
+                    match work.unwrap() {
+                        Err(e) => panic!("opener read error: {e}"),
+                        Ok(0) => panic!("device closed before the KVM opener"),
+                        Ok(n) => filled += n,
+                    }
+                }
+                assert_eq!(buf.to_vec(), build_kvm_start());
             }
-            assert_eq!(buf.to_vec(), build_kvm_start());
         });
 
         let mut stream = TcpStream::connect(addr).await.unwrap();
         let result = tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            handshake(&mut stream, Protocol::Kvm, "admin", "secret"),
+            handshake(&mut stream, Protocol::Kvm, "admin", &password),
         )
         .await;
         let session = result
@@ -1269,7 +1277,7 @@ mod tests {
         });
 
         let mut stream = TcpStream::connect(addr).await.unwrap();
-        let err = handshake(&mut stream, Protocol::Sol, "admin", "secret")
+        let err = handshake(&mut stream, Protocol::Sol, "admin", &random_hex(12))
             .await
             .expect_err("busy device must fail");
         match err {
@@ -1317,7 +1325,7 @@ mod tests {
 
         tokio::time::timeout(
             std::time::Duration::from_secs(2),
-            authenticate(&mut client, "admin", "secret", &mut acc),
+            authenticate(&mut client, "admin", &random_hex(12), &mut acc),
         )
         .await
         .expect("authenticate deadlocked on coalesced frames")
@@ -1343,7 +1351,7 @@ mod tests {
 
         let err = tokio::time::timeout(
             std::time::Duration::from_secs(2),
-            authenticate(&mut client, "admin", "secret", &mut acc),
+            authenticate(&mut client, "admin", &random_hex(12), &mut acc),
         )
         .await
         .expect("authenticate looped infinitely")
@@ -1374,7 +1382,7 @@ mod tests {
         acc2[8] = 0xff;
         acc2[9] = 0xff;
         peer2.write_all(&[0u8]).await.unwrap();
-        let err2 = authenticate(&mut client2, "admin", "secret", &mut acc2)
+        let err2 = authenticate(&mut client2, "admin", &random_hex(12), &mut acc2)
             .await
             .expect_err("oversized auth acc must fail");
         assert!(matches!(err2, AmtError::Auth(_)));

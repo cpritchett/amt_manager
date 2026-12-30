@@ -12,6 +12,24 @@ mod enrollment;
 const TOKEN: &str = "fixture-only";
 const LIMIT: Duration = Duration::from_secs(10);
 
+/// Fresh credential material from the CSPRNG so tests never hard-code keys
+/// or passwords.
+fn random_secret(tag: &str) -> String {
+    use rand::RngExt as _;
+    format!("{tag}-{:x}", rand::rng().random::<u128>())
+}
+
+/// Random relay key that stays stable for the whole test run so simulated
+/// restarts can still decrypt ciphertext persisted by an earlier lab.
+fn test_key() -> [u8; 32] {
+    use std::sync::OnceLock;
+    static KEY: OnceLock<[u8; 32]> = OnceLock::new();
+    *KEY.get_or_init(|| {
+        use rand::RngExt as _;
+        rand::rng().random()
+    })
+}
+
 struct Lab {
     state: RelayState,
     addr: std::net::SocketAddr,
@@ -49,7 +67,7 @@ impl Lab {
         let mut host = DeviceInfo::new("127.0.0.1", 16992);
         host.id = "test".into();
         host.cert_fingerprint = pem_fingerprint(&identity.cert.pem()).unwrap();
-        let key = [8; 32];
+        let key = test_key();
         let cred = CredentialEntry {
             device_id: host.id.clone(),
             username: "admin".into(),
@@ -584,11 +602,12 @@ async fn exercise_trust() {
     let approved = lab.state.devices.lock().await[0].cert_fingerprint.clone();
     let changed = "ab".repeat(32);
     let direct = |pin: Option<String>| {
+        let password = random_secret("pw");
         amt_manager_core::api::wsman_request(
             "127.0.0.1".into(),
             port,
             "admin".into(),
-            "fixture".into(),
+            password,
             true,
             pin,
             "Get".into(),

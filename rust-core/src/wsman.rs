@@ -1189,6 +1189,15 @@ impl AmtWsmanClient {
             .header(CONTENT_TYPE, "application/soap+xml; charset=utf-8");
 
         if let Some(auth) = authorization {
+            if !self.use_tls {
+                log::warn!(
+                    "Sending Digest credentials for {} to {}:{} over cleartext HTTP; \
+                     consider enabling TLS on the AMT device",
+                    self.username,
+                    self.host,
+                    self.port
+                );
+            }
             builder = builder.header(AUTHORIZATION, auth);
         }
 
