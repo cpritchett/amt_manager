@@ -54,6 +54,7 @@ app.*.map.json
 **/relay-state.json
 **/relay-cert.pem
 **/relay-key.pem
+**/.relay-tls.pending
 
 # Local diagnostic tests (contain test endpoints/credentials; never commit)
 local-tests/
