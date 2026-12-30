@@ -10,7 +10,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
 
-const _key = 'amt_disposable_probe_v1';
+const _profileSlot = 'amt_disposable_probe_v1';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -26,32 +26,32 @@ Future<void> main() async {
     final store = StorageService();
     const secure = FlutterSecureStorage();
     await store.init();
-    final marker = await store.getConfig(_key);
+    final marker = await store.getConfig(_profileSlot);
     status = 'keyring-read';
     if (marker == null) {
-      if (await secure.read(key: _key) != null) {
+      if (await secure.read(key: _profileSlot) != null) {
         throw StateError('Used profile');
       }
       final random = Random.secure();
       final sample =
           base64Encode(List.generate(24, (_) => random.nextInt(256)));
       status = 'keyring-write';
-      await secure.write(key: _key, value: sample);
-      if (await secure.read(key: _key) != sample) {
+      await secure.write(key: _profileSlot, value: sample);
+      if (await secure.read(key: _profileSlot) != sample) {
         throw StateError('Write failed');
       }
       status = 'save';
-      await store.setConfig(_key, sample);
+      await store.setConfig(_profileSlot, sample);
       status = 'created';
     } else {
       try {
-        final saved = await secure.read(key: _key);
+        final saved = await secure.read(key: _profileSlot);
         status = saved == marker ? 'retained' : 'mismatch';
       } on PlatformException catch (error) {
         if (error.code != 'SessionBusUnavailable') rethrow;
         // A failed read must never turn into an empty store or permit writes.
         try {
-          await secure.write(key: _key, value: 'unexpected');
+          await secure.write(key: _profileSlot, value: 'unexpected');
           status = 'failed-write-accepted';
         } on PlatformException catch (writeError) {
           if (writeError.code != 'SessionBusUnavailable') rethrow;
