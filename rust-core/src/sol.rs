@@ -51,6 +51,7 @@ pub struct Session {
     tx: mpsc::UnboundedSender<Vec<u8>>,
     /// Set when the pump task noticed the socket died.
     closed: Arc<AtomicBool>,
+    worker: tokio::task::JoinHandle<()>,
 }
 
 impl Session {
@@ -123,6 +124,13 @@ pub async fn open_session(
 
     let redir = cira::handshake_with(stream.as_mut(), Protocol::Sol, username, password).await?;
 
+    start_pump(stream, redir)
+}
+
+fn start_pump(
+    stream: Box<dyn DuplexStream>,
+    redir: cira::RedirectionSession,
+) -> Result<u64, AmtError> {
     let (mut read_half, mut write_half) = tokio::io::split(stream);
     let incoming: Arc<Mutex<VecDeque<u8>>> = Arc::new(Mutex::new(VecDeque::new()));
     let closed = Arc::new(AtomicBool::new(false));
@@ -130,7 +138,7 @@ pub async fn open_session(
 
     let pump_incoming = Arc::clone(&incoming);
     let pump_closed = Arc::clone(&closed);
-    tokio::spawn(async move {
+    let worker = tokio::spawn(async move {
         pump(
             &mut read_half,
             &mut write_half,
@@ -153,6 +161,7 @@ pub async fn open_session(
                 incoming,
                 tx,
                 closed,
+                worker,
             },
         );
     Ok(id)
@@ -356,8 +365,9 @@ pub fn write(session_id: u64, data: Vec<u8>) -> Result<(), String> {
 pub fn close(session_id: u64) -> Result<(), String> {
     let mut sessions = SESSIONS.lock().map_err(|e| e.to_string())?;
     if let Some(session) = sessions.remove(&session_id) {
-        // Dropping the sender ends the pump task, which shuts the socket.
-        drop(session.tx);
+        // A pending socket write cannot observe a dropped channel sender.
+        // Abort at the next yield, releasing both halves of the stream.
+        session.worker.abort();
     }
     Ok(())
 }
@@ -430,8 +440,8 @@ impl rustls::client::danger::ServerCertVerifier for PinVerifier {
         if sha2::Sha256::digest(end_entity.as_ref()).as_slice() == self.pin {
             return Ok(rustls::client::danger::ServerCertVerified::assertion());
         }
-        Err(rustls::Error::General(
-            "certificate pin mismatch".to_string(),
+        Err(rustls::Error::InvalidCertificate(
+            rustls::CertificateError::ApplicationVerificationFailure,
         ))
     }
 
@@ -465,6 +475,33 @@ fn signature_algorithms() -> rustls::crypto::WebPkiSupportedAlgorithms {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn close_cancels_a_blocked_write_and_allows_reconnect() {
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            for _ in 0..2 {
+                let (local, mut peer) = tokio::io::duplex(1);
+                let id = start_pump(
+                    Box::new(local),
+                    cira::RedirectionSession {
+                        sequence: 1,
+                        buffered: vec![],
+                    },
+                )
+                .unwrap();
+                write(id, vec![1; 32]).unwrap();
+                peer.read_exact(&mut [0]).await.unwrap();
+                close(id).unwrap();
+                close(id).unwrap();
+                assert!(write(id, vec![1]).is_err());
+                let mut tail = Vec::new();
+                peer.read_to_end(&mut tail).await.unwrap();
+                assert!(tail.len() <= 1);
+            }
+        })
+        .await
+        .unwrap();
+    }
+
     use super::*;
     use tokio::time::timeout;
 

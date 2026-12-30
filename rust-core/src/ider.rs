@@ -6,16 +6,9 @@
 //! `RedirectionService`; media start/stop is controlled with the
 //! `StartMediaFamily` / `StopMediaFamily` actions.
 
-use std::path::Path;
-
-use uuid::Uuid;
+use std::time::Duration;
 
 use crate::wsman::{escape_xml, AmtError, AmtWsmanClient, REDIRECTION_SERVICE_URI};
-
-/// Default HTTPS AMT port.
-const DEFAULT_HTTPS_PORT: u16 = 16993;
-/// Plain-HTTP AMT port fallback.
-const DEFAULT_HTTP_PORT: u16 = 16992;
 
 // ============================================================================
 // IDER Session Management
@@ -35,10 +28,7 @@ const DEFAULT_HTTP_PORT: u16 = 16992;
 /// any of the redirection requests.
 pub async fn attach_iso(
     device_id: &str,
-    host: &str,
-    port: u16,
-    username: &str,
-    password: &str,
+    client: &mut AmtWsmanClient,
     iso_path: &str,
 ) -> Result<crate::api::IderSession, AmtError> {
     if iso_path.is_empty() {
@@ -50,19 +40,7 @@ pub async fn attach_iso(
         log::warn!("IDER target '{iso_path}' does not look like an ISO image");
     }
 
-    let resolved_port = if port == 0 {
-        if Path::new(iso_path).exists() {
-            DEFAULT_HTTP_PORT
-        } else {
-            DEFAULT_HTTPS_PORT
-        }
-    } else {
-        port
-    };
-    let use_tls = resolved_port == DEFAULT_HTTPS_PORT;
-    let mut client = AmtWsmanClient::new(host, resolved_port, username, password, use_tls);
-
-    attach_with_client(&mut client, device_id, iso_path).await
+    attach_with_client(client, device_id, iso_path).await
 }
 
 /// Attach media using a caller-configured transport and certificate policy.
@@ -91,7 +69,9 @@ pub async fn attach_with_client(
 
     let session_id = response
         .find_any_text(&["SessionIdentification", "SessionID"])
-        .unwrap_or_else(|| Uuid::new_v4().to_string());
+        .filter(|id| !id.trim().is_empty())
+        .ok_or_else(|| AmtError::NotAmt("Missing IDER session identifier".into()))?;
+    let mut pending = PendingMedia(Some((client.clone(), session_id.clone())));
 
     // Step 2: start the media family with the ISO as host access.
     let start_body = format!(
@@ -103,9 +83,17 @@ pub async fn attach_with_client(
         ),
         addr = escape_xml(iso_path),
     );
-    client
+    if let Err(error) = client
         .invoke("StartMediaFamily", REDIRECTION_SERVICE_URI, &start_body)
-        .await?;
+        .await
+    {
+        // Preserve the original failure even when firmware cannot clean up.
+        if let Some(worker) = pending.release() {
+            let _ = worker.await;
+        }
+        return Err(error);
+    }
+    pending.0 = None;
 
     Ok(crate::api::IderSession {
         session_id,
@@ -113,26 +101,6 @@ pub async fn attach_with_client(
         iso_path: iso_path.to_string(),
         status: "Attached".to_string(),
     })
-}
-
-/// Detach the mounted ISO image via `StopMediaFamily` + `EndSession`.
-///
-/// # Errors
-///
-/// Returns [`AmtError::Network`] on transport failures and [`AmtError::Soap`]
-/// if the final `EndSession` request is rejected. `StopMediaFamily` failures
-/// are best-effort and ignored.
-pub async fn detach_iso(
-    host: &str,
-    port: u16,
-    username: &str,
-    password: &str,
-    session_id: &str,
-) -> Result<(), AmtError> {
-    let use_tls = port == DEFAULT_HTTPS_PORT;
-    let mut client = AmtWsmanClient::new(host, port, username, password, use_tls);
-
-    detach_with_client(&mut client, session_id).await
 }
 
 /// Detach media using the same transport policy as attachment.
@@ -149,6 +117,31 @@ pub async fn detach_with_client(
         .invoke("StopMediaFamily", REDIRECTION_SERVICE_URI, stop_body)
         .await; // best-effort: some firmware versions omit this action
 
+    end_session(client, session_id).await
+}
+
+// Once RequestState succeeds, cancellation can drop the attach future at
+// any await point. Transfer ownership once, retaining the approved transport.
+struct PendingMedia(Option<(AmtWsmanClient, String)>);
+
+impl PendingMedia {
+    fn release(&mut self) -> Option<tokio::task::JoinHandle<()>> {
+        let (mut client, id) = self.0.take()?;
+        let handle = tokio::runtime::Handle::try_current().ok()?;
+        Some(handle.spawn(async move {
+            let _ =
+                tokio::time::timeout(Duration::from_secs(3), end_session(&mut client, &id)).await;
+        }))
+    }
+}
+
+impl Drop for PendingMedia {
+    fn drop(&mut self) {
+        drop(self.release());
+    }
+}
+
+async fn end_session(client: &mut AmtWsmanClient, session_id: &str) -> Result<(), AmtError> {
     let end_body = format!(
         concat!(
             "<e:EndSession>",

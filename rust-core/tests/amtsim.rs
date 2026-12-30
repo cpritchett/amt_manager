@@ -7,7 +7,7 @@ async fn reads_simulated_identity_and_power() {
     const HOST: &str = "127.0.0.1";
     const PORT: u16 = 26992;
     // Public test values from amtsim's internal/server/server.go.
-    let mut client = AmtWsmanClient::new(HOST, PORT, "admin", "password", false);
+    let mut client = AmtWsmanClient::new(HOST, PORT, "admin", "password", false).unwrap();
     let settings = client
         .get(
             "http://intel.com/wbem/wscim/1/amt-schema/1/AMT_GeneralSettings",
@@ -31,7 +31,7 @@ async fn reads_simulated_identity_and_power() {
         "admin".into(),
         "password".into(),
         false,
-        false,
+        None,
     )
     .await
     .unwrap();

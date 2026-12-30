@@ -8,6 +8,7 @@ import '../services/amt_service.dart';
 import '../services/recovery.dart';
 import '../services/relay_trust.dart';
 import '../services/storage_service.dart';
+import 'certificate_dialog.dart';
 import 'flow_text.dart';
 
 typedef CredentialCheck = Future<void> Function(AmtDevice, String, String);
@@ -81,9 +82,27 @@ class _CredentialDialogState extends State<CredentialDialog> {
       _error = null;
     });
     try {
-      await (widget.validate ?? AmtService().validateCredentials)(
-              widget.target, user, password)
+      Future<void> validate() => (widget.validate ??
+              AmtService().validateCredentials)(widget.target, user, password)
           .timeout(const Duration(seconds: 30));
+      try {
+        await validate();
+      } on CertificatePinRequiredException catch (error) {
+        if (!mounted ||
+            _cancelled ||
+            ModalRoute.of(context)?.isCurrent != true) {
+          return;
+        }
+        final changed = await showCertificateDialog(context,
+            device: error.device,
+            observedFingerprint: error.observedFingerprint);
+        if (!mounted || _cancelled) return;
+        if (!changed) {
+          setState(() => _progress = null);
+          return;
+        }
+        await validate();
+      }
       if (!mounted || _cancelled || ModalRoute.of(context)?.isCurrent != true) {
         return;
       }

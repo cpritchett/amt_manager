@@ -77,13 +77,14 @@ class ManualDeviceService {
   /// [name] may be empty, in which case the host address is used as the name.
   Future<AmtDevice> addDevice({
     required String host,
+    String? registeredId,
     String? name,
     int httpsPort = 16993,
     bool useTls = true,
   }) async {
     final normalizedHost = _normalizeHost(host);
     final device = AmtDevice(
-      id: stableDeviceId(normalizedHost),
+      id: registeredId ?? stableDeviceId(normalizedHost),
       name: (name?.trim().isNotEmpty ?? false) ? name!.trim() : normalizedHost,
       ipAddress: normalizedHost,
       httpPort: useTls ? 16992 : httpsPort,

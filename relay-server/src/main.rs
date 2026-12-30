@@ -323,10 +323,9 @@ fn find_registered_device_index(
     use_tls: bool,
     resolved_port: u16,
 ) -> Option<usize> {
-    devices.iter().position(|d| {
-        d.ip_address.eq_ignore_ascii_case(canonical_host)
-            && (if use_tls { d.https_port } else { d.http_port }) == resolved_port
-    })
+    devices
+        .iter()
+        .position(|d| same_endpoint(d, canonical_host, resolved_port, use_tls))
 }
 
 impl RelayState {
@@ -358,6 +357,15 @@ struct AddDeviceRequest {
     password: String,
     #[serde(default, rename = "useTls", alias = "use_tls")]
     use_tls: Option<bool>,
+    #[serde(default, rename = "certificatePin")]
+    certificate_pin: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CertificateRequest {
+    host: String,
+    port: u16,
 }
 
 fn default_use_tls() -> bool {
@@ -1050,6 +1058,7 @@ fn router(state: RelayState) -> Router {
         .route("/api/devices", get(handler_list_devices))
         .route("/api/devices", post(handler_add_device))
         .route("/api/devices", axum::routing::delete(handler_delete_device))
+        .route("/api/devices/certificate", post(handler_device_certificate))
         .route("/api/credentials", post(handler_save_credentials))
         .route(
             "/api/credentials/validate",
@@ -1143,50 +1152,132 @@ async fn handler_list_devices(state: axum::extract::State<RelayState>) -> axum::
     .into_response()
 }
 
+/// Only observe a leaf. No account fields, trust updates or credentials.
+async fn handler_device_certificate(
+    Json(req): Json<CertificateRequest>,
+) -> axum::response::Response {
+    let Ok(host) = validate_host(&req.host) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    match wsman::observe_device_certificate(&host.canonical(), req.port).await {
+        Ok(pin) => Json(serde_json::json!({"fingerprint":pin})).into_response(),
+        Err(_) => StatusCode::BAD_GATEWAY.into_response(),
+    }
+}
+
+fn same_endpoint(device: &DeviceInfo, host: &str, port: u16, tls: bool) -> bool {
+    device
+        .ip_address
+        .trim_end_matches('.')
+        .eq_ignore_ascii_case(host.trim_end_matches('.'))
+        && (if tls {
+            device.https_port
+        } else {
+            device.http_port
+        }) == port
+}
+
+// A pinned handshake fails before an HTTP response exists. Distinguish a
+// rejected certificate from an unreachable host without parsing error text.
+fn rejected_pin(mut error: &(dyn std::error::Error + 'static)) -> bool {
+    loop {
+        if let Some(tls) = error.downcast_ref::<rustls::Error>() {
+            return matches!(
+                tls,
+                rustls::Error::InvalidCertificate(
+                    rustls::CertificateError::ApplicationVerificationFailure
+                )
+            );
+        }
+        if let Some(inner) = error
+            .downcast_ref::<std::io::Error>()
+            .and_then(|io| io.get_ref())
+        {
+            error = inner;
+        } else if let Some(source) = error.source() {
+            error = source;
+        } else {
+            return false;
+        }
+    }
+}
+
+// Resolve trust before contacting the device. A request cannot replace a
+// saved pin, including on a validation-only call. Do not hold locks over I/O.
+async fn probe_approved(
+    state: &RelayState,
+    req: &AddDeviceRequest,
+) -> Result<(amt_manager_core::api::DeviceInfo, bool), StatusCode> {
+    let tls = match (req.use_tls, req.port) {
+        (Some(value), _) => value,
+        (None, 16992) => false,
+        (None, 16993) => true,
+        _ => return Err(StatusCode::BAD_REQUEST),
+    };
+    let port = wsman::management_port(req.port, tls);
+    let host = validate_host(&req.host)
+        .map_err(|_| StatusCode::BAD_REQUEST)?
+        .canonical();
+    let mut approved = req.certificate_pin.as_deref().map(normalize_fingerprint);
+    let mut saved_pin = false;
+    {
+        let devices = state.devices.lock().await;
+        for saved in devices
+            .iter()
+            .filter(|d| same_endpoint(d, &host, port, tls))
+        {
+            if saved.cert_fingerprint.is_empty() {
+                continue;
+            }
+            let pin = normalize_fingerprint(&saved.cert_fingerprint);
+            if !tls || approved.as_ref().is_some_and(|value| *value != pin) {
+                return Err(StatusCode::CONFLICT);
+            }
+            approved = Some(pin);
+            saved_pin = true;
+        }
+    }
+    if tls != approved.is_some() {
+        return Err(StatusCode::PRECONDITION_REQUIRED);
+    }
+    let info = wsman::test_device_connection(
+        &host,
+        port,
+        &req.username,
+        &req.password,
+        tls,
+        approved.as_deref(),
+    )
+    .await
+    .map_err(|err| match err {
+        wsman::AmtError::Auth(_) => StatusCode::UNAUTHORIZED,
+        wsman::AmtError::CertPinMismatch { .. } => StatusCode::CONFLICT,
+        wsman::AmtError::Network(ref error) if saved_pin && rejected_pin(error) => {
+            StatusCode::CONFLICT
+        }
+        _ => StatusCode::BAD_GATEWAY,
+    })?;
+    Ok((info, tls))
+}
+
 /// Register a device manually and store its credentials (POST /api/devices).
 async fn handler_add_device(
     state: axum::extract::State<RelayState>,
     Json(req): Json<AddDeviceRequest>,
 ) -> axum::response::Response {
-    let host = match validate_host(&req.host) {
-        Ok(host) => host,
-        Err(message) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({"status":"error","message":message})),
+    let (core_device, use_tls) =
+        match probe_approved(&state, &req).await {
+            Ok(result) => result,
+            Err(status) => return (
+                status,
+                Json(serde_json::json!({"status":"error","message":"Device verification failed"})),
             )
-                .into_response();
-        }
-    };
-    let canonical_host = host.canonical();
-    let url_host = host.url_host();
-
-    // Verify the device actually speaks AMT WS-MAN before listing it.
-    // AMT devices ship factory self-signed certificates, so chain validation
-    // is skipped here; the probe captures the leaf fingerprint and stores it
-    // on the device record, which later enforces pinning (trust on first use).
-    let (use_tls, resolved_port) = resolve_endpoint_port(req.port, req.use_tls);
-    tracing::info!("Adding device: {}:{}", url_host, resolved_port);
-    let probe = amt_manager_core::wsman::test_device_connection(
-        &url_host,
-        resolved_port,
-        &req.username,
-        &req.password,
-        use_tls,
-        true,
-    )
-    .await;
-
-    let Ok(core_device) = probe else {
-        return (
-            StatusCode::BAD_GATEWAY,
-            Json(serde_json::json!({"status":"error","message":"Device probe failed"})),
-        )
-            .into_response();
-    };
-    let mut device = build_device_record(&core_device, &canonical_host, use_tls);
+                .into_response(),
+        };
+    let mut device = build_device_record(&core_device, &core_device.host, use_tls);
     let mut devices = state.devices.lock().await;
-    let previous = find_registered_device_index(&devices, &canonical_host, use_tls, resolved_port);
+    let previous =
+        find_registered_device_index(&devices, &core_device.host, use_tls, core_device.port);
     if let Some(index) = previous {
         let existing = &devices[index];
         if !existing.cert_fingerprint.is_empty()
@@ -1276,42 +1367,14 @@ async fn handler_delete_device(
 
 /// Test credentials against an AMT device without storing a device or credentials.
 async fn handler_validate_credentials(
+    State(state): State<RelayState>,
     Json(req): Json<AddDeviceRequest>,
 ) -> axum::response::Response {
-    let host = match validate_host(&req.host) {
-        Ok(host) => host,
-        Err(message) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({"status":"error","message":message})),
-            )
-                .into_response();
-        }
-    };
-    let url_host = host.url_host();
-    let (use_tls, resolved_port) = resolve_endpoint_port(req.port, req.use_tls);
-    // AMT devices ship factory self-signed certificates; skip chain validation
-    // here (the add-device flow captures and pins the fingerprint instead).
-    match amt_manager_core::wsman::test_device_connection(
-        &url_host,
-        resolved_port,
-        &req.username,
-        &req.password,
-        use_tls,
-        true,
-    )
-    .await
-    {
-        Ok(_) => Json(serde_json::json!({
-            "status": "ok",
-        }))
-        .into_response(),
-        Err(err) => (
-            StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({
-                "status": "error",
-                "message": err.to_string(),
-            })),
+    match probe_approved(&state, &req).await {
+        Ok(_) => Json(serde_json::json!({"status":"ok"})).into_response(),
+        Err(status) => (
+            status,
+            Json(serde_json::json!({"status":"error","message":"Device verification failed"})),
         )
             .into_response(),
     }
@@ -1506,16 +1569,16 @@ async fn device_client(state: &RelayState, id: &str) -> Result<(String, AmtWsman
         (device.http_port, wsman::CertPolicy::SystemTrust)
     };
     let host = validate_host(&device.ip_address).map_err(error)?;
-    let url_host = host.url_host();
     let canonical_host = host.canonical();
     let client = AmtWsmanClient::with_cert_policy(
-        &url_host,
+        &canonical_host,
         port,
         &username,
         &password,
         device.use_tls,
         policy,
-    );
+    )
+    .map_err(|_| error("Invalid device connection settings"))?;
     Ok((canonical_host, client))
 }
 

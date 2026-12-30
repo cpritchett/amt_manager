@@ -13,7 +13,7 @@ import 'relay_trust.dart';
 import 'storage_service.dart';
 
 String _normalizeFingerprint(String fingerprint) =>
-    fingerprint.replaceAll(':', '').trim().toUpperCase();
+    fingerprint.replaceAll(RegExp(r'[:\s]'), '').toUpperCase();
 
 /// Marker exception thrown when a device must be pinned before it can be
 /// used. UI code catches this to offer direct navigation to the certificate
@@ -79,7 +79,87 @@ class PowerResult {
 
 /// Service for WSMAN communication with AMT devices
 class AmtService {
-  final StorageService _storage = StorageService();
+  AmtService(
+      {StorageService? storage,
+      RelayTrust? relayTrust,
+      this.timeout = const Duration(seconds: 25)})
+      : _storage = storage ?? StorageService(),
+        _trust = relayTrust ?? RelayTrust.instance;
+  final StorageService _storage;
+  final RelayTrust _trust;
+  final Duration timeout;
+
+  Future<String> _endpoint() async {
+    final url = await _storage.getRelayServerUrl();
+    if (url == null || url.isEmpty) throw Failure.relay;
+    return url;
+  }
+
+  Future<Map<String, dynamic>> _post(
+      String url, String path, Map<String, dynamic> body) async {
+    if (url != await _endpoint()) throw Failure.relay;
+    final client = await _trust.clientFor(url);
+    try {
+      final response = await client
+          .post(Uri.parse('$url$path'),
+              headers: await _storage.relayHeaders(), body: jsonEncode(body))
+          .timeout(timeout);
+      Failure.checkRelay(response.statusCode);
+      final data = jsonDecode(response.body) as Map<String, dynamic>;
+      if (data['status'] == 'error') throw Failure.relay;
+      return data;
+    } finally {
+      client.close();
+    }
+  }
+
+  Future<String?> _approvedPin(AmtDevice device, String? relay) =>
+      verifiedDevicePin(_storage, device,
+          observe: relay == null
+              ? null
+              : (target) async {
+                  final observation = await _post(
+                      relay, '/api/devices/certificate', {
+                    'host': target.ipAddress,
+                    'port': target.managementPort
+                  });
+                  return observation['fingerprint'] as String;
+                });
+
+  Future<Map<String, dynamic>> _checkViaRelay(
+      String relay, AmtDevice device, String username, String password,
+      {bool register = false}) async {
+    final pin = await _approvedPin(device, relay);
+    final result = await _post(
+        relay, register ? '/api/devices' : '/api/credentials/validate', {
+      'host': device.ipAddress,
+      'port': device.managementPort,
+      'useTls': device.useTls,
+      if (pin != null) 'certificatePin': pin,
+      'username': username.trim(),
+      'password': password,
+    });
+    if (result['status'] != 'ok') throw Failure.denied;
+    return result;
+  }
+
+  /// Enroll only after the add dialog commits. Use the relay's assigned ID
+  /// for subsequent requests instead of guessing it from the local hostname.
+  Future<String> registerDevice(
+      AmtDevice device, String username, String password) async {
+    if (RustLib.instance.initialized) return device.id;
+    final result = await _checkViaRelay(
+        await _endpoint(), device, username, password,
+        register: true);
+    final id = result['device']?['id'];
+    if (id is! String || id.isEmpty) throw Failure.relay;
+    if (device.useTls && id != device.id) {
+      final pin = await _storage.getDevicePin(device.id);
+      if (pin == null) throw Failure.trust;
+      await _storage.setDevicePin(id, pin);
+    }
+    return id;
+  }
 
   /// Test credentials without changing stored credentials or device records.
   Future<void> validateCredentials(
@@ -95,61 +175,16 @@ class AmtService {
     }
 
     if (RustLib.instance.initialized) {
-      final info = await testConnection(
-        host: device.ipAddress,
-        port: device.managementPort,
-        username: username.trim(),
-        password: password,
-        useTls: device.useTls,
-        skipCertCheck: true,
-      );
-      // Capture the observed certificate fingerprint so the device record
-      // carries it for pinning (trust on first use).
-      if (info.certFingerprint.isNotEmpty) {
-        await _storage.setDeviceCertFingerprint(
-            device.id, info.certFingerprint);
-      }
+      await testConnection(
+          host: device.ipAddress,
+          port: device.managementPort,
+          username: username.trim(),
+          password: password,
+          useTls: device.useTls,
+          certificatePin: await _approvedPin(device, null));
       return;
     }
-
-    final relayUrl = await _storage.getRelayServerUrl();
-    if (relayUrl == null) {
-      throw Exception(
-        'Rust core unavailable and no relay server configured.',
-      );
-    }
-
-    final client = await RelayTrust.instance.clientFor(relayUrl);
-    try {
-      final response = await client
-          .post(
-            Uri.parse('$relayUrl/api/credentials/validate'),
-            headers: await _storage.relayHeaders(),
-            body: jsonEncode({
-              'host': device.ipAddress,
-              'port': device.managementPort,
-              'username': username.trim(),
-              'password': password,
-              'useTls': device.useTls,
-            }),
-          )
-          .timeout(const Duration(seconds: 25));
-      Failure.checkRelay(response.statusCode);
-      if (response.statusCode != 200) {
-        throw Exception(_relayError(response.body));
-      }
-    } finally {
-      client.close();
-    }
-  }
-
-  String _relayError(String body) {
-    try {
-      final data = jsonDecode(body) as Map<String, dynamic>;
-      final message = data['message']?.toString();
-      if (message != null && message.isNotEmpty) return message;
-    } catch (_) {}
-    return 'Credential validation failed';
+    await _checkViaRelay(await _endpoint(), device, username, password);
   }
 
   /// Connect to an AMT device and verify connectivity.
@@ -173,15 +208,12 @@ class AmtService {
           overrideUsername: overrideUsername);
     }
 
-    final relayUrl = await _storage.getRelayServerUrl();
-    if (relayUrl != null) {
-      // Mobile: proxy through relay server
-      return _connectViaRelay(device, password, relayUrl);
-    }
-    throw Exception(
-      'Rust core unavailable and no relay server configured. '
-      'Set a relay server URL in Settings.',
-    );
+    final credential = overrideUsername == null
+        ? await _storage.getCredential(device.id)
+        : null;
+    await _checkViaRelay(await _endpoint(), device,
+        overrideUsername ?? credential?.username ?? 'admin', password);
+    return true;
   }
 
   /// Connect directly to AMT device (desktop mode, via Rust FFI)
@@ -201,11 +233,7 @@ class AmtService {
         username: username,
         password: password,
         useTls: device.useTls,
-        // AMT devices ship factory self-signed certificates, so chain
-        // validation always fails out of the box. Accept any chain here and
-        // enforce pinning explicitly below when a pin is stored (fail closed
-        // on mismatch), which also captures the fingerprint on first use.
-        skipCertCheck: true,
+        certificatePin: pinned,
       );
       // Enforce an explicitly pinned certificate: fail closed on mismatch.
       if (pinned != null && pinned.isNotEmpty) {
@@ -237,29 +265,6 @@ class AmtService {
     }
   }
 
-  /// Connect via relay server (mobile mode)
-  Future<bool> _connectViaRelay(
-    AmtDevice device,
-    String password,
-    String relayUrl,
-  ) async {
-    try {
-      final client = await RelayTrust.instance.clientFor(relayUrl);
-      final response = await client.post(
-        Uri.parse('$relayUrl/api/wsman/proxy'),
-        headers: await _storage.relayHeaders(),
-        body: jsonEncode({
-          'deviceId': device.id,
-          'action': 'Enumerate@$_amtPackageUri',
-          'body': '',
-        }),
-      );
-      return response.statusCode == 200;
-    } catch (e) {
-      throw Exception('Connection via relay failed: $e');
-    }
-  }
-
   /// Enumerate AMT settings on a device
   Future<Map<String, dynamic>> enumerate(AmtDevice device) async {
     final password = await _storage.getPassword(device.id);
@@ -288,27 +293,11 @@ class AmtService {
       return {'xml': response.xml, 'status': response.status};
     }
 
-    final relayUrl = await _storage.getRelayServerUrl();
-    if (relayUrl == null) {
-      throw Exception('No relay server configured');
-    }
-
-    final client = await RelayTrust.instance.clientFor(relayUrl);
-    final response = await client.post(
-      Uri.parse('$relayUrl/api/wsman/proxy'),
-      headers: await _storage.relayHeaders(),
-      body: jsonEncode({
-        'deviceId': device.id,
-        'action': 'Enumerate@$_amtPackageUri',
-        'body': '',
-      }),
-    );
-
-    if (response.statusCode != 200) {
-      throw Exception('Enumeration failed with status ${response.statusCode}');
-    }
-
-    return jsonDecode(response.body) as Map<String, dynamic>;
+    return _post(await _endpoint(), '/api/wsman/proxy', {
+      'deviceId': device.id,
+      'action': 'Enumerate@$_amtPackageUri',
+      'body': '',
+    });
   }
 
   /// Get a specific AMT setting
@@ -342,27 +331,11 @@ class AmtService {
       return {'xml': response.xml, 'status': response.status};
     }
 
-    final relayUrl = await _storage.getRelayServerUrl();
-    if (relayUrl == null) {
-      throw Exception('No relay server configured');
-    }
-
-    final client = await RelayTrust.instance.clientFor(relayUrl);
-    final response = await client.post(
-      Uri.parse('$relayUrl/api/wsman/proxy'),
-      headers: await _storage.relayHeaders(),
-      body: jsonEncode({
-        'deviceId': device.id,
-        'action': 'Get@$resourceId',
-        'body': '',
-      }),
-    );
-
-    if (response.statusCode != 200) {
-      throw Exception('Get setting failed with status ${response.statusCode}');
-    }
-
-    return jsonDecode(response.body) as Map<String, dynamic>;
+    return _post(await _endpoint(), '/api/wsman/proxy', {
+      'deviceId': device.id,
+      'action': 'Get@$resourceId',
+      'body': '',
+    });
   }
 
   /// Set an AMT configuration value.
@@ -374,6 +347,7 @@ class AmtService {
     String resourceId,
     Map<String, dynamic> properties,
   ) async {
+    final xml = _buildSetBody(resourceId, properties);
     final password = await _storage.getPassword(device.id);
     if (password == null) {
       throw Exception('No credentials found for device ${device.name}');
@@ -393,28 +367,17 @@ class AmtService {
         certificatePin: pinned,
         action: 'Set',
         resourceUri: resourceId,
-        bodyXml: _buildSetBody(properties),
+        bodyXml: xml,
       );
       return response.fault == null;
     }
 
-    final relayUrl = await _storage.getRelayServerUrl();
-    if (relayUrl == null) {
-      throw Exception('No relay server configured');
-    }
-
-    final client = await RelayTrust.instance.clientFor(relayUrl);
-    final response = await client.post(
-      Uri.parse('$relayUrl/api/wsman/proxy'),
-      headers: await _storage.relayHeaders(),
-      body: jsonEncode({
-        'deviceId': device.id,
-        'action': 'Set@$resourceId',
-        'body': _buildSetBody(properties),
-      }),
-    );
-
-    return response.statusCode == 200;
+    final reply = await _post(await _endpoint(), '/api/wsman/proxy', {
+      'deviceId': device.id,
+      'action': 'Set@$resourceId',
+      'body': xml,
+    });
+    return reply['status'] == 'ok';
   }
 
   /// A fresh ID represents one deliberate action. Never resend raw SOAP.
@@ -441,7 +404,7 @@ class AmtService {
 
     final relayUrl = await _storage.getRelayServerUrl();
     if (relayUrl == null) throw Failure.relay;
-    final client = await RelayTrust.instance.clientFor(relayUrl);
+    final client = await _trust.clientFor(relayUrl);
     try {
       final response = await client
           .post(
@@ -469,7 +432,7 @@ class AmtService {
     final relayUrl = await _storage.getRelayServerUrl();
     if (relayUrl == null) return true;
     try {
-      final client = await RelayTrust.instance.clientFor(relayUrl);
+      final client = await _trust.clientFor(relayUrl);
       try {
         final response = await client
             .delete(
@@ -494,7 +457,7 @@ class AmtService {
   /// server on mobile platforms.
   Future<Map<String, dynamic>> startKvm(AmtDevice device) async {
     if (RustLib.instance.initialized) {
-      await verifiedDevicePin(_storage, device);
+      final pin = await verifiedDevicePin(_storage, device);
       final password = await _storage.getPassword(device.id);
       if (password == null) {
         throw Exception('No credentials found for device ${device.name}');
@@ -504,6 +467,7 @@ class AmtService {
         final username = credential?.username ?? 'admin';
 
         final session = await startKvmSession(
+          certificatePin: pin,
           deviceId: device.id,
           host: device.ipAddress,
           port: device.managementPort,
@@ -520,59 +484,28 @@ class AmtService {
       }
     }
 
-    final relayUrl =
-        await _storage.getRelayServerUrl() ?? 'https://localhost:3001';
-
-    final client = await RelayTrust.instance.clientFor(relayUrl);
-    final response = await client.post(
-      Uri.parse('$relayUrl/api/kvm/start'),
-      headers: await _storage.relayHeaders(),
-      body: jsonEncode({'deviceId': device.id}),
-    );
-
-    if (response.statusCode != 200) {
-      throw Exception('KVM session start failed');
-    }
-
-    return jsonDecode(response.body) as Map<String, dynamic>;
+    return _post(await _endpoint(), '/api/kvm/start', {'deviceId': device.id});
   }
 
   /// Stop a KVM session
   Future<void> stopKvm(String sessionId, {AmtDevice? device}) async {
-    if (RustLib.instance.initialized && device != null) {
-      await verifiedDevicePin(_storage, device);
+    if (RustLib.instance.initialized) {
+      if (device == null) throw Failure.denied;
+      final pin = await verifiedDevicePin(_storage, device);
       final password = await _storage.getPassword(device.id);
-      if (password != null) {
-        try {
-          final credential = await _storage.getCredential(device.id);
-          final username = credential?.username ?? 'admin';
-
-          await endKvmSession(
-            host: device.ipAddress,
-            port: device.managementPort,
-            username: username,
-            password: password,
-            sessionId: sessionId,
-          );
-          return;
-        } catch (_) {
-          // Fall through to relay cleanup below.
-        }
-      }
+      if (password == null) throw Failure.denied;
+      final credential = await _storage.getCredential(device.id);
+      await endKvmSession(
+          host: device.ipAddress,
+          port: device.managementPort,
+          username: credential?.username ?? 'admin',
+          password: password,
+          sessionId: sessionId,
+          useTls: device.useTls,
+          certificatePin: pin);
+      return;
     }
-
-    final relayUrl =
-        await _storage.getRelayServerUrl() ?? 'https://localhost:3001';
-
-    final client = await RelayTrust.instance.clientFor(relayUrl);
-    final response = await client.post(
-      Uri.parse('$relayUrl/api/kvm/stop'),
-      headers: await _storage.relayHeaders(),
-      body: jsonEncode({'sessionId': sessionId}),
-    );
-    if (response.statusCode != 200) {
-      throw Exception('Failed to stop KVM session: ${response.statusCode}');
-    }
+    await _post(await _endpoint(), '/api/kvm/stop', {'sessionId': sessionId});
   }
 
   /// Resource URI of the AMT package instance.
@@ -583,9 +516,14 @@ class AmtService {
   ///
   /// The relay server wraps fragments in the SOAP envelope itself, so only
   /// the inner `<n:Properties>` element is produced here.
-  String _buildSetBody(Map<String, dynamic> properties) {
-    final buffer = StringBuffer('<n:Properties>');
+  String _buildSetBody(String resourceId, Map<String, dynamic> properties) {
+    final buffer =
+        StringBuffer('<n:Properties xmlns:n="${_escapeXml(resourceId)}">');
+    final name = RegExp(r'^[A-Za-z_][A-Za-z0-9_.-]*$');
     properties.forEach((key, value) {
+      if (!name.hasMatch(key)) {
+        throw const FormatException('Invalid property name');
+      }
       buffer.write('<n:$key>${_escapeXml(value.toString())}</n:$key>');
     });
     buffer.write('</n:Properties>');
@@ -597,12 +535,6 @@ class AmtService {
       .replaceAll('<', '&lt;')
       .replaceAll('>', '&gt;')
       .replaceAll('"', '&quot;');
-
-  /// Normalize fingerprints so formats can be compared: the Rust core emits
-  /// lowercase hex without colons; UI-formatted pins may use uppercase with
-  /// colons.
-  static String _normalizeFingerprint(String fp) =>
-      fp.replaceAll(':', '').trim().toUpperCase();
 }
 
 /// IDER (IDE Redirection) operations — attach/detach ISO images.
@@ -630,13 +562,15 @@ class IderService {
         'Rust core; neither is available',
       );
     }
-    await verifiedDevicePin(_storage, device);
+    final pin = await verifiedDevicePin(_storage, device);
     final password = await _storage.getPassword(device.id);
     if (password == null) {
       throw Exception('No credentials found for device ${device.name}');
     }
     final credential = await _storage.getCredential(device.id);
     return startIderSession(
+      certificatePin: pin,
+      useTls: device.useTls,
       deviceId: device.id,
       host: device.ipAddress,
       port: device.managementPort,
@@ -659,13 +593,15 @@ class IderService {
         'Rust core; neither is available',
       );
     }
-    await verifiedDevicePin(_storage, device);
+    final pin = await verifiedDevicePin(_storage, device);
     final password = await _storage.getPassword(device.id);
     if (password == null) {
       throw Exception('No credentials found for device ${device.name}');
     }
     final credential = await _storage.getCredential(device.id);
     await endIderSession(
+      certificatePin: pin,
+      useTls: device.useTls,
       host: device.ipAddress,
       port: device.managementPort,
       username: credential?.username ?? 'admin',
@@ -689,9 +625,6 @@ class IderService {
           )
           .timeout(const Duration(seconds: 25));
       Failure.checkRelay(response.statusCode);
-      if (response.statusCode != 200) {
-        throw Exception('Relay rejected IDER attach (${response.statusCode})');
-      }
       final data = jsonDecode(response.body) as Map<String, dynamic>;
       if (data['status'] == 'error') {
         throw Exception(data['message'] ?? 'Relay IDER attach failed');
@@ -724,9 +657,6 @@ class IderService {
           )
           .timeout(const Duration(seconds: 25));
       Failure.checkRelay(response.statusCode);
-      if (response.statusCode != 200) {
-        throw Exception('Relay rejected IDER detach (${response.statusCode})');
-      }
       final data = jsonDecode(response.body) as Map<String, dynamic>;
       if (data['status'] == 'error') {
         throw Exception(data['message'] ?? 'Relay IDER detach failed');
