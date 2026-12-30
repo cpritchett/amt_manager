@@ -1,0 +1,35 @@
+name: Share a hardware result
+description: Record a sanitized compatibility check on an authorized device.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Add a comment to [hardware qualification](https://github.com/nlistgarten/amt_manager/issues/16) or [KVM testing](https://github.com/nlistgarten/amt_manager/issues/9) if it covers this case.
+        Share only checks you have permission to perform. **No secrets, identifying addresses, serial numbers, logs or screenshots of real consoles.**
+  - type: input
+    id: version
+    attributes:
+      label: App revision, client OS and firmware version
+    validations:
+      required: true
+  - type: dropdown
+    id: profile
+    attributes:
+      label: Management profile
+      options: [Intel AMT, Intel Standard Manageability, Unknown]
+    validations:
+      required: true
+  - type: dropdown
+    id: transport
+    attributes:
+      label: Connection path
+      options: [Direct, Relay]
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What did you test and observe?
+      description: Distinguish passed, failed, unsupported and untested operations. Include consent mode and TLS status if known.
+    validations:
+      required: true

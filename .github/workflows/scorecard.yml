@@ -1,0 +1,45 @@
+name: OpenSSF Scorecard
+
+on:
+  schedule:
+    - cron: '27 6 * * 4'
+  push:
+    branches: [main]
+    paths: [.github/workflows/scorecard.yml]
+  workflow_dispatch:
+
+cache-mode: none
+permissions:
+  contents: read
+
+jobs:
+  scorecard:
+    if: github.event.repository.fork == false && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5 # v2.6.0
+        with:
+          results_file: scorecard.json
+          results_format: json
+          publish_results: false
+      - name: Summarize checks
+        run: |
+          jq -e '.checks | length > 0' scorecard.json >/dev/null
+          {
+            echo '### OpenSSF Scorecard'
+            echo 'Negative scores indicate unavailable checks.'
+            echo
+            echo '| Check | Score |'
+            echo '| --- | ---: |'
+            jq -r '.checks | sort_by(.score)[] | "| \(.name) | \(.score) |"' scorecard.json
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: scorecard
+          path: scorecard.json
+          if-no-files-found: error
+          retention-days: 30
