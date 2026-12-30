@@ -5,10 +5,13 @@
 # Using AMT Manager
 
 - [Offline desktop](demo.md)
+- [Script preview](script-preview.md)
 - [First device](homelab.md)
 - [Remote consoles](console.md)
+- [Hardware and device events](inventory.md)
 - [Power and recovery](power.md)
 - [Recover credentials](credential-recovery.md)
+- [Restore and troubleshoot](recovery.md)
 
 # Running a relay
 
@@ -21,6 +24,7 @@
 - [Build inputs and security checks](build-inputs.md)
 - [Tests and contributions](testing.md)
 - [AMT simulator](simulator.md)
+- [Installation and hardware results](qualification.md)
 - [Accessibility checks](interaction-checks.md)
 - [Builds and releases](releases.md)
 - [Publish the handbook](publishing.md)
