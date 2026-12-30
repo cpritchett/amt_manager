@@ -129,7 +129,7 @@ jobs:
       - name: Record build inputs
         shell: bash
         run: python3 scripts/build-record.py > build-record.json
-      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: inputs-${{ github.job }}
           path: build-record.json
@@ -137,7 +137,7 @@ jobs:
           retention-days: 30
 
       - name: Upload macOS artifact
-        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: amt_manager-macos
           path: build/amt_manager-macos.zip
@@ -227,7 +227,7 @@ jobs:
       - name: Record build inputs
         shell: bash
         run: python3 scripts/build-record.py > build-record.json
-      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: inputs-${{ github.job }}
           path: build-record.json
@@ -241,7 +241,7 @@ jobs:
           bash scripts/test-portable.sh "$RUNNER_TEMP/portable"
 
       - name: Upload Linux artifact
-        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: amt_manager-linux
           path: build/amt_manager-linux.tar.xz
@@ -302,7 +302,7 @@ jobs:
       - name: Record build inputs
         shell: bash
         run: python3 scripts/build-record.py > build-record.json
-      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: inputs-${{ github.job }}
           path: build-record.json
@@ -315,7 +315,7 @@ jobs:
         run: ./scripts/test-installer.ps1
 
       - name: Upload Windows artifact
-        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: amt_manager-windows
           path: build/amt_manager-windows.zip
@@ -398,7 +398,7 @@ jobs:
       - name: Record build inputs
         shell: bash
         run: python3 scripts/build-record.py > build-record.json
-      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: inputs-${{ github.job }}
           path: build-record.json
@@ -406,7 +406,7 @@ jobs:
           retention-days: 30
 
       - name: Upload Android artifact
-        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: amt_manager-android
           path: build/verification/
@@ -478,7 +478,7 @@ jobs:
       - name: Record build inputs
         shell: bash
         run: python3 scripts/build-record.py > build-record.json
-      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: inputs-${{ github.job }}
           path: build-record.json
@@ -486,7 +486,7 @@ jobs:
           retention-days: 30
 
       - name: Upload iOS artifact
-        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: amt_manager-ios
           path: build/amt_manager-ios-unsigned.zip
@@ -520,7 +520,7 @@ jobs:
       - name: Record build inputs
         shell: bash
         run: python3 scripts/build-record.py > build-record.json
-      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: inputs-${{ github.job }}
           path: build-record.json
@@ -528,7 +528,7 @@ jobs:
           retention-days: 30
 
       - name: Upload relay server artifact
-        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: amt_manager-relay-linux
           path: relay-server/target/release/amt_manager-relay
@@ -563,7 +563,7 @@ jobs:
           python3 scripts/release_sbom.py candidate
           cd candidate
           sha256sum --check --strict SHA256SUMS
-      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-candidate
           path: candidate/
