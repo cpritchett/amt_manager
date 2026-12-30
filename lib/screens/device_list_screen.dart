@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'group_refresh_screen.dart';
+import '../providers/admin_preview.dart';
 import '../models/capabilities.dart';
 import '../models/credential.dart';
 import '../models/device.dart';
@@ -165,6 +166,7 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
     final colors = theme.colorScheme;
     final state = ref.watch(devicesProvider);
     final demo = ref.watch(demoModeProvider);
+    final preview = ref.watch(adminPreviewProvider);
     final query = ref.watch(searchQueryProvider);
     final filtered =
         _byCapability || query.isNotEmpty || _view != DeviceScope.all;
@@ -261,6 +263,14 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
       onChanged: ref.read(searchQueryProvider.notifier).setQuery,
     );
     final saved = devices.where((d) => demo || d.isManual).toList();
+    final compactPreview = width < 360 * scale;
+    final openPreview = !demo || preview == null || saved.isEmpty
+        ? null
+        : () {
+            final page = preview(List.unmodifiable(saved));
+            Navigator.push(
+                context, MaterialPageRoute<void>(builder: (_) => page));
+          };
     final actions = Wrap(
         alignment: WrapAlignment.center,
         spacing: 10,
@@ -322,6 +332,12 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
                                             devices: saved))),
                             icon: const Icon(Icons.checklist_rounded, size: 19),
                             label: const Text('Check devices')),
+                      if (openPreview != null && !compactPreview)
+                        FilledButton.icon(
+                          onPressed: openPreview,
+                          icon: const Icon(Icons.tune_rounded, size: 19),
+                          label: const Text('Boot options'),
+                        ),
                       if (!demo) actions,
                     ]),
                 ]),
@@ -429,6 +445,11 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
                     Padding(
                       padding: EdgeInsets.only(right: gutter),
                       child: Row(mainAxisSize: MainAxisSize.min, children: [
+                        if (openPreview != null && compactPreview)
+                          IconButton(
+                              tooltip: 'Boot options',
+                              onPressed: openPreview,
+                              icon: const Icon(Icons.tune_rounded)),
                         if (width > 360 * scale) ...[
                           const Icon(Icons.cloud_off_outlined, size: 18),
                           const SizedBox(width: 8),
