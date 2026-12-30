@@ -45,7 +45,9 @@ Before retiring compatibility, open every full credential in a protected copy, v
 
 Run the [recovery tests](testing.md#exercise-credential-recovery) on synthetic data first. There is no operator-facing bulk rotation command.
 
-The Flutter storage service writes a fresh key to a new secure slot, verifies it, then commits re-encrypted rows, the active slot and removal of the legacy fallback in one SQLite transaction. An interruption can leave an unused secure entry. The previous database still selects its original key. Keep the old key until the backup retention period ends.
+The first Flutter password or full credential read, or the next credential save, automatically migrates a database that still uses a fallback key. The app checks every password and certificate with the available keys, including mixed-key records. It writes a fresh key to a new secure slot, verifies it, then commits re-encrypted rows, the active slot and removal of the legacy fallback in one SQLite transaction. If the keychain is locked or any row is unreadable, the original rows and fallback remain. Unlock the keychain or restore the matching backup pair, then retry the same operation.
+
+Removing the fallback cannot erase old backups, SQLite journals, WAL files or unused pages. Protect and expire those copies under the same retention policy as the original database. An interruption can leave an unused secure entry. The previous database still selects its original key. Keep the old key until the backup retention period ends.
 
 The native and relay tests stage separate copies, re-encrypt records with a new key, simulate an interrupted write, then reopen both versions with their respective keys. Keep production writers stopped during an offline migration. Verify the staged pair before switching, and retain the original pair for rollback. Simply changing `RELAY_CRYPTO_KEY` leaves the old snapshot unreadable. [TLS renewal](relay.md) is a separate operation.
 
