@@ -1,0 +1,37 @@
+name: Report a bug
+description: Reproduce a problem in the app, relay or build.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This report is public.** For suspected vulnerabilities, use [private reporting](https://github.com/nlistgarten/amt_manager/security/advisories/new) if available or ask for a private contact without sharing details.
+        Use sample addresses such as 192.0.2.10. Omit credentials, tokens, device IDs, private addresses, certificates and console captures.
+  - type: input
+    id: version
+    attributes:
+      label: App version or commit and operating system
+      placeholder: Commit, OS version and CPU architecture
+    validations:
+      required: true
+  - type: dropdown
+    id: path
+    attributes:
+      label: Connection path
+      options: [Offline demo, Simulator, Direct, Relay, Build or installation, Other]
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How can we reproduce it?
+      description: Include the management profile and firmware version if relevant. Use disposable data.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What did you expect and what happened instead?
+      description: Include only sanitized errors.
+    validations:
+      required: true

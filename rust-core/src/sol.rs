@@ -29,6 +29,9 @@ use crate::wsman::AmtError;
 /// data is dropped (protects against a stalled Flutter consumer).
 const MAX_INCOMING_BYTES: usize = 1 << 20;
 
+/// Maximum buffered pre-parse CIRA frame bytes before closing the session.
+const MAX_ACC_BYTES: usize = 128 * 1024;
+
 /// Object-safe alias for the bidirectional stream the pump tasks own.
 pub(crate) trait DuplexStream: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> DuplexStream for T {}
@@ -189,6 +192,13 @@ async fn pump<R, W>(
     let mut settings_pending = true;
     let mut keepalive: Option<tokio::time::Interval> = None;
 
+    // Reject an oversized pre-seeded handshake buffer before processing.
+    if acc.len() > MAX_ACC_BYTES {
+        log::warn!("SOL: handshake leftover buffer exceeded limit; closing");
+        closed.store(true, Ordering::Relaxed);
+        return;
+    }
+
     // Process whatever the handshake left behind before touching the socket.
     if let Err(err) = process_buffer(
         &mut acc,
@@ -217,7 +227,13 @@ async fn pump<R, W>(
                         log::warn!("SOL: read failed: {err}");
                         break;
                     }
-                    Ok(n) => acc.extend_from_slice(&buf[..n]),
+                    Ok(n) => {
+                        if acc.len().saturating_add(n) > MAX_ACC_BYTES {
+                            log::warn!("SOL: frame accumulator exceeded limit; closing");
+                            break;
+                        }
+                        acc.extend_from_slice(&buf[..n]);
+                    }
                 }
                 if let Err(err) = process_buffer(
                     &mut acc,
@@ -304,6 +320,9 @@ async fn process_buffer<W: AsyncWrite + Unpin>(
                 interval.tick().await; // consume the immediate first tick
                 *keepalive = Some(interval);
                 log::debug!("SOL: settings acknowledged, serial state sent");
+            }
+            Some(ServerMessage::AuthReply { .. }) => {
+                return Err("unexpected auth reply during SOL session".to_string());
             }
             _ => {}
         }
@@ -421,8 +440,8 @@ impl rustls::client::danger::ServerCertVerifier for PinVerifier {
         if sha2::Sha256::digest(end_entity.as_ref()).as_slice() == self.pin {
             return Ok(rustls::client::danger::ServerCertVerified::assertion());
         }
-        Err(rustls::Error::General(
-            "certificate pin mismatch".to_string(),
+        Err(rustls::Error::InvalidCertificate(
+            rustls::CertificateError::ApplicationVerificationFailure,
         ))
     }
 
@@ -545,5 +564,62 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn sol_rejects_post_handshake_auth_reply_and_bounds_accumulator() {
+        let (_client, mut peer) = tokio::io::duplex(64);
+        let incoming = Mutex::new(VecDeque::new());
+        let mut sequence = 2;
+        let mut settings_pending = false;
+        let mut keepalive = None;
+
+        // Valid-length AuthReply must still be rejected post-handshake.
+        let mut auth = vec![0x14, 0, 0, 0, 4, 0, 0, 0, 0];
+        assert!(process_buffer(
+            &mut auth,
+            &mut peer,
+            &incoming,
+            &mut sequence,
+            &mut settings_pending,
+            &mut keepalive,
+        )
+        .await
+        .is_err());
+
+        // Oversized AuthReply (u32::MAX) must fail parse immediately.
+        let mut huge_auth = vec![0x14, 1, 0, 0, 4, 0xff, 0xff, 0xff, 0xff];
+        assert!(process_buffer(
+            &mut huge_auth,
+            &mut peer,
+            &incoming,
+            &mut sequence,
+            &mut settings_pending,
+            &mut keepalive,
+        )
+        .await
+        .is_err());
+
+        // Oversized initial accumulator must exit pump and mark closed.
+        let (client, _device) = tokio::io::duplex(4096);
+        let (mut read, mut write) = tokio::io::split(client);
+        let (_tx, mut rx) = mpsc::unbounded_channel();
+        let closed = AtomicBool::new(false);
+        let acc_seed = vec![0x2a; MAX_ACC_BYTES + 1];
+        timeout(
+            Duration::from_secs(2),
+            pump(
+                &mut read,
+                &mut write,
+                &mut rx,
+                &incoming,
+                &closed,
+                2,
+                acc_seed,
+            ),
+        )
+        .await
+        .expect("SOL pump did not exit on oversized initial accumulator");
+        assert!(closed.load(Ordering::Relaxed));
     }
 }

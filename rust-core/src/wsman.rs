@@ -434,9 +434,20 @@ impl SoapRequest {
     /// `OperationTimeout`.
     #[must_use]
     pub fn to_envelope(&self) -> String {
+        const LOG: &str = "http://intel.com/wbem/wscim/1/amt-schema/1/AMT_MessageLog";
         let message_id = Uuid::new_v4().to_string();
 
-        let selectors_xml = if self.selectors.is_empty() {
+        // AMT 6+ uses a singleton event log with two keys. Both the native
+        // bridge and the relay use this envelope. Preserve explicit selectors.
+        let selectors_xml = if self.selectors.is_empty()
+            && self.resource_uri == LOG
+            && self.action == format!("{LOG}/GetRecords")
+        {
+            concat!(
+                r#"<w:SelectorSet><w:Selector Name="CreationClassName">AMT_MessageLog</w:Selector>"#,
+                r#"<w:Selector Name="Name">Intel(r) AMT:MessageLog 1</w:Selector></w:SelectorSet>"#
+            ).to_owned()
+        } else if self.selectors.is_empty() {
             String::new()
         } else {
             let mut s = String::from("<w:SelectorSet>");
@@ -1792,6 +1803,26 @@ pub enum AmtError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn event_log_keys_only_apply_to_the_matching_read() {
+        let uri = "http://intel.com/wbem/wscim/1/amt-schema/1/AMT_MessageLog";
+        let action = format!("{uri}/GetRecords");
+        let request = SoapRequest::new(&action, uri);
+        let xml = request.to_envelope();
+        assert!(xml.contains("Intel(r) AMT:MessageLog 1"));
+        assert!(xml.contains(r#"Name="CreationClassName">AMT_MessageLog"#));
+        assert!(!request
+            .with_selector("Name", "fixture")
+            .to_envelope()
+            .contains("MessageLog 1"));
+        assert!(!SoapRequest::new(&action, "urn:other")
+            .to_envelope()
+            .contains("SelectorSet"));
+        assert!(!SoapRequest::new("Enumerate", uri)
+            .to_envelope()
+            .contains("SelectorSet"));
+    }
 
     #[test]
     fn prefers_amt_firmware_over_other_software_components() {

@@ -138,6 +138,15 @@ async fn check_enrollment() {
         );
     }
     assert_eq!(lab.state.devices.lock().await[0].cert_fingerprint, pin);
+    // A connection closed before the peer presents a certificate is a transport
+    // failure, not a changed saved identity. Never replace the saved pin.
+    body["certificatePin"] = json!(pin);
+    let (status, _) = tokio::join!(
+        lab.registration_status("/api/credentials/validate", body),
+        async { drop(lab.device.accept().await.unwrap()) }
+    );
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert_eq!(lab.state.devices.lock().await[0].cert_fingerprint, pin);
     let (result, _) = tokio::join!(
         api::test_connection(
             HOST.into(),

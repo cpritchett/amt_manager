@@ -190,13 +190,14 @@ async fn pump<R, W>(
     let mut rfb = RfbClient::new();
     // Bytes that arrived alongside the handshake may still carry CIRA frames
     // (e.g. the `0x41` data-transfer-start opener whose trailing bytes are
-    // the first RFB data). Strip those headers before feeding RFB, exactly
-    // like the original client's accumulator dispatch.
-    let mut acc: Vec<u8> = strip_cira_frames(std::mem::take(&mut initial));
+    // the first RFB data). Strip only leading CIRA frames until RFB starts;
+    // once raw RFB begins, bytes equal to 0x41 or 0x2B are video payload.
+    let mut kvm_started = false;
+    let mut acc: Vec<u8> = std::mem::take(&mut initial);
     let mut buf = [0u8; 16384];
 
     // Drain whatever we already have through the RFB state machine.
-    if !acc.is_empty() && !rfb.is_dead() {
+    if strip_leading_cira(&mut acc, &mut kvm_started) && !acc.is_empty() && !rfb.is_dead() {
         let messages = rfb.feed(&acc);
         acc.clear();
         for message in messages {
@@ -233,26 +234,37 @@ async fn pump<R, W>(
                         return;
                     }
                     Ok(n) => {
-                        acc.extend_from_slice(&buf[..n]);
-                        // Drop any CIRA framing (keepalive / data-start
-                        // headers) sharing the segment with RFB payload.
-                        acc = strip_cira_frames(acc);
-                        if acc.len() > MAX_INCOMING_BYTES {
-                            log::warn!("KVM: dropping incoming bytes (buffer saturated)");
-                            acc.clear();
-                        }
-                        // Bytes may complete handshake stages or produce
-                        // frames; drain them through the state machine.
-                        if !rfb.is_dead() {
-                            let messages = rfb.feed(&acc);
-                            acc.clear();
-                            for message in messages {
-                                if write_half.write_all(&message).await.is_err() {
-                                    log::warn!("KVM: failed to send RFB negotiation message");
-                                    return;
+                        if kvm_started {
+                            if !rfb.is_dead() {
+                                let messages = rfb.feed(&buf[..n]);
+                                for message in messages {
+                                    if write_half.write_all(&message).await.is_err() {
+                                        log::warn!("KVM: failed to send RFB negotiation message");
+                                        return;
+                                    }
                                 }
+                                collect_frames(&mut rfb, frames);
                             }
-                            collect_frames(&mut rfb, frames);
+                        } else {
+                            if acc.len().saturating_add(n) > MAX_INCOMING_BYTES {
+                                log::warn!("KVM: pre-RFB buffer saturated; closing");
+                                return;
+                            }
+                            acc.extend_from_slice(&buf[..n]);
+                            if strip_leading_cira(&mut acc, &mut kvm_started)
+                                && !acc.is_empty()
+                                && !rfb.is_dead()
+                            {
+                                let messages = rfb.feed(&acc);
+                                acc.clear();
+                                for message in messages {
+                                    if write_half.write_all(&message).await.is_err() {
+                                        log::warn!("KVM: failed to send RFB negotiation message");
+                                        return;
+                                    }
+                                }
+                                collect_frames(&mut rfb, frames);
+                            }
                         }
                         if rfb.is_dead() {
                             log::info!("KVM: RFB session ended");
@@ -292,31 +304,39 @@ fn collect_frames(rfb: &mut RfbClient, frames: &Mutex<VecDeque<RfbFrame>>) {
     }
 }
 
-/// Strip leading CIRA server frames from a byte buffer, returning only the
-/// trailing payload that belongs to the raw RFB stream.
+/// Strip leading CIRA server frames before the raw RFB stream begins.
 ///
-/// After the KVM opener, the device may interleave CIRA-framed messages with
-/// RFB data in the same TCP segment — most importantly the `0x41`
-/// data-transfer-start opener (8-byte header, then raw RFB bytes) and
-/// `0x2B` keepalives (8 bytes). The original client dispatched these out of
-/// its accumulator before handing the remainder to the video pipeline; this
-/// does the same so [`RfbClient`] never sees framing bytes.
-fn strip_cira_frames(mut buf: Vec<u8>) -> Vec<u8> {
-    loop {
-        if buf.is_empty() {
-            return buf;
-        }
-        match buf[0] {
-            crate::cira::OP_KVM_DATA_START | crate::cira::OP_SERVER_KEEPALIVE => {
-                if buf.len() < 8 {
-                    // Header not fully arrived yet; wait for more bytes.
-                    return Vec::new();
+/// Retains partial `< 8`-byte `0x41`/`0x2B` headers in `acc` and returns
+/// `false` until complete. Once `0x41` (`OP_KVM_DATA_START`) or any non-CIRA
+/// byte (e.g. `b'R'` of `RFB 003.008\n`) is seen, `kvm_started` is set to
+/// `true` and all subsequent bytes are passed straight to [`RfbClient`].
+fn strip_leading_cira(acc: &mut Vec<u8>, kvm_started: &mut bool) -> bool {
+    if *kvm_started {
+        return true;
+    }
+    while !acc.is_empty() {
+        match acc[0] {
+            crate::cira::OP_KVM_DATA_START => {
+                if acc.len() < 8 {
+                    return false;
                 }
-                buf.drain(..8);
+                acc.drain(..8);
+                *kvm_started = true;
+                return true;
             }
-            _ => return buf,
+            crate::cira::OP_SERVER_KEEPALIVE => {
+                if acc.len() < 8 {
+                    return false;
+                }
+                acc.drain(..8);
+            }
+            _ => {
+                *kvm_started = true;
+                return true;
+            }
         }
     }
+    false
 }
 
 /// Drain all decoded frame snapshots received since the last call.
@@ -446,5 +466,45 @@ mod tests {
             }
             remaining = remaining.strip_prefix(packet.as_slice()).unwrap();
         }
+    }
+
+    #[test]
+    fn strip_leading_cira_preserves_split_headers_and_post_start_bytes() {
+        let mut started = false;
+        let mut acc = vec![crate::cira::OP_KVM_DATA_START, 0, 0];
+        assert!(!strip_leading_cira(&mut acc, &mut started));
+        assert!(!started);
+        assert_eq!(acc.len(), 3, "partial header must be preserved");
+
+        acc.extend_from_slice(&[0, 0, 0, 0, 0]);
+        acc.extend_from_slice(b"RFB 003.008\n");
+        assert!(strip_leading_cira(&mut acc, &mut started));
+        assert!(started);
+        assert_eq!(acc, b"RFB 003.008\n");
+
+        // Once started, raw RFB bytes equal to 0x41 or 0x2B stay untouched.
+        let mut raw = vec![crate::cira::OP_KVM_DATA_START, 0x11, 0x22];
+        assert!(strip_leading_cira(&mut raw, &mut started));
+        assert_eq!(raw, vec![crate::cira::OP_KVM_DATA_START, 0x11, 0x22]);
+
+        let mut keepalive_like = vec![crate::cira::OP_SERVER_KEEPALIVE, 1, 2, 3, 4, 5, 6, 7, 8];
+        assert!(strip_leading_cira(&mut keepalive_like, &mut started));
+        assert_eq!(
+            keepalive_like,
+            vec![crate::cira::OP_SERVER_KEEPALIVE, 1, 2, 3, 4, 5, 6, 7, 8]
+        );
+
+        // Split OP_SERVER_KEEPALIVE before OP_KVM_DATA_START stays intact.
+        let mut started2 = false;
+        let mut split = vec![crate::cira::OP_SERVER_KEEPALIVE, 0, 0];
+        assert!(!strip_leading_cira(&mut split, &mut started2));
+        assert!(!started2);
+        assert_eq!(split.len(), 3);
+        split.extend_from_slice(&[0, 0, 0, 0, 0]);
+        split.extend_from_slice(&[crate::cira::OP_KVM_DATA_START, 0, 0, 0, 0, 0, 0, 0]);
+        split.extend_from_slice(b"RFB 003.008\n");
+        assert!(strip_leading_cira(&mut split, &mut started2));
+        assert!(started2);
+        assert_eq!(split, b"RFB 003.008\n");
     }
 }

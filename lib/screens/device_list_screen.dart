@@ -560,6 +560,9 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
 
   Future<void> _reviewScope(String range) async {
     final direct = DiscoveryService.direct;
+    final validation = DiscoveryService.validateScanRange(range);
+    final canonical =
+        validation == null ? DiscoveryService.canonicalizeScanRange(range) : null;
     String? relay;
     try {
       if (!direct) relay = await ref.read(storageProvider).getRelayServerUrl();
@@ -572,6 +575,7 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
         (endpoint != null &&
             endpoint.scheme == 'https' &&
             endpoint.host.isNotEmpty);
+    final canStart = configured && validation == null;
     final proceed = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
@@ -589,9 +593,16 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
                                   : 'Configure an HTTPS relay in Settings first.',
                           style: Theme.of(ctx).textTheme.titleMedium),
                       const SizedBox(height: 12),
-                      Text(range.isEmpty
-                          ? 'Automatic local subnet and local multicast'
-                          : range),
+                      if (validation != null)
+                        Text(
+                          validation,
+                          style: TextStyle(
+                            color: Theme.of(ctx).colorScheme.error,
+                          ),
+                        )
+                      else
+                        Text(canonical ??
+                            'Automatic local subnet and local multicast'),
                       if (!direct)
                         const Text(
                             'Use a current relay. Older versions may also send local multicast. The relay returns its full inventory.'),
@@ -605,13 +616,13 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
                       child: const Text('Cancel')),
                   FilledButton(
                       onPressed:
-                          configured ? () => Navigator.pop(ctx, true) : null,
+                          canStart ? () => Navigator.pop(ctx, true) : null,
                       child: const Text('Start scan')),
                 ]));
     if (mounted && proceed == true) {
       await ref
           .read(devicesProvider.notifier)
-          .refresh(range: range.isEmpty ? null : range, relay: relay);
+          .refresh(range: canonical, relay: relay);
     }
   }
 
