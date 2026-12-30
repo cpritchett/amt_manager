@@ -34,7 +34,7 @@ class KvmService {
   void Function()? onDisconnected;
   http.Client? _relayClient;
   Uri? _stopUri;
-  late final Map<String, String> _headers;
+  Map<String, String>? _headers;
 
   /// Polls the Rust-side KVM pump while a direct session is open.
   Timer? _pollTimer;
@@ -140,12 +140,15 @@ class KvmService {
     final client = await _relay.clientFor(relayUrl);
     _relayClient = client;
     _stopUri = Uri.parse('$relayUrl/api/kvm/stop');
-    _headers = await _storage.relayHeaders();
-    final response = await client.post(
-      Uri.parse('$relayUrl/api/kvm/start'),
-      headers: _headers,
-      body: jsonEncode({'deviceId': deviceId}),
-    );
+    final headers = await _storage.relayHeaders();
+    _headers = headers;
+    final response = await client
+        .post(
+          Uri.parse('$relayUrl/api/kvm/start'),
+          headers: headers,
+          body: jsonEncode({'deviceId': deviceId}),
+        )
+        .timeout(const Duration(seconds: 20));
 
     Failure.checkRelay(response.statusCode);
 
@@ -155,7 +158,7 @@ class KvmService {
 
     // Connect with the short-lived, one-use ticket returned by the start
     // endpoint. The long-lived relay bearer token is never placed in a URL.
-    final wsBase = Uri.parse(relayUrl.replaceFirst('http', 'ws'));
+    final wsBase = Uri.parse(relayUrl).replace(scheme: 'wss');
     final wsTarget = Uri.parse(wsUrl);
     final wsUri = wsBase.replace(
       path: wsTarget.path,
@@ -180,7 +183,9 @@ class KvmService {
       (message) {
         if (message is List<int>) {
           for (final frame in _parser.feed(message)) {
-            _frameController.add(frame);
+            if (!_frameController.isClosed) {
+              _frameController.add(frame);
+            }
             if (_decoder.isOpen) {
               _decoder.feed(frame.payload);
             }
@@ -190,7 +195,7 @@ class KvmService {
       onError: (Object _) => _disconnected(),
       onDone: _disconnected,
     );
-    await _wsChannel!.ready;
+    await _wsChannel!.ready.timeout(const Duration(seconds: 15));
 
     return KvmSession(
       sessionId: _sessionId!,
@@ -228,6 +233,20 @@ class KvmService {
     _stopPolling();
     final direct = _directSessionId;
     _directSessionId = null;
+    final client = _relayClient;
+    final id = _sessionId;
+    final subscription = _subscription;
+    final channel = _wsChannel;
+    final decoderSubscription = _decoderSubscription;
+    final stopUri = _stopUri;
+    final headers = _headers;
+    _relayClient = null;
+    _sessionId = null;
+    _subscription = null;
+    _wsChannel = null;
+    _decoderSubscription = null;
+    _stopUri = null;
+    _headers = null;
     if (direct != null) {
       try {
         bridge.kvmClose(sessionId: direct);
@@ -235,27 +254,32 @@ class KvmService {
         // The Rust pump can already have removed a closed session.
       }
     }
-    final client = _relayClient;
-    final id = _sessionId;
     try {
       try {
-        await _subscription?.cancel().timeout(const Duration(seconds: 5));
-        await _wsChannel?.sink.close().timeout(const Duration(seconds: 5));
+        try {
+          await subscription?.cancel().timeout(const Duration(seconds: 5));
+        } finally {
+          await channel?.sink.close().timeout(const Duration(seconds: 5));
+        }
       } finally {
-        if (client != null && id != null) {
+        if (client != null && id != null && stopUri != null) {
           final response = await client
-              .post(_stopUri!,
-                  headers: _headers, body: jsonEncode({'sessionId': id}))
+              .post(stopUri,
+                  headers: headers, body: jsonEncode({'sessionId': id}))
               .timeout(const Duration(seconds: 5));
           if (response.statusCode != 200) throw StateError('Relay stop failed');
         }
       }
     } finally {
       client?.close();
-      await _decoderSubscription?.cancel();
+      await decoderSubscription?.cancel();
       await _decoder.close();
-      await _frameController.close();
-      await _pictureController.close();
+      if (!_frameController.isClosed) {
+        await _frameController.close();
+      }
+      if (!_pictureController.isClosed) {
+        await _pictureController.close();
+      }
     }
   }
 }

@@ -33,11 +33,9 @@ The summary compares measured Dart lines in `lib/` against the Linux reference a
 
 Only successful quality runs on `main` after pushes or on the weekly schedule save public Pub packages and Cargo archives under a key derived from all three lockfiles. PRs only restore. Keep credentials, binaries, build outputs and signing material out of the cache. Bump the key prefix in `quality.yml` to discard a bad cache. Release packaging never consumes this cache.
 
-### Activate dependency review
+### Dependency review
 
-The owner must verify access to the dependency graph in repository security settings, then set the repository variable `DEPENDENCY_REVIEW_ENABLED` to `true` under **Settings → Secrets and variables → Actions → Variables**. Open a PR or push another revision to test it. Confirm **Review dependency changes** runs successfully before requiring it in a ruleset.
-
-Without that setting the job is skipped. Once enabled, an unavailable API or a new high or critical advisory in a dependency GitHub recognizes fails the PR check. This includes development tools. Inspect the job summary and update the affected package or its parent. Keep full lockfile scans for vulnerabilities disclosed after a merge.
+**Review dependency changes** runs on every pull request. An unavailable API or a new high or critical advisory in a dependency GitHub recognizes fails the PR check. This includes development tools. Inspect the job summary and update the affected package or its parent. Keep full lockfile scans for vulnerabilities disclosed after a merge.
 
 ### Reproduce the loopback checks
 
