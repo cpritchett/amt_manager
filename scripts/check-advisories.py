@@ -10,6 +10,8 @@ LOCKS = ["pubspec.lock", "rust-core/Cargo.lock", "relay-server/Cargo.lock"]
 # even when the compiled graph uses neither. Never waive a reachable package.
 INACTIVE = {
     ("zbus", "4.4.0", "RUSTSEC-2026-0724"),
+    ("zbus", "4.4.0", "RUSTSEC-2026-0740"),
+    ("zvariant", "4.2.0", "RUSTSEC-2026-0741"),
     ("zbus_names", "3.0.0", "RUSTSEC-2026-0371"),
     ("zvariant", "4.2.0", "RUSTSEC-2026-0370"),
     ("zvariant_derive", "4.2.0", "RUSTSEC-2026-0372"),
@@ -23,13 +25,13 @@ def inactive(finding, tree, today):
 
 
 def main():
-    example = ("zbus", "4.4.0", "RUSTSEC-2026-0724")
     before = REVIEW - datetime.timedelta(days=1)
-    if (not inactive(example, set(), before)
-            or inactive(example, {example[:2]}, before)
-            or inactive(example, set(), REVIEW)
-            or inactive(("example", "1.0", "NEW"), set(), before)):
-        sys.exit("Invalid advisory policy")
+    for example in INACTIVE:
+        if (not inactive(example, set(), before)
+                or inactive(example, {example[:2]}, before)
+                or inactive(example, set(), REVIEW)
+                or inactive((*example[:2], "NEW"), set(), before)):
+            sys.exit("Invalid advisory policy")
 
     args = ["osv-scanner", "scan", "source", "--format", "json", "--all-packages"]
     for lock in LOCKS:
