@@ -68,8 +68,7 @@ class DeviceReads {
       final endpoint = Uri.tryParse(url ?? '');
       if (endpoint == null ||
           endpoint.scheme != 'https' ||
-          await store.getRelayPin('${endpoint.host}:${endpoint.port}') ==
-              null) {
+          await store.getRelayPin(RelayTrust.hostKeyFor(endpoint)) == null) {
         return null;
       }
       final headers = await store.relayHeaders();
