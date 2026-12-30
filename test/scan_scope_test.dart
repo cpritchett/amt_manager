@@ -59,16 +59,17 @@ void main() {
       ' 192.0.2.001 - 192.0.2.009 ': '192.0.2.1-192.0.2.9',
       '192.0.0.0-192.0.255.255': '192.0.0.0-192.0.255.255',
     }.entries) {
-      final result = DiscoveryService.canonicalScanRange(entry.key);
+      final result = DiscoveryService.canonicalizeScanRange(entry.key);
       expect(result, entry.value);
-      expect(DiscoveryService.canonicalScanRange(result), result);
+      expect(DiscoveryService.canonicalizeScanRange(result!), result);
       expect(DiscoveryService.validateScanRange(entry.key), isNull);
     }
   });
 
   test('invalid or oversized input never sends an automatic request', () async {
     final relay = _Relay();
-    final service = DiscoveryService(storage: _Settings(), trust: relay);
+    final service = DiscoveryService.forTest(
+        storage: _Settings(), clientFor: relay.clientFor);
     for (final value in [
       '192.0.2.+1',
       '192.0.2. 1',
@@ -94,7 +95,8 @@ void main() {
       () async {
     final relay = _Relay();
     final settings = _Settings();
-    final service = DiscoveryService(storage: settings, trust: relay);
+    final service =
+        DiscoveryService.forTest(storage: settings, clientFor: relay.clientFor);
     for (final input in ['192.0.2.77/24', '192.0.2.002-192.0.2.007', null]) {
       await service.discover(range: input, relay: url);
     }
@@ -116,8 +118,8 @@ void main() {
     await t.pumpWidget(ProviderScope(overrides: [
       storageProvider.overrideWithValue(settings),
       devicesProvider.overrideWith(_Empty.new),
-      discoveryProvider
-          .overrideWithValue(DiscoveryService(storage: settings, trust: relay)),
+      discoveryProvider.overrideWithValue(DiscoveryService.forTest(
+          storage: settings, clientFor: relay.clientFor)),
     ], child: const AmtManagerApp()));
     await t.pumpAndSettle();
     Future<void> tap(String label) async {

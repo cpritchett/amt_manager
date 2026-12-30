@@ -59,7 +59,8 @@ void main() {
     final trust = _Trust();
     final phases = <DiscoveryStage>[];
     final run = DiscoveryRun(phases.add);
-    final service = DiscoveryService(storage: _Storage(), trust: trust);
+    final service = DiscoveryService.forTest(
+        storage: _Storage(), clientFor: trust.clientFor);
     final result =
         service.discover(range: ' 192.0.2.077 / 024 ', relay: _url, run: run);
     await trust.client.started.future;
@@ -78,7 +79,8 @@ void main() {
   test('an invalid range never starts a cancellable relay scan', () async {
     final trust = _Trust();
     final phases = <DiscoveryStage>[];
-    final service = DiscoveryService(storage: _Storage(), trust: trust);
+    final service = DiscoveryService.forTest(
+        storage: _Storage(), clientFor: trust.clientFor);
     await expectLater(
         service.discover(
             range: '192.0.2.5/15', relay: _url, run: DiscoveryRun(phases.add)),
@@ -93,7 +95,8 @@ void main() {
     final trust = _Trust();
     final phases = <DiscoveryStage>[];
     final run = DiscoveryRun(phases.add);
-    final service = DiscoveryService(storage: _Storage(), trust: trust);
+    final service = DiscoveryService.forTest(
+        storage: _Storage(), clientFor: trust.clientFor);
     final first = DiscoveryRun(phases.add)..cancel();
     await expectLater(
         service.discover(relay: _url, run: first), throwsStateError);

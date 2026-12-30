@@ -564,16 +564,12 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
             ])));
   }
 
-  Future<void> _reviewScope(String input) async {
-    final String? range;
-    try {
-      range = DiscoveryService.canonicalScanRange(input);
-    } on FormatException catch (error) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(error.message)));
-      return;
-    }
+  Future<void> _reviewScope(String range) async {
     final direct = DiscoveryService.direct;
+    final validation = DiscoveryService.validateScanRange(range);
+    final canonical = validation == null
+        ? DiscoveryService.canonicalizeScanRange(range)
+        : null;
     String? relay;
     try {
       if (!direct) relay = await ref.read(storageProvider).getRelayServerUrl();
@@ -603,9 +599,18 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
                                   : 'Configure an HTTPS relay in Settings first.',
                           style: Theme.of(ctx).textTheme.titleMedium),
                       const SizedBox(height: 12),
-                      Text(range ?? 'Local subnet and multicast discovery',
-                          style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
-                              color: Theme.of(ctx).colorScheme.primary)),
+                      if (validation != null)
+                        Text(validation,
+                            style: TextStyle(
+                                color: Theme.of(ctx).colorScheme.error))
+                      else
+                        Text(
+                            canonical ?? 'Local subnet and multicast discovery',
+                            style: Theme.of(ctx)
+                                .textTheme
+                                .titleMedium
+                                ?.copyWith(
+                                    color: Theme.of(ctx).colorScheme.primary)),
                       if (!direct) const SizedBox(height: 12),
                       if (!direct)
                         const Text(
@@ -619,14 +624,15 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
                       onPressed: () => Navigator.pop(ctx, false),
                       child: const Text('Cancel')),
                   FilledButton(
-                      onPressed:
-                          configured ? () => Navigator.pop(ctx, true) : null,
+                      onPressed: configured && validation == null
+                          ? () => Navigator.pop(ctx, true)
+                          : null,
                       child: const Text('Start scan')),
                 ]));
     if (mounted && proceed == true) {
       await ref
           .read(devicesProvider.notifier)
-          .refresh(range: range, relay: relay);
+          .refresh(range: canonical, relay: relay);
     }
   }
 

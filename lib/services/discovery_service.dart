@@ -1,5 +1,8 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
+
 import '../bridge/api.dart';
 import '../bridge/api/stop.dart';
 import '../bridge/frb_generated.dart';
@@ -12,12 +15,35 @@ import 'storage_service.dart';
 
 /// Service for discovering AMT devices on the local network
 class DiscoveryService {
-  DiscoveryService({StorageService? storage, RelayTrust? trust})
-      : _storage = storage ?? StorageService(),
-        _trust = trust ?? RelayTrust.instance;
+  static final DiscoveryService _instance = DiscoveryService._internal();
+  factory DiscoveryService() => _instance;
+  DiscoveryService._internal()
+      : _storage = StorageService(),
+        _clientFor = RelayTrust.instance.clientFor,
+        _directOverride = null,
+        _discoverDirect = null;
+
+  @visibleForTesting
+  DiscoveryService.forTest({
+    StorageService? storage,
+    Future<http.Client> Function(String relayUrl)? clientFor,
+    bool? direct,
+    Future<List<DeviceInfo>> Function({
+      required BigInt timeoutSecs,
+      String? range,
+    })? discoverDirect,
+  })  : _storage = storage ?? StorageService(),
+        _clientFor = clientFor ?? RelayTrust.instance.clientFor,
+        _directOverride = direct,
+        _discoverDirect = discoverDirect;
 
   final StorageService _storage;
-  final RelayTrust _trust;
+  final Future<http.Client> Function(String relayUrl) _clientFor;
+  final bool? _directOverride;
+  final Future<List<DeviceInfo>> Function({
+    required BigInt timeoutSecs,
+    String? range,
+  })? _discoverDirect;
   static bool get direct => RustLib.instance.initialized;
 
   /// Bind this request to the reviewed path. A native error must never
@@ -25,9 +51,17 @@ class DiscoveryService {
   Future<List<AmtDevice>> discover(
       {String? range, required String? relay, DiscoveryRun? run}) async {
     run?.check();
-    final scope = canonicalScanRange(range);
-    if (direct) {
+    final scope = range == null ? null : canonicalizeScanRange(range);
+    if (_directOverride ?? direct) {
       if (relay != null) throw Failure.relay;
+      final injected = _discoverDirect;
+      if (injected != null) {
+        run?.stage(DiscoveryStage.local);
+        final devices =
+            await injected(timeoutSecs: BigInt.from(5), range: scope);
+        run?.check();
+        return devices.map(_fromRustDeviceInfo).toList();
+      }
       final stop = DiscoveryStop.create();
       try {
         run?.attach(stop.cancel);
@@ -73,7 +107,7 @@ class DiscoveryService {
   /// Discover AMT devices via the relay server (mobile / fallback mode).
   Future<List<AmtDevice>> _discoverViaRelay(String relayUrl,
       {String? range, DiscoveryRun? run}) async {
-    final client = await _trust.clientFor(relayUrl);
+    final client = await _clientFor(relayUrl);
     var closed = false;
     void close() {
       if (closed) return;
@@ -116,80 +150,116 @@ class DiscoveryService {
 
   /// Validate a scan target accepted by the native discovery scanner.
   /// Returns an error message, or null when [range] is valid.
-  static String? validateScanRange(String range) {
-    try {
-      canonicalScanRange(range);
-      return null;
-    } on FormatException catch (error) {
-      return error.message;
+  static String? validateScanRange(String range) =>
+      _parseScanRange(range).error;
+
+  /// Canonicalize a scan target so the confirmed text matches what is sent.
+  ///
+  /// Returns `null` only when [range] is empty or whitespace-only (automatic
+  /// local discovery). Throws [FormatException] for invalid non-empty input
+  /// so it can never silently degrade into automatic local discovery.
+  static String? canonicalizeScanRange(String range) {
+    final parsed = _parseScanRange(range);
+    if (parsed.error != null) {
+      throw FormatException(parsed.error!);
     }
+    return parsed.canonical;
   }
 
-  /// Return the exact scope for review and transmission. Only the automatic
-  /// local option has no address. Bad input must never fall back to that scan.
-  static String? canonicalScanRange(String? range) {
-    final value = range?.trim() ?? '';
-    if (value.isEmpty) return null;
+  static ({String? canonical, String? error}) _parseScanRange(String range) {
+    final value = range.trim();
+    if (value.isEmpty) return (canonical: null, error: null);
 
     if (value.contains('-')) {
       final parts = value.split('-');
-      const invalid = FormatException('Enter a valid IP range');
-      if (parts.length != 2) throw invalid;
-      final min = _ipv4ToInt(parts.first.trim());
-      final max = _ipv4ToInt(parts.last.trim());
-      if (min == null || max == null) throw invalid;
+      if (parts.length != 2) {
+        return (canonical: null, error: 'Enter a valid IP range');
+      }
+      final min = _ipv4ToInt(parts[0].trim());
+      final max = _ipv4ToInt(parts[1].trim());
+      if (min == null || max == null) {
+        return (canonical: null, error: 'Enter a valid IP range');
+      }
       if (min > max) {
-        throw const FormatException(
-            'The range start must be before the range end');
+        return (
+          canonical: null,
+          error: 'The range start must be before the range end',
+        );
       }
       if (max - min + 1 > 65536) {
-        throw const FormatException('A scan may cover at most 65,536 hosts');
+        return (
+          canonical: null,
+          error: 'A scan may cover at most 65,536 hosts',
+        );
       }
-      return '${_address(min)}-${_address(max)}';
+      return (
+        canonical: '${_intToIpv4(min)}-${_intToIpv4(max)}',
+        error: null,
+      );
     }
 
     if (value.contains('/')) {
       final parts = value.split('/');
       if (parts.length != 2) {
-        throw const FormatException('Enter a valid CIDR subnet');
+        return (canonical: null, error: 'Enter a valid CIDR subnet');
       }
-      final ip = _ipv4ToInt(parts.first.trim());
-      if (ip == null) throw const FormatException('Enter a valid IPv4 address');
-      final bits = parts.last.trim();
-      final prefix =
-          _decimal.hasMatch(bits) ? int.tryParse(bits, radix: 10) : null;
+      final ip = _ipv4ToInt(parts[0].trim());
+      final prefix = _parsePrefix(parts[1].trim());
+      if (ip == null) {
+        return (canonical: null, error: 'Enter a valid IPv4 address');
+      }
       if (prefix == null || prefix < 16 || prefix > 32) {
-        throw const FormatException(
-            'Subnet prefix must be between /16 and /32');
+        return (
+          canonical: null,
+          error: 'Subnet prefix must be between /16 and /32',
+        );
       }
-      final hostBits = 32 - prefix;
-      final network = (ip >> hostBits) << hostBits;
-      return '${_address(network)}/$prefix';
+      final step = 1 << (32 - prefix);
+      final network = (ip ~/ step) * step;
+      return (canonical: '${_intToIpv4(network)}/$prefix', error: null);
     }
 
     final ip = _ipv4ToInt(value);
     if (ip == null) {
-      throw const FormatException('Enter an IPv4 address, subnet, or IP range');
+      return (
+        canonical: null,
+        error: 'Enter an IPv4 address, subnet, or IP range',
+      );
     }
-    return _address(ip);
+    return (canonical: _intToIpv4(ip), error: null);
   }
 
-  static final _decimal = RegExp(r'^[0-9]+$');
+  static bool _isAsciiDigits(String value) {
+    if (value.isEmpty) return false;
+    for (var i = 0; i < value.length; i++) {
+      final code = value.codeUnitAt(i);
+      if (code < 0x30 || code > 0x39) return false;
+    }
+    return true;
+  }
 
-  static String _address(int value) => [
-        for (final shift in [24, 16, 8, 0]) (value >> shift) & 255
-      ].join('.');
+  static int? _parsePrefix(String value) {
+    if (value.length > 3 || !_isAsciiDigits(value)) return null;
+    return int.tryParse(value);
+  }
 
   static int? _ipv4ToInt(String value) {
     final octets = value.split('.');
     if (octets.length != 4) return null;
     var result = 0;
     for (final octet in octets) {
-      if (octet.length > 3 || !_decimal.hasMatch(octet)) return null;
-      final number = int.tryParse(octet, radix: 10);
-      if (number == null || number < 0 || number > 255) return null;
-      result = (result << 8) | number;
+      if (octet.isEmpty || octet.length > 3 || !_isAsciiDigits(octet)) {
+        return null;
+      }
+      final number = int.tryParse(octet);
+      if (number == null || number > 255) return null;
+      result = result * 256 + number;
     }
     return result;
+  }
+
+  static String _intToIpv4(int value) {
+    return '${(value >>> 24) & 0xff}.${(value >>> 16) & 0xff}.'
+        '${(value >>> 8) & 0xff}.${value & 0xff}';
   }
 }
