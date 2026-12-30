@@ -1,10 +1,9 @@
-import 'dart:convert';
-
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'group_refresh_screen.dart';
+import '../providers/admin_preview.dart';
 import '../models/capabilities.dart';
 import '../models/credential.dart';
 import '../models/device.dart';
@@ -15,12 +14,12 @@ import '../providers/storage_provider.dart';
 import '../services/amt_service.dart';
 import '../services/discovery_service.dart';
 import '../services/manual_device_service.dart';
-import '../services/relay_trust.dart';
 import '../services/storage_service.dart';
 import '../widgets/capability_filter.dart';
 import '../widgets/certificate_dialog.dart';
 import '../widgets/circuit_board.dart';
 import '../widgets/device_card.dart';
+import '../widgets/discovery_progress.dart';
 import '../widgets/empty_state.dart';
 import '../widgets/flow_text.dart';
 import '../widgets/hardware.dart';
@@ -167,6 +166,7 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
     final colors = theme.colorScheme;
     final state = ref.watch(devicesProvider);
     final demo = ref.watch(demoModeProvider);
+    final preview = ref.watch(adminPreviewProvider);
     final query = ref.watch(searchQueryProvider);
     final filtered =
         _byCapability || query.isNotEmpty || _view != DeviceScope.all;
@@ -263,6 +263,14 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
       onChanged: ref.read(searchQueryProvider.notifier).setQuery,
     );
     final saved = devices.where((d) => demo || d.isManual).toList();
+    final compactPreview = width < 360 * scale;
+    final openPreview = !demo || preview == null || saved.isEmpty
+        ? null
+        : () {
+            final page = preview(List.unmodifiable(saved));
+            Navigator.push(
+                context, MaterialPageRoute<void>(builder: (_) => page));
+          };
     final actions = Wrap(
         alignment: WrapAlignment.center,
         spacing: 10,
@@ -324,6 +332,12 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
                                             devices: saved))),
                             icon: const Icon(Icons.checklist_rounded, size: 19),
                             label: const Text('Check devices')),
+                      if (openPreview != null && !compactPreview)
+                        FilledButton.icon(
+                          onPressed: openPreview,
+                          icon: const Icon(Icons.tune_rounded, size: 19),
+                          label: const Text('Boot options'),
+                        ),
                       if (!demo) actions,
                     ]),
                 ]),
@@ -360,13 +374,10 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
               ),
             if (state.isLoading) ...[
               const SizedBox(height: 12),
-              const LinearProgressIndicator(
-                  semanticsLabel: 'Discovering AMT devices'),
-              Align(
-                  alignment: Alignment.centerRight,
-                  child: TextButton(
-                      onPressed: ref.read(devicesProvider.notifier).discardScan,
-                      child: const Text('Discard scan results')))
+              DiscoveryProgress(
+                stage: state.stage,
+                onStop: ref.read(devicesProvider.notifier).discardScan,
+              ),
             ],
             if (state.error != null) ...[
               const SizedBox(height: 12),
@@ -434,6 +445,11 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
                     Padding(
                       padding: EdgeInsets.only(right: gutter),
                       child: Row(mainAxisSize: MainAxisSize.min, children: [
+                        if (openPreview != null && compactPreview)
+                          IconButton(
+                              tooltip: 'Boot options',
+                              onPressed: openPreview,
+                              icon: const Icon(Icons.tune_rounded)),
                         if (width > 360 * scale) ...[
                           const Icon(Icons.cloud_off_outlined, size: 18),
                           const SizedBox(width: 8),
@@ -473,23 +489,17 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
                               _inventory(devices,
                                   wide: wide, reorder: reorder, gutter: gutter)
                             else if (!filtered)
-                              SliverFillRemaining(
-                                  hasScrollBody: false,
-                                  child: EmptyState(
-                                      illustration: const LabIllustration(),
-                                      action: demo
-                                          ? null
-                                          : Wrap(
-                                              alignment: WrapAlignment.center,
-                                              children: [actions]),
-                                      title: state.isLoading
-                                          ? 'Looking for devices'
-                                          : state.failedScan != null
-                                              ? 'Scan incomplete'
-                                              : FlowText.empty.of(context),
-                                      subtitle: state.isLoading
-                                          ? 'Waiting for the reviewed scan to finish.'
-                                          : 'Scan your management network or add a device by hostname or IP address.'))
+                              _fillRemaining(EmptyState(
+                                  illustration: const LabIllustration(),
+                                  action: demo ? null : actions,
+                                  title: state.isLoading
+                                      ? 'Looking for devices'
+                                      : state.failedScan != null
+                                          ? 'Scan incomplete'
+                                          : FlowText.empty.of(context),
+                                  subtitle: state.isLoading
+                                      ? 'Devices will appear here when the scan finishes.'
+                                      : 'Scan your management network or add a device by hostname or IP address.'))
                             else if (pending == 0)
                               SliverToBoxAdapter(
                                   child: EmptyState(
@@ -509,6 +519,17 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
                       ))),
             )));
   }
+
+  // Wrapped scan actions can be taller than their intrinsic height after
+  // a failure adds a retry banner. Let the empty state scroll in that case.
+  Widget _fillRemaining(Widget child) => SliverLayoutBuilder(
+      builder: (context, constraints) => SliverToBoxAdapter(
+          child: ConstrainedBox(
+              constraints: BoxConstraints(
+                  minHeight: (constraints.viewportMainAxisExtent -
+                          constraints.precedingScrollExtent)
+                      .clamp(0.0, double.infinity)),
+              child: child)));
 
   Widget _inventory(List<AmtDevice> devices,
       {required bool wide, required bool reorder, required double gutter}) {
@@ -564,8 +585,9 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
   Future<void> _reviewScope(String range) async {
     final direct = DiscoveryService.direct;
     final validation = DiscoveryService.validateScanRange(range);
-    final canonical =
-        validation == null ? DiscoveryService.canonicalizeScanRange(range) : null;
+    final canonical = validation == null
+        ? DiscoveryService.canonicalizeScanRange(range)
+        : null;
     String? relay;
     try {
       if (!direct) relay = await ref.read(storageProvider).getRelayServerUrl();
@@ -578,11 +600,10 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
         (endpoint != null &&
             endpoint.scheme == 'https' &&
             endpoint.host.isNotEmpty);
-    final canStart = configured && validation == null;
     final proceed = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
-                title: const Text('Review network scope'),
+                title: const Text('Confirm network scan'),
                 scrollable: true,
                 content: Column(
                     mainAxisSize: MainAxisSize.min,
@@ -597,29 +618,33 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
                           style: Theme.of(ctx).textTheme.titleMedium),
                       const SizedBox(height: 12),
                       if (validation != null)
-                        Text(
-                          validation,
-                          style: TextStyle(
-                            color: Theme.of(ctx).colorScheme.error,
-                          ),
-                        )
+                        Text(validation,
+                            style: TextStyle(
+                                color: Theme.of(ctx).colorScheme.error))
                       else
-                        Text(canonical ??
-                            'Automatic local subnet and local multicast'),
+                        Text(
+                            canonical ?? 'Local subnet and multicast discovery',
+                            style: Theme.of(ctx)
+                                .textTheme
+                                .titleMedium
+                                ?.copyWith(
+                                    color: Theme.of(ctx).colorScheme.primary)),
+                      if (!direct) const SizedBox(height: 12),
                       if (!direct)
                         const Text(
-                            'Use a current relay. Older versions may also send local multicast. The relay returns its full inventory.'),
+                            'The relay returns its full device list. Use the latest version. Older versions may also send local multicast requests.'),
                       const SizedBox(height: 12),
                       const Text(
-                          'Only scan networks you administer. Discarding results keeps the current list. Requests already sent may finish.'),
+                          'Only scan networks you administer. If you stop the scan, your device list won’t change. If you use a relay, it may still finish the scan.'),
                     ]),
                 actions: [
                   TextButton(
                       onPressed: () => Navigator.pop(ctx, false),
                       child: const Text('Cancel')),
                   FilledButton(
-                      onPressed:
-                          canStart ? () => Navigator.pop(ctx, true) : null,
+                      onPressed: configured && validation == null
+                          ? () => Navigator.pop(ctx, true)
+                          : null,
                       child: const Text('Start scan')),
                 ]));
     if (mounted && proceed == true) {
@@ -640,7 +665,9 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
           Future<void> scan({required bool local}) async {
             final range = local ? '' : rangeController.text.trim();
             if (!local) {
-              final validation = DiscoveryService.validateScanRange(range);
+              final validation = range.isEmpty
+                  ? 'Enter a range or choose Scan local network'
+                  : DiscoveryService.validateScanRange(range);
               if (validation != null) {
                 setDialogState(() => errorText = validation);
                 return;
@@ -660,7 +687,7 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   const Text(
-                    'Scan a specific network, subnet, IP address, or IP range.',
+                    'Enter a subnet, IP address or range, or scan your local network.',
                   ),
                   const SizedBox(height: 16),
                   TextField(
@@ -718,8 +745,8 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
       builder: (ctx) => AlertDialog(
         title: const Text('Device already exists'),
         content: const Text(
-          'A device with this address is already in your list. '
-          'Do you want to update it with the new details?',
+          'This address is already in your device list. '
+          'Update the saved device with these details?',
         ),
         actions: [
           TextButton(
@@ -800,7 +827,7 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
       try {
         final host = hostController.text.trim();
         final deviceId = ManualDeviceService.stableDeviceId(host);
-        final temporaryDevice = AmtDevice(
+        var temporaryDevice = AmtDevice(
           id: deviceId,
           name: nameController.text.trim().isEmpty
               ? host
@@ -819,70 +846,43 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
         final existingDevice = ref
             .read(devicesProvider)
             .devices
-            .where((d) => d.id == deviceId)
+            .where((d) =>
+                d.id == deviceId ||
+                (d.ipAddress.toLowerCase() == host.toLowerCase() &&
+                    d.managementPort == port))
             .firstOrNull;
         if (existingDevice != null) {
           final update = await _confirmUpdateExistingDevice(context);
           if (!context.mounted || isCancelled()) return;
           if (!update) return;
+          temporaryDevice = temporaryDevice.copyWith(id: existingDevice.id);
         }
         dialogState(() => connecting = true);
-        // Validate credentials first; the stored device is only updated or
-        // added after a successful connection below.
-        await AmtService().validateCredentials(
-          temporaryDevice,
-          username,
-          password,
-        );
-
+        final service = AmtService();
         final storage = StorageService();
-
-        if (isCancelled() || !context.mounted) return;
-
-        // Keep the dialog open while connecting so the user sees progress,
-        // cannot resubmit, and can cancel the pending connection.
-        dialogState(() => errorText = null);
-        bool connected = false;
+        Future<void> validate() =>
+            service.validateCredentials(temporaryDevice, username, password);
         try {
-          // Pass the typed credentials through so the connection test does
-          // not depend on stored credentials, which do not exist yet for a
-          // first-time add.
-          connected = await ref.read(devicesProvider.notifier).connectToDevice(
-                temporaryDevice,
-                overrideUsername: username,
-                overridePassword: password,
-              );
+          await validate();
         } on CertificatePinRequiredException catch (pinError) {
           if (isCancelled() || !context.mounted) return;
-          // The device needs its certificate confirmed before it can be
-          // used. Show the certificate dialog directly, which also
-          // re-attempts the connection once the pin is stored.
           final confirmed = await _promptCertificatePin(context, pinError);
           if (isCancelled() || !context.mounted) return;
-          if (confirmed) {
-            connected =
-                await ref.read(devicesProvider.notifier).connectToDevice(
-                      temporaryDevice,
-                      overrideUsername: username,
-                      overridePassword: password,
-                    );
+          if (!confirmed) {
+            dialogState(() => connecting = false);
+            return;
           }
+          await validate();
         }
-        // If the user cancelled while the connection was in flight, leave
-        // the dialog up so they can adjust and retry; just drop this result.
-        if (isCancelled()) return;
-        if (!context.mounted) return;
-        if (!connected) {
-          dialogState(() => connecting = false);
-          final error = ref.read(devicesProvider).error ?? 'Connection failed';
-          _showFullError(context, 'Device connection failed', error);
-          return;
-        }
+        if (isCancelled() || !context.mounted) return;
 
         // After verification the write cannot be cancelled partway through.
         dialogState(() => saving = true);
+        final registeredId =
+            await service.registerDevice(temporaryDevice, username, password);
+        if (!context.mounted) return;
         final AmtDevice device;
-        if (existingDevice != null) {
+        if (existingDevice != null && existingDevice.id == registeredId) {
           // Update the existing entry in place so its position and any
           // stored pin are preserved.
           device = await ref.read(devicesProvider.notifier).updateDevice(
@@ -890,6 +890,7 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
               );
         } else {
           device = await ref.read(devicesProvider.notifier).addManualDevice(
+                registeredId: registeredId,
                 host: host,
                 name: nameController.text,
                 httpsPort: port,
@@ -914,28 +915,6 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
             _showFullError(context, 'Credential storage failed', e);
           }
           return;
-        }
-
-        try {
-          final relayUrl = await storage.getRelayServerUrl();
-          if (relayUrl != null) {
-            final client = await RelayTrust.instance.clientFor(relayUrl);
-            await client
-                .post(
-                  Uri.parse('$relayUrl/api/credentials'),
-                  headers: await storage.relayHeaders(),
-                  body: jsonEncode({
-                    'host': device.ipAddress,
-                    'port': device.managementPort,
-                    'username': username,
-                    'password': password,
-                    'useTls': device.useTls,
-                  }),
-                )
-                .timeout(const Duration(seconds: 10));
-          }
-        } catch (_) {
-          // Local credentials are still usable for direct desktop connections.
         }
 
         if (isCancelled() || !context.mounted) return;

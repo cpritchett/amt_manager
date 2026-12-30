@@ -41,6 +41,12 @@ The listener uses HTTPS on port 3001. A missing or empty token prevents startup.
 2. In **Settings**, enter the reachable HTTPS URL, for example `https://relay.mgmt.home.arpa:3001`, and the token.
 3. Compare the displayed fingerprint with the server console before approving. A later mismatch blocks access. Verify any replacement independently. The relay pin and the [device pin](homelab.md) protect separate connections.
 
+### Approve a managed device
+
+Upgrade the app, native core and relay together. Direct enrollment stays local. When using the relay, first verify the relay certificate, then compare the **device** fingerprint with a trusted value from the device administrator. Cancel if you cannot verify it. A saved relay device pin cannot be overwritten by adding the device again.
+
+For API clients, send only `host` and `port` to the authenticated `POST /api/devices/certificate` endpoint. It returns the observed SHA-256 fingerprint without using device credentials or enrolling the machine. After independent verification, supply `useTls: true` and `certificatePin` with the account and endpoint to `/api/credentials/validate` or `/api/devices`. Validation leaves the device list unchanged. Forwarded ports need explicit transport selection. A failed TLS connection never falls back to HTTP.
+
 ## Configuration
 
 | Variable | Default and purpose |
@@ -52,6 +58,12 @@ The listener uses HTTPS on port 3001. A missing or empty token prevents startup.
 | `RELAY_DATA_DIR` | Platform app-data directory named `amt_manager-relay` |
 | `RELAY_CRYPTO_KEY` | Optional 64 hex digits for stored credentials. Otherwise the relay generates `relay.key`. |
 | `RELAY_TLS_CERT` and `RELAY_TLS_KEY` | Supply both PEM paths together or let the relay create `relay-cert.pem` and `relay-key.pem`. |
+
+## First startup and recovery
+
+On first launch the relay syncs each new file before publishing its name without overwriting existing files. On Unix it also syncs the containing directory. On other platforms it relies on the filesystem for directory durability after the file sync. Keep the data directory on reliable local storage and restrict it to the relay account.
+
+While creating a self-signed identity, the relay keeps the private key in `.relay-tls.pending` until both PEM files are durable. **Treat this file as a private key.** If setup stops, preserve the whole directory, correct the storage problem and restart the same version. It can finish an interrupted setup with the staged key and reuse any certificate it published. Conflicting files or an incomplete pair without a pending key require recovery from a matching backup. Never delete a key to force startup.
 
 ## Certificates and planned renewal
 

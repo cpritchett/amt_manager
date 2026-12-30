@@ -7,6 +7,7 @@
 //! - KVM/SOL WebSocket relay for video and serial streams
 //! - Credential storage (encrypted at rest with AES-256-GCM)
 
+mod identity;
 mod limits;
 mod sessions;
 use amt_manager_core::cira::{self, Protocol, ServerMessage};
@@ -323,10 +324,9 @@ fn find_registered_device_index(
     use_tls: bool,
     resolved_port: u16,
 ) -> Option<usize> {
-    devices.iter().position(|d| {
-        d.ip_address.eq_ignore_ascii_case(canonical_host)
-            && (if use_tls { d.https_port } else { d.http_port }) == resolved_port
-    })
+    devices
+        .iter()
+        .position(|d| same_endpoint(d, canonical_host, resolved_port, use_tls))
 }
 
 impl RelayState {
@@ -358,6 +358,15 @@ struct AddDeviceRequest {
     password: String,
     #[serde(default, rename = "useTls", alias = "use_tls")]
     use_tls: Option<bool>,
+    #[serde(default, rename = "certificatePin")]
+    certificate_pin: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CertificateRequest {
+    host: String,
+    port: u16,
 }
 
 fn default_use_tls() -> bool {
@@ -445,7 +454,7 @@ mod crypto {
     }
 
     fn getrandom_bytes(buf: &mut [u8]) -> anyhow::Result<()> {
-        use rand::RngCore;
+        use rand::Rng;
         rand::rng().fill_bytes(buf);
         Ok(())
     }
@@ -459,40 +468,13 @@ mod crypto {
 ///    on first run so credentials survive restarts.
 /// 3. An ephemeral random key (credentials do not survive restarts).
 fn load_crypto_key(data_dir: Option<&std::path::Path>) -> anyhow::Result<[u8; 32]> {
-    fn decode(input: &str) -> anyhow::Result<[u8; 32]> {
-        hex::decode(input.trim())
-            .ok()
-            .and_then(|bytes| bytes.try_into().ok())
-            .ok_or_else(|| {
-                anyhow::anyhow!("Invalid credential key. Restore the original 32-byte hex key.")
-            })
-    }
     if let Ok(key) = std::env::var("RELAY_CRYPTO_KEY") {
-        return decode(&key);
+        return identity::decode_key(&key);
     }
-    let Some(dir) = data_dir else {
-        return Ok(rand::random());
-    };
-    let path = dir.join("relay.key");
-    match std::fs::read_to_string(&path) {
-        Ok(key) => return decode(&key),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e.into()),
+    match data_dir {
+        Some(dir) => identity::credential_key(dir, &identity::sync_directory),
+        None => Ok(rand::random()),
     }
-    if state_file_path(dir).try_exists()? {
-        let stored: PersistedState = parse_snapshot(&std::fs::read(state_file_path(dir))?)?;
-        anyhow::ensure!(
-            stored.credentials.is_empty(),
-            "Restore the original relay.key before starting"
-        );
-    }
-    std::fs::create_dir_all(dir)?;
-    let key: [u8; 32] = rand::random();
-    let mut file = tempfile::NamedTempFile::new_in(dir)?;
-    std::io::Write::write_all(&mut file, hex::encode(key).as_bytes())?;
-    file.as_file().sync_all()?;
-    file.persist_noclobber(&path)?;
-    Ok(key)
 }
 
 /// Resolve the data directory used for persistence.
@@ -580,56 +562,13 @@ fn load_tls_identity(data_dir: Option<&std::path::Path>) -> anyhow::Result<TlsId
 
     // 2. Persistent self-signed certificate in the data directory.
     if let Some(dir) = data_dir {
-        let cert_path = dir.join("relay-cert.pem");
-        let key_path = dir.join("relay-key.pem");
-        anyhow::ensure!(
-            cert_path.try_exists()? == key_path.try_exists()?,
-            "Incomplete relay TLS identity. Restore both relay-cert.pem and relay-key.pem."
-        );
-        if cert_path.try_exists()? {
-            let cert_pem = std::fs::read_to_string(&cert_path)?;
-            let key_pem = std::fs::read_to_string(&key_path)?;
-            let fingerprint = pem_fingerprint(&cert_pem)?;
-            tracing::info!(
-                "Loaded self-signed TLS certificate from {} (SHA-256 {fingerprint})",
-                cert_path.display()
-            );
-            return Ok(TlsIdentity {
-                cert_pem,
-                key_pem,
-                fingerprint,
-            });
-        }
-        std::fs::create_dir_all(dir)?;
-        let cert = rcgen::generate_simple_self_signed(vec![
-            "localhost".to_string(),
-            "relay.local".to_string(),
-            "127.0.0.1".to_string(),
-        ])?;
-        let cert_pem = cert.cert.pem();
-        let key_pem = cert.key_pair.serialize_pem();
-        for (path, contents) in [(&key_path, &key_pem), (&cert_path, &cert_pem)] {
-            let mut file = tempfile::NamedTempFile::new_in(dir)?;
-            std::io::Write::write_all(&mut file, contents.as_bytes())?;
-            file.as_file().sync_all()?;
-            file.persist_noclobber(path)?;
-        }
-        let fingerprint = pem_fingerprint(&cert_pem)?;
-        tracing::info!(
-            "Generated self-signed TLS certificate at {} (SHA-256 {fingerprint})",
-            cert_path.display()
-        );
-        return Ok(TlsIdentity {
-            cert_pem,
-            key_pem,
-            fingerprint,
-        });
+        return identity::local_tls(dir, &identity::sync_directory);
     }
 
     // 3. No data directory: generate an ephemeral certificate.
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])?;
     let cert_pem = cert.cert.pem();
-    let key_pem = cert.key_pair.serialize_pem();
+    let key_pem = cert.signing_key.serialize_pem();
     let fingerprint = pem_fingerprint(&cert_pem)?;
     tracing::warn!(
         "No data directory available; using EPHEMERAL self-signed TLS certificate \
@@ -640,6 +579,20 @@ fn load_tls_identity(data_dir: Option<&std::path::Path>) -> anyhow::Result<TlsId
         key_pem,
         fingerprint,
     })
+}
+
+fn server_config(tls: &TlsIdentity) -> anyhow::Result<rustls::ServerConfig> {
+    use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
+    let cert_chain =
+        CertificateDer::pem_slice_iter(tls.cert_pem.as_bytes()).collect::<Result<Vec<_>, _>>()?;
+    anyhow::ensure!(!cert_chain.is_empty(), "empty relay certificate chain");
+    let private_key = PrivateKeyDer::from_pem_slice(tls.key_pem.as_bytes())?;
+    Ok(rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()?
+    .with_no_client_auth()
+    .with_single_cert(cert_chain, private_key)?)
 }
 
 /// SHA-256 fingerprint of the first PEM certificate, formatted as colon-separated
@@ -736,8 +689,7 @@ async fn flush_state(state: &RelayState) -> anyhow::Result<()> {
         serde_json::to_writer_pretty(&mut file, &snapshot)?;
         file.as_file().sync_all()?;
         file.persist(state_file_path(&dir))?;
-        #[cfg(unix)]
-        std::fs::File::open(dir)?.sync_all()?;
+        identity::sync_directory(&dir)?;
         Ok(())
     })
     .await?
@@ -825,18 +777,7 @@ async fn main() -> anyhow::Result<()> {
 
     let app = router(state.clone());
     // TLS is always on. Build a rustls server config from the loaded identity.
-    use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
-    let cert_chain =
-        CertificateDer::pem_slice_iter(tls.cert_pem.as_bytes()).collect::<Result<Vec<_>, _>>()?;
-    anyhow::ensure!(!cert_chain.is_empty(), "empty relay certificate chain");
-    let private_key = PrivateKeyDer::from_pem_slice(tls.key_pem.as_bytes())?;
-    let tls_config = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::aws_lc_rs::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .expect("ring provider supports TLS 1.2 and 1.3")
-    .with_no_client_auth()
-    .with_single_cert(cert_chain, private_key)?;
+    let tls_config = server_config(&tls)?;
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls_config));
 
     tracing::info!("AMT Manager Relay Server starting on https://{addr} (TLS)");
@@ -1050,6 +991,7 @@ fn router(state: RelayState) -> Router {
         .route("/api/devices", get(handler_list_devices))
         .route("/api/devices", post(handler_add_device))
         .route("/api/devices", axum::routing::delete(handler_delete_device))
+        .route("/api/devices/certificate", post(handler_device_certificate))
         .route("/api/credentials", post(handler_save_credentials))
         .route(
             "/api/credentials/validate",
@@ -1143,50 +1085,132 @@ async fn handler_list_devices(state: axum::extract::State<RelayState>) -> axum::
     .into_response()
 }
 
+/// Only observe a leaf. No account fields, trust updates or credentials.
+async fn handler_device_certificate(
+    Json(req): Json<CertificateRequest>,
+) -> axum::response::Response {
+    let Ok(host) = validate_host(&req.host) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    match wsman::observe_device_certificate(&host.canonical(), req.port).await {
+        Ok(pin) => Json(serde_json::json!({"fingerprint":pin})).into_response(),
+        Err(_) => StatusCode::BAD_GATEWAY.into_response(),
+    }
+}
+
+fn same_endpoint(device: &DeviceInfo, host: &str, port: u16, tls: bool) -> bool {
+    device
+        .ip_address
+        .trim_end_matches('.')
+        .eq_ignore_ascii_case(host.trim_end_matches('.'))
+        && (if tls {
+            device.https_port
+        } else {
+            device.http_port
+        }) == port
+}
+
+// A pinned handshake fails before an HTTP response exists. Distinguish a
+// rejected certificate from an unreachable host without parsing error text.
+fn rejected_pin(mut error: &(dyn std::error::Error + 'static)) -> bool {
+    loop {
+        if let Some(tls) = error.downcast_ref::<rustls::Error>() {
+            return matches!(
+                tls,
+                rustls::Error::InvalidCertificate(
+                    rustls::CertificateError::ApplicationVerificationFailure
+                )
+            );
+        }
+        if let Some(inner) = error
+            .downcast_ref::<std::io::Error>()
+            .and_then(|io| io.get_ref())
+        {
+            error = inner;
+        } else if let Some(source) = error.source() {
+            error = source;
+        } else {
+            return false;
+        }
+    }
+}
+
+// Resolve trust before contacting the device. A request cannot replace a
+// saved pin, including on a validation-only call. Do not hold locks over I/O.
+async fn probe_approved(
+    state: &RelayState,
+    req: &AddDeviceRequest,
+) -> Result<(amt_manager_core::api::DeviceInfo, bool), StatusCode> {
+    let tls = match (req.use_tls, req.port) {
+        (Some(value), _) => value,
+        (None, 16992) => false,
+        (None, 16993) => true,
+        _ => return Err(StatusCode::BAD_REQUEST),
+    };
+    let port = wsman::management_port(req.port, tls);
+    let host = validate_host(&req.host)
+        .map_err(|_| StatusCode::BAD_REQUEST)?
+        .canonical();
+    let mut approved = req.certificate_pin.as_deref().map(normalize_fingerprint);
+    let mut saved_pin = false;
+    {
+        let devices = state.devices.lock().await;
+        for saved in devices
+            .iter()
+            .filter(|d| same_endpoint(d, &host, port, tls))
+        {
+            if saved.cert_fingerprint.is_empty() {
+                continue;
+            }
+            let pin = normalize_fingerprint(&saved.cert_fingerprint);
+            if !tls || approved.as_ref().is_some_and(|value| *value != pin) {
+                return Err(StatusCode::CONFLICT);
+            }
+            approved = Some(pin);
+            saved_pin = true;
+        }
+    }
+    if tls != approved.is_some() {
+        return Err(StatusCode::PRECONDITION_REQUIRED);
+    }
+    let info = wsman::test_device_connection(
+        &host,
+        port,
+        &req.username,
+        &req.password,
+        tls,
+        approved.as_deref(),
+    )
+    .await
+    .map_err(|err| match err {
+        wsman::AmtError::Auth(_) => StatusCode::UNAUTHORIZED,
+        wsman::AmtError::CertPinMismatch { .. } => StatusCode::CONFLICT,
+        wsman::AmtError::Network(ref error) if saved_pin && rejected_pin(error) => {
+            StatusCode::CONFLICT
+        }
+        _ => StatusCode::BAD_GATEWAY,
+    })?;
+    Ok((info, tls))
+}
+
 /// Register a device manually and store its credentials (POST /api/devices).
 async fn handler_add_device(
     state: axum::extract::State<RelayState>,
     Json(req): Json<AddDeviceRequest>,
 ) -> axum::response::Response {
-    let host = match validate_host(&req.host) {
-        Ok(host) => host,
-        Err(message) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({"status":"error","message":message})),
+    let (core_device, use_tls) =
+        match probe_approved(&state, &req).await {
+            Ok(result) => result,
+            Err(status) => return (
+                status,
+                Json(serde_json::json!({"status":"error","message":"Device verification failed"})),
             )
-                .into_response();
-        }
-    };
-    let canonical_host = host.canonical();
-    let url_host = host.url_host();
-
-    // Verify the device actually speaks AMT WS-MAN before listing it.
-    // AMT devices ship factory self-signed certificates, so chain validation
-    // is skipped here; the probe captures the leaf fingerprint and stores it
-    // on the device record, which later enforces pinning (trust on first use).
-    let (use_tls, resolved_port) = resolve_endpoint_port(req.port, req.use_tls);
-    tracing::info!("Adding device: {}:{}", url_host, resolved_port);
-    let probe = amt_manager_core::wsman::test_device_connection(
-        &url_host,
-        resolved_port,
-        &req.username,
-        &req.password,
-        use_tls,
-        true,
-    )
-    .await;
-
-    let Ok(core_device) = probe else {
-        return (
-            StatusCode::BAD_GATEWAY,
-            Json(serde_json::json!({"status":"error","message":"Device probe failed"})),
-        )
-            .into_response();
-    };
-    let mut device = build_device_record(&core_device, &canonical_host, use_tls);
+                .into_response(),
+        };
+    let mut device = build_device_record(&core_device, &core_device.host, use_tls);
     let mut devices = state.devices.lock().await;
-    let previous = find_registered_device_index(&devices, &canonical_host, use_tls, resolved_port);
+    let previous =
+        find_registered_device_index(&devices, &core_device.host, use_tls, core_device.port);
     if let Some(index) = previous {
         let existing = &devices[index];
         if !existing.cert_fingerprint.is_empty()
@@ -1276,42 +1300,14 @@ async fn handler_delete_device(
 
 /// Test credentials against an AMT device without storing a device or credentials.
 async fn handler_validate_credentials(
+    State(state): State<RelayState>,
     Json(req): Json<AddDeviceRequest>,
 ) -> axum::response::Response {
-    let host = match validate_host(&req.host) {
-        Ok(host) => host,
-        Err(message) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({"status":"error","message":message})),
-            )
-                .into_response();
-        }
-    };
-    let url_host = host.url_host();
-    let (use_tls, resolved_port) = resolve_endpoint_port(req.port, req.use_tls);
-    // AMT devices ship factory self-signed certificates; skip chain validation
-    // here (the add-device flow captures and pins the fingerprint instead).
-    match amt_manager_core::wsman::test_device_connection(
-        &url_host,
-        resolved_port,
-        &req.username,
-        &req.password,
-        use_tls,
-        true,
-    )
-    .await
-    {
-        Ok(_) => Json(serde_json::json!({
-            "status": "ok",
-        }))
-        .into_response(),
-        Err(err) => (
-            StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({
-                "status": "error",
-                "message": err.to_string(),
-            })),
+    match probe_approved(&state, &req).await {
+        Ok(_) => Json(serde_json::json!({"status":"ok"})).into_response(),
+        Err(status) => (
+            status,
+            Json(serde_json::json!({"status":"error","message":"Device verification failed"})),
         )
             .into_response(),
     }
@@ -1506,16 +1502,16 @@ async fn device_client(state: &RelayState, id: &str) -> Result<(String, AmtWsman
         (device.http_port, wsman::CertPolicy::SystemTrust)
     };
     let host = validate_host(&device.ip_address).map_err(error)?;
-    let url_host = host.url_host();
     let canonical_host = host.canonical();
     let client = AmtWsmanClient::with_cert_policy(
-        &url_host,
+        &canonical_host,
         port,
         &username,
         &password,
         device.use_tls,
         policy,
-    );
+    )
+    .map_err(|_| error("Invalid device connection settings"))?;
     Ok((canonical_host, client))
 }
 
@@ -1847,7 +1843,7 @@ async fn handle_kvm_ws(socket: WebSocket, session: KvmSessionState, session_id: 
         // Bytes that arrived alongside the handshake replies.
         if !redir.buffered.is_empty() {
             let tail = std::mem::take(&mut redir.buffered);
-            if client_ws.send(Message::Binary(tail)).await.is_err() {
+            if client_ws.send(Message::Binary(tail.into())).await.is_err() {
                 return;
             }
         }
@@ -1857,7 +1853,7 @@ async fn handle_kvm_ws(socket: WebSocket, session: KvmSessionState, session_id: 
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
                     if client_ws
-                        .send(Message::Binary(buf[..n].to_vec()))
+                        .send(Message::Binary(buf[..n].to_vec().into()))
                         .await
                         .is_err()
                     {
@@ -2011,7 +2007,11 @@ async fn handle_serial_ws(
                     Ok((consumed, msg)) => {
                         acc.drain(..consumed);
                         if let Some(payload) = sol_payload(msg) {
-                            if client_ws.send(Message::Binary(payload)).await.is_err() {
+                            if client_ws
+                                .send(Message::Binary(payload.into()))
+                                .await
+                                .is_err()
+                            {
                                 return;
                             }
                         }
@@ -2047,7 +2047,7 @@ async fn handle_serial_ws(
                     let Some(Ok(msg)) = msg else { break };
                     let data = match msg {
                         Message::Binary(data) => data,
-                        Message::Text(text) => text.into_bytes(),
+                        Message::Text(text) => text.into(),
                         Message::Close(_) => break,
                         _ => continue,
                     };

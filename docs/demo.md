@@ -30,6 +30,42 @@ Choose **Clear filters** before trying **No KVM** to find **Beacon**, which has 
 
 Set **Intel AMT** and **KVM enabled**, choose **Save view** and name it **Remote consoles**. Select **Manual**, then open **Remote consoles → Save as new view** and name it **Media lab**. Use the menu to switch between three machines and just Nightingale.
 
-Select **Remote consoles**, open its menu again and choose **Make default**. Switch to **Media lab**, then choose **Preview launch**. The demo returns to the three remote consoles.
+Select **Remote consoles**, open its menu again and choose **Make default**. Switch to **Media lab**, then choose **Show default view**. The demo returns to the three remote consoles.
 
 Demo views and the launch choice disappear when you close the demo. The regular app [remembers your launch view](homelab.md#choose-a-launch-view) on this device.
+
+## Try a one-time boot change
+
+Clear filters, then select **Boot options**. At large text sizes, use the tuning icon beside **Offline demo**. Only devices visible when you opened the page are included. Select a device name to inspect the sample network, DNS, provisioning mode and normal boot order. Checkboxes select targets separately. The demo determines which devices you can select.
+
+1. Keep **Atlas** and **Nightingale** selected. Compare the reasons the other four machines are excluded. Try selecting just one eligible machine and check the names and addresses under **Review**. Cancel to go back without applying changes.
+2. Choose **Network (PXE)**, review and choose **Apply in demo**. **Cancel remaining** stops unfinished work. Atlas confirms its change. The first request to Nightingale gets no reply. Select **Check boot settings** to learn whether the change took effect. Review the list again to retry only the changes that were cancelled or didn’t take effect.
+3. Choose **Simulate restart**. The devices with confirmed changes boot from the network once. Check **Next boot** to see that they’ll use the local disk again. **Reset demo** clears this run.
+4. Repeat with **BIOS setup**. This time Nightingale applied the setting before losing the reply. Checking the setting confirms the change and avoids a second attempt.
+
+Leaving **Boot options** resets the simulated settings. The demo never contacts a real device. Actual boot options and recovery steps depend on the firmware.
+
+## Try the recovery options
+
+Open **Boot options → Device lab** with filters cleared. These exercises are independent of the boot plan. Each confirmation identifies the target and effect. No real credentials, keys or network addresses are requested.
+
+- On Atlas, **Switch subnet** changes both the sample IP and DNS. The demo disconnects. Select **Reconnect** to use the new address or **Restore network settings** to go back.
+- Use **Add recovery admin** and **Verify recovery login** before you disable the original admin. You can enable the account again.
+- Trust a second root certificate, replace the device certificate and restore the original chain. The app keeps its saved fingerprints.
+- Choose Juniper to grant simulated console consent before applying the audit policy. Compare the unavailable controls on Beacon and Orion. Real devices may have different requirements.
+
+## Review a larger fleet
+
+Choose **Add 24 sample devices** under **Boot options**. You can change the next boot on 17 of them. Review the selected devices, start the changes, then choose **Cancel remaining**. Check each result before retrying. The sample fleet is separate from discovery.
+
+**Activity** shows the latest 100 demo events, including changes, lost replies,
+status checks and cancellations. Choose **Copy JSON** to put the simulated report on
+the clipboard. History stays in memory unless you start the offline entrypoint with
+
+```sh
+flutter run -t lib/demo.dart --dart-define=DEMO_HISTORY=true
+```
+
+That option keeps only the report in `amt-demo-history.json` under application
+support. It never restores or replays commands. **Clear history** removes the
+events. A damaged report is preserved and the demo falls back to session history.

@@ -118,8 +118,8 @@ class _SavedViewsButtonState extends ConsumerState<SavedViewsButton> {
         scrollable: true,
         title: const Text('Delete saved view?'),
         content: Text(name == _defaultName
-            ? '“$name” will be removed. The launch view will return to All devices. Your current filters will stay as they are.'
-            : '“$name” will be removed. Your devices and current filters will stay as they are.'),
+            ? '“$name” will be removed. Your current filters won’t change. Next time you open the app, you’ll see All devices.'
+            : '“$name” will be removed. Your devices and current filters won’t change.'),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
@@ -168,7 +168,7 @@ class _SavedViewsButtonState extends ConsumerState<SavedViewsButton> {
                 ? Icon(Icons.home_rounded,
                     size: 18,
                     color: Theme.of(context).colorScheme.primary,
-                    semanticLabel: 'Launch default')
+                    semanticLabel: 'Default view')
                 : null,
             onPressed: () => widget.onApply(entry.key, entry.value),
             child: Semantics(
@@ -186,7 +186,7 @@ class _SavedViewsButtonState extends ConsumerState<SavedViewsButton> {
           MenuItemButton(
             onPressed: _openDefault,
             leadingIcon: const Icon(Icons.play_arrow_rounded, size: 18),
-            child: const Text('Preview launch'),
+            child: const Text('Show default view'),
           ),
         if (selected != null) ...[
           if (!modified || isDefault)

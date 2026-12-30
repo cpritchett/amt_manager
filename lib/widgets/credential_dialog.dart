@@ -8,6 +8,7 @@ import '../services/amt_service.dart';
 import '../services/recovery.dart';
 import '../services/relay_trust.dart';
 import '../services/storage_service.dart';
+import 'certificate_dialog.dart';
 import 'flow_text.dart';
 
 typedef CredentialCheck = Future<void> Function(AmtDevice, String, String);
@@ -58,12 +59,12 @@ class _CredentialDialogState extends State<CredentialDialog> {
             .timeout(const Duration(seconds: 15));
         Failure.checkRelay(response.statusCode);
         if (jsonDecode(response.body)['status'] != 'ok') throw Failure.relay;
-        return '$result and synced to relay';
+        return '$result and synced to the relay';
       } finally {
         client.close();
       }
     } catch (e) {
-      return '$result locally. Relay sync unconfirmed. ${Failure.from(e, viaRelay: true).message}';
+      return 'Saved credentials for ${device.name} in this app. Couldn’t confirm whether the relay saved them. ${Failure.from(e, viaRelay: true).message}';
     }
   }
 
@@ -81,9 +82,27 @@ class _CredentialDialogState extends State<CredentialDialog> {
       _error = null;
     });
     try {
-      await (widget.validate ?? AmtService().validateCredentials)(
-              widget.target, user, password)
+      Future<void> validate() => (widget.validate ??
+              AmtService().validateCredentials)(widget.target, user, password)
           .timeout(const Duration(seconds: 30));
+      try {
+        await validate();
+      } on CertificatePinRequiredException catch (error) {
+        if (!mounted ||
+            _cancelled ||
+            ModalRoute.of(context)?.isCurrent != true) {
+          return;
+        }
+        final changed = await showCertificateDialog(context,
+            device: error.device,
+            observedFingerprint: error.observedFingerprint);
+        if (!mounted || _cancelled) return;
+        if (!changed) {
+          setState(() => _progress = null);
+          return;
+        }
+        await validate();
+      }
       if (!mounted || _cancelled || ModalRoute.of(context)?.isCurrent != true) {
         return;
       }
@@ -102,7 +121,7 @@ class _CredentialDialogState extends State<CredentialDialog> {
       if (!mounted || _cancelled) return;
       setState(() {
         _error = _progress == FlowText.saving
-            ? 'Could not confirm local storage. Check saved credentials.'
+            ? 'Check whether your credentials were saved on this device.'
             : '${Failure.from(e).message} Nothing was saved.';
         _progress = null;
       });

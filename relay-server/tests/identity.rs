@@ -103,14 +103,14 @@ async fn loopback_identity_survives_restart_and_partial_identity_fails_closed() 
 async fn explicit_bind_serves_intermediate_and_renewed_leaf() {
     let dir = tempfile::tempdir().unwrap();
     let (params, rk) = identity("test root", true);
-    let root = params.self_signed(&rk).unwrap();
+    let root = rcgen::CertifiedIssuer::self_signed(params, rk).unwrap();
     let (params, ik) = identity("test intermediate", true);
-    let issuer = params.signed_by(&ik, &root, &rk).unwrap();
+    let issuer = rcgen::CertifiedIssuer::signed_by(params, ik, &root).unwrap();
     let mut pins = Vec::new();
     for renew in [false, false, true] {
         if pins.is_empty() || renew {
             let (params, key) = identity("test leaf", false);
-            let leaf = params.signed_by(&key, &issuer, &ik).unwrap();
+            let leaf = params.signed_by(&key, &issuer).unwrap();
             std::fs::write(dir.path().join("chain.pem"), leaf.pem() + &issuer.pem()).unwrap();
             std::fs::write(dir.path().join("key.pem"), key.serialize_pem()).unwrap();
         }

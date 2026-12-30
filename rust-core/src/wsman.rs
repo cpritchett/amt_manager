@@ -9,6 +9,8 @@
 //! * Redirection session control (KVM / SOL / IDER), see [`crate::kvm`] and
 //!   [`crate::ider`]
 
+mod xml;
+
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex};
@@ -91,11 +93,12 @@ pub enum DigestAlgorithm {
 
 impl DigestAlgorithm {
     /// Parse the value of the `algorithm=` challenge parameter.
-    fn from_challenge(value: &str) -> Self {
+    fn from_challenge(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
-            "sha-256" | "sha256" => Self::Sha256,
-            "md5-sess" => Self::Md5Sess,
-            _ => Self::Md5,
+            "sha-256" | "sha256" => Some(Self::Sha256),
+            "md5-sess" => Some(Self::Md5Sess),
+            "md5" => Some(Self::Md5),
+            _ => None,
         }
     }
 
@@ -186,7 +189,7 @@ impl DigestChallenge {
 #[must_use]
 pub fn parse_digest_challenge(header: &str) -> Option<DigestChallenge> {
     let trimmed = header.trim();
-    let (scheme, rest) = trimmed.split_once(' ')?;
+    let (scheme, rest) = trimmed.split_once(char::is_whitespace)?;
     if !scheme.eq_ignore_ascii_case("digest") {
         return None;
     }
@@ -197,7 +200,7 @@ pub fn parse_digest_challenge(header: &str) -> Option<DigestChallenge> {
             "realm" => challenge.realm = value,
             "nonce" => challenge.nonce = value,
             "opaque" => challenge.opaque = value,
-            "algorithm" => challenge.algorithm = DigestAlgorithm::from_challenge(&value),
+            "algorithm" => challenge.algorithm = DigestAlgorithm::from_challenge(&value)?,
             "qop" => {
                 challenge.qop = value
                     .split(',')
@@ -211,7 +214,7 @@ pub fn parse_digest_challenge(header: &str) -> Option<DigestChallenge> {
         }
     }
 
-    if challenge.nonce.is_empty() {
+    if challenge.nonce.is_empty() || (!challenge.qop.is_empty() && !challenge.supports_qop_auth()) {
         return None;
     }
     Some(challenge)
@@ -242,6 +245,9 @@ fn parse_digest_params(input: &str) -> Vec<(String, String)> {
             continue;
         }
         i += 1; // skip '='
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
 
         // Read the value, honouring quoted strings with backslash escapes.
         let mut value = String::new();
@@ -422,6 +428,33 @@ impl SoapRequest {
         self
     }
 
+    fn checked_envelope(&self) -> Result<String, AmtError> {
+        let local = local_name(&self.action);
+        let mut chars = local.chars();
+        if !chars
+            .next()
+            .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_')
+            || !chars.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.'))
+            || (!self.action.contains("://") && self.action != local)
+        {
+            return Err(AmtError::InvalidXml);
+        }
+        let envelope = self.to_envelope();
+        let doc = xml::parse(&envelope)?;
+        let root = doc.root_element();
+        let mut bodies = root
+            .children()
+            .filter(|n| n.has_tag_name((SOAP_ENVELOPE_NS, "Body")));
+        if bodies
+            .next()
+            .is_none_or(|body| body.children().filter(roxmltree::Node::is_element).count() != 1)
+            || bodies.next().is_some()
+        {
+            return Err(AmtError::InvalidXml);
+        }
+        Ok(envelope)
+    }
+
     /// Render the request as a SOAP 1.2 envelope string.
     ///
     /// The layout mirrors what AMT devices accept (verified against AMT
@@ -477,7 +510,8 @@ impl SoapRequest {
         xml.push_str(r#"<?xml version="1.0" encoding="UTF-8"?>"#);
         let _ = write!(
             xml,
-            r#"<s:Envelope xmlns:s="{SOAP_ENVELOPE_NS}" xmlns:w="{WSMAN_NS}" xmlns:a="{WSA_NS}">"#
+            r#"<s:Envelope xmlns:s="{SOAP_ENVELOPE_NS}" xmlns:w="{WSMAN_NS}" xmlns:a="{WSA_NS}" xmlns:e="{}">"#,
+            escape_xml(&self.resource_uri)
         );
         xml.push_str("<s:Header>");
         // `mustUnderstand` on Action is required by the WS-Addressing spec and
@@ -565,8 +599,18 @@ impl SoapResponse {
     #[must_use]
     pub fn selectors(&self) -> HashMap<String, String> {
         let mut map = HashMap::new();
-        for (name, value) in extract_tagged_pairs(&self.xml, "Selector") {
-            map.insert(name, value);
+        if let Ok(doc) = xml::parse(&self.xml) {
+            for node in doc
+                .descendants()
+                .filter(|n| n.is_element() && n.tag_name().name() == "Selector")
+            {
+                if let (Some(name), Some(value)) = (
+                    node.attribute("Name").or_else(|| node.attribute("name")),
+                    node.text(),
+                ) {
+                    map.insert(name.to_string(), value.trim().to_string());
+                }
+            }
         }
         map
     }
@@ -575,13 +619,13 @@ impl SoapResponse {
     /// text content.
     #[must_use]
     pub fn find_text(&self, tag: &str) -> Option<String> {
-        extract_first_text(&self.xml, tag)
+        xml::texts(&self.xml, tag).into_iter().next()
     }
 
     /// Find every element whose local name matches `tag`.
     #[must_use]
     pub fn find_all_text(&self, tag: &str) -> Vec<String> {
-        extract_all_text(&self.xml, tag)
+        xml::texts(&self.xml, tag)
     }
 
     /// Look up a value by trying several candidate element names.
@@ -592,240 +636,6 @@ impl SoapResponse {
 }
 
 /// Pull `(Name, text)` pairs out of `<X Name="...">text</X>` elements.
-fn extract_tagged_pairs(xml: &str, tag: &str) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    let mut search_from = 0;
-
-    while let Some(open_rel) = find_element_open(xml, search_from, tag) {
-        if xml.as_bytes().get(open_rel + 1) == Some(&b'/') {
-            search_from = open_rel + 2;
-            continue;
-        }
-
-        let Some(gt_rel) = xml[open_rel..].find('>') else {
-            break;
-        };
-        let open_end = open_rel + gt_rel + 1;
-        let open_tag = &xml[open_rel..open_end];
-
-        let name = attribute(open_tag, "Name").or_else(|| attribute(open_tag, "name"));
-
-        let Some((text_end, next_from)) = find_element_span(xml, open_end, tag) else {
-            break;
-        };
-
-        if let Some(name) = name {
-            let text = xml[open_end..text_end].trim();
-            out.push((name, decode_xml_entities(text)));
-        }
-
-        search_from = next_from;
-    }
-
-    out
-}
-
-/// Locate the next `<tag` or `<p:tag` opening at or after `from`.
-fn find_element_open(xml: &str, from: usize, tag: &str) -> Option<usize> {
-    let mut best = None;
-    let mut cursor = from;
-
-    while cursor < xml.len() {
-        let rel = xml[cursor..].find('<')? + cursor;
-        let after = rel + 1;
-        let rest = &xml[after..];
-
-        // Strip an optional namespace prefix.
-        let (rest, _) = match rest.split_once(':') {
-            Some((prefix, tail)) if !prefix.contains([' ', '/', '>']) => (tail, prefix),
-            _ => (rest, ""),
-        };
-
-        if rest.starts_with(tag) {
-            let next = rest.as_bytes().get(tag.len()).copied();
-            if next.is_none_or(|b| b.is_ascii_whitespace() || b == b'>' || b == b'/') {
-                best = Some(after - 1);
-                break;
-            }
-        }
-        cursor = after;
-    }
-
-    best
-}
-
-/// Read `name="value"` (or `name='value'`) from a tag string.
-fn attribute(tag: &str, name: &str) -> Option<String> {
-    let idx = tag.find(name)?;
-    let after = &tag[idx + name.len()..];
-    let after = after.trim_start();
-    if !after.starts_with('=') {
-        return None;
-    }
-    let after = after[1..].trim_start();
-    let quote = after.chars().next()?;
-    if quote != '"' && quote != '\'' {
-        return None;
-    }
-    let inner = &after[quote.len_utf8()..];
-    let end = inner.find(quote)?;
-    Some(inner[..end].to_string())
-}
-
-/// Return the text of the first element named `tag`.
-fn extract_first_text(xml: &str, tag: &str) -> Option<String> {
-    extract_all_text(xml, tag).into_iter().next()
-}
-
-/// Return the text of every element named `tag`, in document order.
-///
-/// Nested elements of the same name are handled correctly: the outermost
-/// match wins and its full inner XML (including nested tags) is returned.
-fn extract_all_text(xml: &str, tag: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut search_from = 0;
-
-    while let Some(open_rel) = find_element_open(xml, search_from, tag) {
-        // Skip closing tags — those are handled by the close-tag scan below.
-        if xml.as_bytes().get(open_rel + 1) == Some(&b'/') {
-            search_from = open_rel + 2;
-            continue;
-        }
-
-        let Some(gt_rel) = xml[open_rel..].find('>') else {
-            break;
-        };
-        let open_end = open_rel + gt_rel + 1;
-        let open_tag = &xml[open_rel..open_end];
-
-        // Self-closing elements carry no text.
-        if open_tag.trim_end().ends_with('/') {
-            search_from = open_end;
-            continue;
-        }
-
-        let Some((text_end, next_from)) = find_element_span(xml, open_end, tag) else {
-            break;
-        };
-
-        out.push(decode_xml_entities(xml[open_end..text_end].trim()));
-        search_from = next_from;
-    }
-
-    out
-}
-
-/// Given the index just past an element's opening `>`, return
-/// `(text_end, next_search_start)` where `text_end` is the index of the
-/// matching closing tag's `<` and `next_search_start` is just past that
-/// closing tag's `>`.
-///
-/// Tracks nesting depth so that `<a><a>x</a></a>` yields `x` for the inner
-/// element and the full inner XML for the outer one.
-fn find_element_span(xml: &str, from: usize, tag: &str) -> Option<(usize, usize)> {
-    let mut cursor = from;
-    let mut depth = 1u32;
-
-    while cursor < xml.len() {
-        let rel = xml[cursor..].find('<')? + cursor;
-        let after = rel + 1;
-        let is_close = xml.as_bytes().get(after) == Some(&b'/');
-        let name_start = if is_close { after + 1 } else { after };
-        let rest = &xml[name_start..];
-
-        // Strip an optional namespace prefix such as `n:` or `s:`.
-        let local = match rest.split_once(':') {
-            Some((prefix, tail))
-                if !prefix.is_empty() && !prefix.contains([' ', '/', '>', '\t', '\r', '\n']) =>
-            {
-                tail
-            }
-            _ => rest,
-        };
-
-        let matches = local.starts_with(tag)
-            && local
-                .as_bytes()
-                .get(tag.len())
-                .is_none_or(|b| b.is_ascii_whitespace() || *b == b'>');
-
-        if matches {
-            if is_close {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    // `rel` is the '<' of the matching closing tag.
-                    let gt = xml[name_start..].find('>')?;
-                    return Some((rel, name_start + gt + 1));
-                }
-            } else {
-                depth += 1;
-            }
-        }
-
-        cursor = after;
-    }
-
-    None
-}
-
-/// Decode the five predefined XML entities plus numeric character references.
-fn decode_xml_entities(input: &str) -> String {
-    if !input.contains('&') {
-        return input.to_string();
-    }
-
-    let mut out = String::with_capacity(input.len());
-    let mut rest = input;
-
-    while let Some(idx) = rest.find('&') {
-        out.push_str(&rest[..idx]);
-        let after = &rest[idx..];
-        let Some(end) = after.find(';') else {
-            out.push_str(after);
-            return out;
-        };
-        let entity = &after[1..end];
-
-        match entity {
-            "amp" => out.push('&'),
-            "lt" => out.push('<'),
-            "gt" => out.push('>'),
-            "quot" => out.push('"'),
-            "apos" => out.push('\''),
-            _ => {
-                if let Some(hex) = entity
-                    .strip_prefix("#x")
-                    .or_else(|| entity.strip_prefix("#X"))
-                {
-                    if let Ok(cp) = u32::from_str_radix(hex, 16) {
-                        if let Some(ch) = char::from_u32(cp) {
-                            out.push(ch);
-                        }
-                    }
-                } else if let Some(dec) = entity.strip_prefix('#') {
-                    if let Ok(cp) = dec.parse::<u32>() {
-                        if let Some(ch) = char::from_u32(cp) {
-                            out.push(ch);
-                        }
-                    }
-                } else {
-                    out.push_str(&after[..=end]);
-                }
-            }
-        }
-
-        rest = &after[end + 1..];
-    }
-
-    out.push_str(rest);
-    out
-}
-
-/// Extract a human-readable message from a SOAP fault, if present.
-///
-/// Prefers the deepest `<Text>` / `<faultstring>` value so that wrapping
-/// elements such as `<Reason>` do not leak their nested XML into the message.
-#[must_use]
 /// Whether a SOAP fault string represents a transient device-side condition
 /// worth retrying (as opposed to a permanent error like bad credentials).
 fn is_transient_fault(fault: &str) -> bool {
@@ -835,20 +645,7 @@ fn is_transient_fault(fault: &str) -> bool {
 
 #[must_use]
 pub fn extract_fault(xml: &str) -> Option<String> {
-    if !xml.contains("Fault") {
-        return None;
-    }
-
-    let candidates = ["Text", "faultstring", "Reason", "Subcode"];
-    for tag in candidates {
-        let values = extract_all_text(xml, tag);
-        // The innermost match is the last one found in document order.
-        if let Some(last) = values.into_iter().rev().find(|v| !v.trim().is_empty()) {
-            return Some(last);
-        }
-    }
-
-    Some("Unknown SOAP fault".to_string())
+    xml::fault(xml)
 }
 
 // ============================================================================
@@ -879,40 +676,26 @@ fn response_cert_fingerprint(response: &reqwest::Response) -> Option<String> {
 /// How strictly the TLS layer should validate the device certificate.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum CertPolicy {
-    /// Accept any certificate, including self-signed and expired ones.
-    ///
-    /// This mirrors the historical behavior of AMT clients talking to devices
-    /// with factory self-signed certificates. It provides **no** protection
-    /// against man-in-the-middle attacks and should only be used when the
-    /// caller has explicitly opted in.
-    AcceptInvalid,
     /// Validate the certificate chain against the system trust store.
     ///
-    /// Fails for the factory self-signed certificates AMT devices ship with;
-    /// pair this with [`CertPolicy::Pin`] once the device certificate is
-    /// trusted or pinned.
     #[default]
     SystemTrust,
-    /// Validate the certificate chain against the system trust store **and**
-    /// require the leaf certificate's SHA-256 fingerprint to match the pinned
-    /// value. The pin is enforced after every response — a mismatch aborts the
-    /// request with [`AmtError::CertPinMismatch`].
-    Pin(String),
     /// Accept any certificate chain, but require the leaf certificate's
     /// SHA-256 fingerprint to match the pinned value.
     ///
     /// This is the right policy for AMT devices with factory self-signed
     /// certificates that have been pinned out-of-band: the chain cannot be
     /// validated, but the pin still prevents man-in-the-middle attacks. The
-    /// pin is enforced after every response — a mismatch aborts the request
+    /// pin is enforced during each handshake and checked again on every response — a mismatch aborts the request
     /// with [`AmtError::CertPinMismatch`].
     PinOnly(String),
 }
 
 /// An authenticated WS-MAN session against a single AMT device.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AmtWsmanClient {
     host: String,
+    endpoint: reqwest::Url,
     port: u16,
     use_tls: bool,
     username: String,
@@ -942,14 +725,59 @@ pub fn is_power_action(action: &str, resource: &str, body: &str) -> bool {
                 || body.contains("powerstate")))
 }
 
+/// Normalize the host for both saved-device comparisons and URL construction.
+///
+/// # Errors
+/// Rejects invalid hostnames and ambiguous addresses.
+pub fn device_host(host: &str) -> Result<String, AmtError> {
+    crate::utils::sanitize_host(host).ok_or_else(|| AmtError::NotAmt("Invalid device host".into()))
+}
+
+#[must_use]
+pub fn management_port(port: u16, use_tls: bool) -> u16 {
+    if port != 0 {
+        port
+    } else if use_tls {
+        16993
+    } else {
+        16992
+    }
+}
+
+fn url_host(host: &str) -> String {
+    if host.contains(':') {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    }
+}
+
+/// Observe the leaf certificate without completing TLS or sending HTTP.
+///
+/// # Errors
+/// Rejects invalid hosts and missing peer certificates or a failed connection.
+pub async fn observe_device_certificate(host: &str, port: u16) -> Result<String, AmtError> {
+    let host = device_host(host)?;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        crate::sol::observe_leaf(&host, management_port(port, true)),
+    )
+    .await
+    .map_err(|_| AmtError::Auth("Device certificate probe timed out".into()))?
+}
+
 impl AmtWsmanClient {
-    /// Create a client for `host:port` that accepts any certificate.
+    /// Use the system trust store for TLS. Application device paths use `approved`.
     ///
-    /// AMT devices ship self-signed certificates by default, so this keeps
-    /// out-of-the-box connectivity working. Use [`Self::with_cert_policy`] to
-    /// enforce system-trust validation or certificate pinning.
-    #[must_use]
-    pub fn new(host: &str, port: u16, username: &str, password: &str, use_tls: bool) -> Self {
+    /// # Errors
+    /// Rejects invalid hosts and client initialization failures.
+    pub fn new(
+        host: &str,
+        port: u16,
+        username: &str,
+        password: &str,
+        use_tls: bool,
+    ) -> Result<Self, AmtError> {
         Self::with_cert_policy(
             host,
             port,
@@ -960,10 +788,37 @@ impl AmtWsmanClient {
         )
     }
 
+    /// The certificate observed during enrollment is not approval. Only the
+    /// previously approved fingerprint can authorize authenticated TLS traffic.
+    ///
+    /// # Errors
+    /// Rejects missing or inconsistent trust settings before device I/O.
+    pub fn approved(
+        host: &str,
+        port: u16,
+        username: &str,
+        password: &str,
+        use_tls: bool,
+        pin: Option<&str>,
+    ) -> Result<Self, AmtError> {
+        let policy = match (use_tls, pin) {
+            (true, Some(value)) => CertPolicy::PinOnly(value.to_owned()),
+            (false, None) => CertPolicy::SystemTrust,
+            _ => {
+                return Err(AmtError::Auth(
+                    "Verify the device transport and certificate first".into(),
+                ))
+            }
+        };
+        Self::with_cert_policy(host, port, username, password, use_tls, policy)
+    }
+
     /// Create a client with an explicit certificate validation policy.
     ///
     /// See [`CertPolicy`] for the available strictness levels.
-    #[must_use]
+    ///
+    /// # Errors
+    /// Returns an error if the host, certificate policy or client builder is invalid.
     pub fn with_cert_policy(
         host: &str,
         port: u16,
@@ -971,8 +826,18 @@ impl AmtWsmanClient {
         password: &str,
         use_tls: bool,
         cert_policy: CertPolicy,
-    ) -> Self {
+    ) -> Result<Self, AmtError> {
+        let host = device_host(host)?;
+        let port = management_port(port, use_tls);
+        // Build the only permitted request URL before storing credentials.
+        let scheme = if use_tls { "https" } else { "http" };
+        let endpoint = reqwest::Url::parse(&format!(
+            "{scheme}://{}:{port}{WSMAN_PATH}",
+            url_host(&host)
+        ))
+        .map_err(|_| AmtError::NotAmt("Invalid management endpoint".into()))?;
         let mut builder = Client::builder()
+            .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(std::time::Duration::from_secs(65))
             // AMT firmware intermittently rejects requests that reuse a pooled
@@ -991,22 +856,21 @@ impl AmtWsmanClient {
                     .chars()
                     .filter(|c| *c != ':' && !c.is_whitespace())
                     .collect();
-                if let Ok(config) = crate::sol::build_tls_config(Some(&normalized)) {
-                    builder = builder.use_preconfigured_tls((*config).clone());
-                }
+                let config = crate::sol::build_tls_config(Some(&normalized))?;
+                builder = builder.use_preconfigured_tls((*config).clone());
                 CertPolicy::PinOnly(normalized)
             }
-            CertPolicy::AcceptInvalid => {
-                builder = builder.danger_accept_invalid_certs(true);
-                CertPolicy::AcceptInvalid
+            CertPolicy::PinOnly(_) => {
+                return Err(AmtError::Auth("A pinned device requires TLS".into()))
             }
-            policy => policy,
+            CertPolicy::SystemTrust => CertPolicy::SystemTrust,
         };
 
-        let client = builder.build().unwrap_or_default();
+        let client = builder.build()?;
 
-        Self {
-            host: host.to_string(),
+        Ok(Self {
+            host,
+            endpoint,
             port,
             use_tls,
             username: username.to_string(),
@@ -1016,14 +880,14 @@ impl AmtWsmanClient {
             nonce_count: 0,
             cert_policy,
             captured_fingerprint: Arc::new(Mutex::new(None)),
-        }
+        })
     }
 
     /// Base URL of the device's WS-MAN endpoint.
     #[must_use]
     pub fn base_url(&self) -> String {
-        let scheme = if self.use_tls { "https" } else { "http" };
-        format!("{scheme}://{}:{}", self.host, self.port)
+        let scheme = self.endpoint.scheme();
+        format!("{scheme}://{}:{}", url_host(&self.host), self.port)
     }
 
     /// SHA-256 fingerprint (hex) captured from the most recent TLS response.
@@ -1033,6 +897,10 @@ impl AmtWsmanClient {
             .lock()
             .ok()
             .and_then(|guard| guard.clone())
+    }
+
+    pub(crate) fn port(&self) -> u16 {
+        self.port
     }
 
     /// Username this client authenticates as.
@@ -1047,7 +915,7 @@ impl AmtWsmanClient {
     /// not in use. Returns `Ok(())` if verification passes, or
     /// [`AmtError::CertPinMismatch`] describing the mismatch.
     fn verify_certificate_pin(&self) -> Result<(), AmtError> {
-        let (CertPolicy::Pin(expected) | CertPolicy::PinOnly(expected)) = &self.cert_policy else {
+        let CertPolicy::PinOnly(expected) = &self.cert_policy else {
             return Ok(());
         };
 
@@ -1058,10 +926,7 @@ impl AmtWsmanClient {
             .and_then(|guard| guard.clone());
 
         match captured {
-            Some(actual) if actual.eq_ignore_ascii_case(expected) => {
-                log::debug!("Certificate pin verified for {}: {actual}", self.host);
-                Ok(())
-            }
+            Some(actual) if actual.eq_ignore_ascii_case(expected) => Ok(()),
             Some(actual) => Err(AmtError::CertPinMismatch {
                 expected: expected.clone(),
                 actual,
@@ -1116,11 +981,7 @@ impl AmtWsmanClient {
                 return Ok(response);
             }
 
-            log::debug!(
-                "Transient WS-MAN fault from {} (attempt {}): {fault}",
-                self.host,
-                attempt + 1
-            );
+            log::debug!("Retrying transient WS-MAN fault (attempt {})", attempt + 1);
             last_fault = fault;
             tokio::time::sleep(std::time::Duration::from_millis(250)).await;
         }
@@ -1133,20 +994,19 @@ impl AmtWsmanClient {
         &mut self,
         soap: &SoapRequest,
     ) -> Result<SoapResponse, AmtError> {
-        let url = format!("{}{WSMAN_PATH}", self.base_url());
-        let envelope = soap.to_envelope();
+        let envelope = soap.checked_envelope()?;
 
         // Challenge with a read so a power write goes on the wire once.
         let power = is_power_action(&soap.action, &soap.resource_uri, &soap.body_xml);
         let mut response = if power {
-            let probe = SoapRequest::new("Get", &soap.resource_uri).to_envelope();
-            let challenge = self.post_raw(&url, &probe, None).await?;
+            let probe = SoapRequest::new("Get", &soap.resource_uri).checked_envelope()?;
+            let challenge = self.post_raw(&probe, None).await?;
             if challenge.status().as_u16() != 401 {
                 return Err(AmtError::NotAmt("Expected a Digest challenge".into()));
             }
             challenge
         } else {
-            self.post_raw(&url, &envelope, None).await?
+            self.post_raw(&envelope, None).await?
         };
 
         if response.status().as_u16() == 401 {
@@ -1162,14 +1022,13 @@ impl AmtWsmanClient {
                 ));
             };
 
-            let challenge = parse_digest_challenge(&header).ok_or_else(|| {
-                AmtError::Auth(format!("Unsupported authentication challenge: {header}"))
-            })?;
+            let challenge = parse_digest_challenge(&header)
+                .ok_or_else(|| AmtError::Auth("Unsupported authentication challenge".into()))?;
 
             let auth = self.authorize("POST", WSMAN_PATH, &challenge);
             self.challenge = Some(challenge);
 
-            response = self.post_raw(&url, &envelope, Some(auth.as_str())).await?;
+            response = self.post_raw(&envelope, Some(auth.as_str())).await?;
 
             // Retry once more if the nonce went stale between attempts.
             if !power && response.status().as_u16() == 401 {
@@ -1180,31 +1039,30 @@ impl AmtWsmanClient {
                     .map(str::to_string)
                 {
                     let challenge = parse_digest_challenge(&header).ok_or_else(|| {
-                        AmtError::Auth(format!("Unsupported authentication challenge: {header}"))
+                        AmtError::Auth("Unsupported authentication challenge".into())
                     })?;
-                    let stale = challenge.stale;
-                    let auth = self.authorize("POST", WSMAN_PATH, &challenge);
-                    self.challenge = Some(challenge);
-
-                    response = self.post_raw(&url, &envelope, Some(auth.as_str())).await?;
-
-                    if stale {
-                        log::debug!("Refreshed stale digest nonce for {}", self.host);
+                    if challenge.stale {
+                        let auth = self.authorize("POST", WSMAN_PATH, &challenge);
+                        self.challenge = Some(challenge);
+                        response = self.post_raw(&envelope, Some(auth.as_str())).await?;
                     }
                 }
             }
         }
 
         let status = response.status().as_u16();
-        let body = response.text().await.map_err(AmtError::Network)?;
+        let body = xml::read(response).await?;
 
-        if status == 401 {
+        if matches!(status, 401 | 403) {
             return Err(AmtError::Auth(
                 "WS-MAN authentication failed — check username and password".to_string(),
             ));
         }
 
         let fault = extract_fault(&body);
+        if !(200..300).contains(&status) && fault.is_none() {
+            return Err(AmtError::NotAmt(format!("Unexpected HTTP status {status}")));
+        }
         Ok(SoapResponse {
             xml: body,
             fault,
@@ -1229,50 +1087,30 @@ impl AmtWsmanClient {
     /// Enumerate a resource and follow up with Pull requests until the full
     /// item set is returned.
     ///
-    /// AMT firmware answers `Enumerate` with only an `EnumerationContext`;
-    /// the instances themselves arrive via WS-Enumeration `Pull`. This method
-    /// performs both steps and returns the final `PullResponse`, whose XML
-    /// contains the `<Items>` payload. If the device answers the initial
-    /// Enumerate with items inline (some firmware revisions do), that
-    /// response is returned unchanged.
+    /// Follow the current context. Keep inline items and reject incomplete
+    /// results if a sequence stalls or exceeds the page or byte budget.
     ///
     /// # Errors
     ///
-    /// Propagates [`Self::request`] errors plus [`AmtError::Soap`] on fault.
+    /// Returns transport, XML, budget and SOAP errors without partial results.
     pub async fn enumerate_all(&mut self, resource_uri: &str) -> Result<SoapResponse, AmtError> {
         let first = self.enumerate(resource_uri).await?;
-
-        let Some(context) = first.find_text("EnumerationContext") else {
-            // No context means the items were already included inline.
+        let mut pages = xml::Enumeration::default();
+        let Some(mut token) = pages.push(&first)? else {
             return Ok(first);
         };
-
-        let mut xml = String::new();
-        let mut end_of_sequence = false;
-        while !end_of_sequence {
+        loop {
             let body = format!(
-                r#"<e:Pull xmlns:e="{enum_ns}"><e:EnumerationContext>{context}</e:EnumerationContext><e:MaxElements>32</e:MaxElements></e:Pull>"#,
-                enum_ns = ENUMERATION_NS,
-                context = escape_xml(&context),
+                r#"<e:Pull xmlns:e="{ENUMERATION_NS}"><e:EnumerationContext>{}</e:EnumerationContext><e:MaxElements>32</e:MaxElements></e:Pull>"#,
+                escape_xml(&token),
             );
             let soap = SoapRequest::new("Pull", resource_uri).with_body(body);
-            let resp = self.request(&soap).await?;
-            if let Some(fault) = resp.fault.clone() {
-                return Err(AmtError::Soap(fault));
-            }
-            xml.push_str(&resp.xml);
-            end_of_sequence = resp.find_text("EndOfSequence").is_some();
-            if !end_of_sequence && resp.find_text("EnumerationContext").is_none() {
-                // Device ended the sequence without an explicit marker.
-                break;
-            }
+            let response = self.request(&soap).await?;
+            let Some(next) = pages.push(&response)? else {
+                return pages.finish();
+            };
+            token = next;
         }
-
-        Ok(SoapResponse {
-            xml,
-            fault: None,
-            status: 200,
-        })
     }
 
     /// Get a single resource instance identified by `selectors`.
@@ -1317,6 +1155,13 @@ impl AmtWsmanClient {
 
     /// Sign a request using the currently cached challenge.
     fn authorize(&mut self, method: &str, uri: &str, challenge: &DigestChallenge) -> String {
+        if self
+            .challenge
+            .as_ref()
+            .is_none_or(|previous| previous.nonce != challenge.nonce)
+        {
+            self.nonce_count = 0;
+        }
         self.nonce_count += 1;
         // The `Digest` scheme token is mandatory in the Authorization header.
         format!(
@@ -1335,13 +1180,12 @@ impl AmtWsmanClient {
 
     async fn post_raw(
         &self,
-        url: &str,
         envelope: &str,
         authorization: Option<&str>,
     ) -> Result<reqwest::Response, AmtError> {
         let mut builder = self
             .client
-            .post(url)
+            .post(self.endpoint.clone())
             .header(CONTENT_TYPE, "application/soap+xml; charset=utf-8");
 
         if let Some(auth) = authorization {
@@ -1350,11 +1194,16 @@ impl AmtWsmanClient {
 
         let response = builder.body(envelope.to_string()).send().await?;
 
+        self.record_certificate(&response)?;
+        Ok(response)
+    }
+
+    fn record_certificate(&self, response: &reqwest::Response) -> Result<(), AmtError> {
         // Capture the peer certificate fingerprint and enforce pinning on
         // every TLS response before any body bytes are consumed. The check is
         // driven by the policy, not by `use_tls`, so a pinned client can never
         // silently succeed over a transport without an observable certificate.
-        match response_cert_fingerprint(&response) {
+        match response_cert_fingerprint(response) {
             Some(fingerprint) => {
                 if let Ok(mut captured) = self.captured_fingerprint.lock() {
                     *captured = Some(fingerprint.clone());
@@ -1363,24 +1212,13 @@ impl AmtWsmanClient {
             }
             // Pinned policy but no observable certificate — refuse rather
             // than silently pass.
-            None if matches!(
-                self.cert_policy,
-                CertPolicy::Pin(_) | CertPolicy::PinOnly(_)
-            ) =>
-            {
-                let expected = match &self.cert_policy {
-                    CertPolicy::Pin(pin) | CertPolicy::PinOnly(pin) => pin.clone(),
-                    _ => String::new(),
-                };
-                return Err(AmtError::CertPinMismatch {
-                    expected,
-                    actual: "<no certificate observed>".to_string(),
-                });
+            None if self.use_tls => {
+                return Err(AmtError::Auth("Peer certificate unavailable".into()))
             }
             None => {}
         }
 
-        Ok(response)
+        Ok(())
     }
 }
 
@@ -1405,51 +1243,21 @@ pub async fn test_device_connection(
     username: &str,
     password: &str,
     use_tls: bool,
-    skip_cert_check: bool,
+    certificate_pin: Option<&str>,
 ) -> Result<DeviceInfo, AmtError> {
-    let resolved_port = if port == 0 {
-        if use_tls {
-            16993
-        } else {
-            16992
-        }
-    } else {
-        port
-    };
-
-    // Certificate policy: when the caller asks to skip certificate checks we
-    // accept any certificate (AMT devices ship self-signed certs by default);
-    // otherwise the chain is validated against the system trust store.
-    let cert_policy = if skip_cert_check {
-        CertPolicy::AcceptInvalid
-    } else {
-        CertPolicy::SystemTrust
-    };
-    let mut client = AmtWsmanClient::with_cert_policy(
-        host,
-        resolved_port,
-        username,
-        password,
-        use_tls,
-        cert_policy,
-    );
+    let mut client =
+        AmtWsmanClient::approved(host, port, username, password, use_tls, certificate_pin)?;
+    let resolved_port = client.port;
 
     // Step 1: confirm the endpoint presents a Digest challenge.
-    let url = format!("{}{WSMAN_PATH}", client.base_url());
     let probe = client
         .client
-        .get(&url)
+        .get(client.endpoint.clone())
         .send()
         .await
         .map_err(AmtError::Network)?;
 
-    // Capture the device certificate fingerprint for pin/trust-on-first-use.
-    if let Some(fingerprint) = response_cert_fingerprint(&probe) {
-        if let Ok(mut captured) = client.captured_fingerprint.lock() {
-            *captured = Some(fingerprint.clone());
-        }
-        log::debug!("Device {host} certificate fingerprint: {fingerprint}");
-    }
+    client.record_certificate(&probe)?;
 
     if probe.status().as_u16() != 401 {
         return Err(AmtError::NotAmt(format!(
@@ -1466,7 +1274,7 @@ pub async fn test_device_connection(
         .ok_or_else(|| AmtError::NotAmt("No WWW-Authenticate header".to_string()))?;
 
     let _challenge = parse_digest_challenge(&challenge_header)
-        .ok_or_else(|| AmtError::NotAmt(format!("Non-Digest challenge: {challenge_header}")))?;
+        .ok_or_else(|| AmtError::NotAmt("Expected a Digest challenge".into()))?;
 
     // Step 2: gather identity fields from the resources current AMT firmware
     // actually exposes (setup service, software identity, ethernet settings).
@@ -1559,8 +1367,8 @@ async fn read_device_info(client: &mut AmtWsmanClient, host: &str) -> Result<Pro
                 info.mode = mode;
             }
         }
-        Err(err @ AmtError::Auth(_)) => return Err(err),
-        Err(err) => log::warn!("Setup service enumeration failed for {host}: {err}"),
+        Err(AmtError::Soap(_)) => log::debug!("Optional device resource unavailable on {host}"),
+        Err(err) => return Err(err),
     }
 
     // Software identity: firmware version (InstanceID "AMT").
@@ -1572,7 +1380,8 @@ async fn read_device_info(client: &mut AmtWsmanClient, host: &str) -> Result<Pro
                 info.version.clone_from(version);
             }
         }
-        Err(err) => log::warn!("Software identity enumeration failed for {host}: {err}"),
+        Err(AmtError::Soap(_)) => log::debug!("Optional device resource unavailable on {host}"),
+        Err(err) => return Err(err),
     }
 
     // Ethernet port settings: MAC address.
@@ -1582,7 +1391,8 @@ async fn read_device_info(client: &mut AmtWsmanClient, host: &str) -> Result<Pro
                 info.mac_address = mac;
             }
         }
-        Err(err) => log::warn!("Ethernet port enumeration failed for {host}: {err}"),
+        Err(AmtError::Soap(_)) => log::debug!("Optional device resource unavailable on {host}"),
+        Err(err) => return Err(err),
     }
 
     // Computer system: host GUID via OtherIdentifyingInfo (hex-encoded),
@@ -1593,7 +1403,8 @@ async fn read_device_info(client: &mut AmtWsmanClient, host: &str) -> Result<Pro
                 info.uuid = guid;
             }
         }
-        Err(err) => log::warn!("Computer system enumeration failed for {host}: {err}"),
+        Err(AmtError::Soap(_)) => log::debug!("Optional device resource unavailable on {host}"),
+        Err(err) => return Err(err),
     }
 
     Ok(info)
@@ -1637,36 +1448,13 @@ fn normalize_status(raw: &str) -> String {
 /// WS-MAN errors from the `RequestState` invocation.
 pub async fn start_serial(
     device_id: &str,
-    host: &str,
-    port: u16,
-    username: &str,
-    password: &str,
+    client: &mut AmtWsmanClient,
     baud_rate: u32,
 ) -> Result<crate::api::SerialSession, AmtError> {
     validate_baud_rate(baud_rate)?;
 
-    let use_tls = port == 16993;
-    let mut client = AmtWsmanClient::new(host, port, username, password, use_tls);
-
     // RequestState with MuxInstanceType=CIRA (SOL) and MuxTypeEnum=COM2.
-    let body = format!(
-        concat!(
-            "<e:RequestState>",
-            "<w:SelectorSet>",
-            "<w:Selector Name=\"MuxInstanceType\">CIRA</w:Selector>",
-            "<w:Selector Name=\"MuxTypeEnum\">COM2</w:Selector>",
-            "</w:SelectorSet>",
-            "<InputData><RS232Config>",
-            "<BaudRate>{baud_rate}</BaudRate>",
-            "<DataBits>8</DataBits>",
-            "<Parity>None</Parity>",
-            "<StopBits>1</StopBits>",
-            "<FifoEnabled>true</FifoEnabled>",
-            "</RS232Config></InputData>",
-            "</e:RequestState>"
-        ),
-        baud_rate = baud_rate,
-    );
+    let body = serial_start_body(baud_rate);
 
     let response = client
         .invoke("RequestState", REDIRECTION_SERVICE_URI, &body)
@@ -1689,31 +1477,44 @@ pub async fn start_serial(
 /// # Errors
 ///
 /// Propagates WS-MAN errors from the `EndSession` invocation.
-pub async fn end_serial(
-    host: &str,
-    port: u16,
-    username: &str,
-    password: &str,
-    session_id: &str,
-) -> Result<(), AmtError> {
-    let use_tls = port == 16993;
-    let mut client = AmtWsmanClient::new(host, port, username, password, use_tls);
-
+pub async fn end_serial(client: &mut AmtWsmanClient, session_id: &str) -> Result<(), AmtError> {
     let body = format!(
-        concat!(
-            "<e:EndSession>",
-            "<w:SelectorSet>",
-            "<w:Selector Name=\"SessionIdentification\">{id}</w:Selector>",
-            "</w:SelectorSet>",
-            "</e:EndSession>"
-        ),
-        id = escape_xml(session_id),
+        concat!("<e:EndSession>", "{}", "</e:EndSession>"),
+        serial_selector(session_id),
     );
 
     client
         .invoke("EndSession", REDIRECTION_SERVICE_URI, &body)
         .await?;
     Ok(())
+}
+
+fn serial_start_body(baud_rate: u32) -> String {
+    format!(
+        concat!(
+            "<e:RequestState>",
+            "<w:SelectorSet>",
+            "<w:Selector Name=\"MuxInstanceType\">CIRA</w:Selector>",
+            "<w:Selector Name=\"MuxTypeEnum\">COM2</w:Selector>",
+            "</w:SelectorSet>",
+            "<InputData><RS232Config>",
+            "<BaudRate>{baud_rate}</BaudRate>",
+            "<DataBits>8</DataBits>",
+            "<Parity>None</Parity>",
+            "<StopBits>1</StopBits>",
+            "<FifoEnabled>true</FifoEnabled>",
+            "</RS232Config></InputData>",
+            "</e:RequestState>"
+        ),
+        baud_rate = baud_rate,
+    )
+}
+
+fn serial_selector(session_id: &str) -> String {
+    format!(
+        r#"<w:SelectorSet><w:Selector Name="SessionIdentification">{}</w:Selector></w:SelectorSet>"#,
+        escape_xml(session_id)
+    )
 }
 
 /// Reject baud rates outside the range RS-232 supports.
@@ -1736,6 +1537,9 @@ fn validate_baud_rate(baud: u32) -> Result<(), AmtError> {
 /// Errors produced by the WS-MAN layer.
 #[derive(Debug, thiserror::Error)]
 pub enum AmtError {
+    /// Malformed or incomplete XML, or a response outside the supported limits.
+    #[error("Invalid or incomplete WS-MAN XML, or response limit exceeded")]
+    InvalidXml,
     /// Transport-level failure talking to the device.
     #[error("Network error: {0}")]
     Network(#[from] reqwest::Error),
@@ -1935,7 +1739,7 @@ mod tests {
 
     #[test]
     fn extracts_text_and_selectors_from_response() {
-        let xml = r#"<?xml version="1.0"?><s:Envelope><s:Body>
+        let xml = r#"<?xml version="1.0"?><s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:n="urn:device" xmlns:e="urn:enum"><s:Body>
             <e:EnumerateResponse>
               <e:EnumerationContext>ctx-1</e:EnumerationContext>
               <Items>
@@ -1970,8 +1774,43 @@ mod tests {
     }
 
     #[test]
+    fn serial_envelopes_bind_namespaces_and_escape_identifiers() {
+        let id = "<&'quoted>";
+        for (action, body) in [
+            ("RequestState", serial_start_body(9600)),
+            (
+                "EndSession",
+                format!("<e:EndSession>{}</e:EndSession>", serial_selector(id)),
+            ),
+        ] {
+            let request = SoapRequest::new(action, REDIRECTION_SERVICE_URI).with_body(body);
+            let envelope = request.checked_envelope().unwrap();
+            let doc = xml::parse(&envelope).unwrap();
+            assert!(doc
+                .descendants()
+                .any(|n| n.has_tag_name((REDIRECTION_SERVICE_URI, action))));
+            assert!(doc.descendants().any(|n| n.has_tag_name((WSA_NS, "Action"))
+                && n.text() == Some(action_uri(action).as_str())));
+            if action == "EndSession" {
+                assert!(doc
+                    .descendants()
+                    .any(|n| n.has_tag_name((WSMAN_NS, "Selector")) && n.text() == Some(id)));
+            }
+        }
+        for action in ["", "not valid", "1bad", "x:y", "bad/thing", "<tag>"] {
+            assert!(SoapRequest::new(action, "urn:test")
+                .checked_envelope()
+                .is_err());
+        }
+        assert!(SoapRequest::new("Get", "urn:test")
+            .with_body("<unknown:Tag/>")
+            .checked_envelope()
+            .is_err());
+    }
+
+    #[test]
     fn detects_soap_fault() {
-        let xml = "<s:Envelope><s:Body><s:Fault><s:Reason><s:Text>Access Denied</s:Text></s:Reason></s:Fault></s:Body></s:Envelope>";
+        let xml = "<s:Envelope xmlns:s='http://www.w3.org/2003/05/soap-envelope'><s:Body><s:Fault><s:Reason><s:Text>Access Denied</s:Text></s:Reason></s:Fault></s:Body></s:Envelope>";
         let response = SoapResponse {
             xml: xml.to_string(),
             fault: extract_fault(xml),
@@ -2001,140 +1840,101 @@ mod tests {
 
     #[test]
     fn decodes_xml_entities() {
-        assert_eq!(decode_xml_entities("a &amp; b &lt;c&gt;"), "a & b <c>");
-        assert_eq!(decode_xml_entities("&#65;&#x42;"), "AB");
+        assert_eq!(
+            xml::texts("<T>a &amp; b &lt;c&gt; &#65;&#x42;</T>", "T"),
+            ["a & b <c> AB"]
+        );
+    }
+
+    fn fixture_password() -> String {
+        Uuid::new_v4().to_string()
+    }
+
+    #[test]
+    fn digest_requires_supported_parameters_and_counts_per_nonce() {
+        assert!(parse_digest_challenge(r#"Digest nonce="a", algorithm=other"#).is_none());
+        assert!(parse_digest_challenge(r#"Digest nonce="a", qop="auth-int""#).is_none());
+        let initial = parse_digest_challenge(
+            r#"Digest realm = "a,b", nonce= "a", qop="auth", algorithm="SHA-256""#,
+        )
+        .unwrap();
+        assert_eq!(initial.realm, "a,b");
+        let mut client =
+            AmtWsmanClient::new("localhost", 0, "admin", &fixture_password(), false).unwrap();
+        assert!(client
+            .authorize("POST", "/wsman", &initial)
+            .contains("nc=00000001"));
+        client.challenge = Some(initial.clone());
+        assert!(client
+            .authorize("POST", "/wsman", &initial)
+            .contains("nc=00000002"));
+        let changed = DigestChallenge {
+            nonce: Uuid::new_v4().to_string(),
+            ..initial
+        };
+        assert!(client
+            .authorize("POST", "/wsman", &changed)
+            .contains("nc=00000001"));
     }
 
     #[test]
     fn base_url_respects_tls_flag() {
-        let plain = AmtWsmanClient::new("10.0.0.5", 16992, "admin", "p", false);
+        let plain =
+            AmtWsmanClient::new("10.0.0.5", 16992, "admin", &fixture_password(), false).unwrap();
         assert_eq!(plain.base_url(), "http://10.0.0.5:16992");
 
-        let tls = AmtWsmanClient::new("10.0.0.5", 16993, "admin", "p", true);
+        let tls =
+            AmtWsmanClient::new("10.0.0.5", 16993, "admin", &fixture_password(), true).unwrap();
         assert_eq!(tls.base_url(), "https://10.0.0.5:16993");
+    }
+
+    #[test]
+    fn endpoint_is_independent_of_credentials() {
+        let password = fixture_password();
+        let client =
+            AmtWsmanClient::new("[::1]", 443, "user@example.com", &password, true).unwrap();
+        assert_eq!(client.endpoint.as_str(), "https://[::1]/wsman");
+        assert_eq!(client.base_url(), "https://[::1]:443");
+        assert_eq!(client.endpoint.username(), "");
+        assert!(client.endpoint.password().is_none());
     }
 
     #[test]
     fn default_cert_policy_uses_system_trust() {
         assert_eq!(CertPolicy::default(), CertPolicy::SystemTrust);
-        let client = AmtWsmanClient::new("10.0.0.5", 16993, "admin", "p", true);
+        let client =
+            AmtWsmanClient::new("10.0.0.5", 16993, "admin", &fixture_password(), true).unwrap();
         assert_eq!(client.cert_policy, CertPolicy::SystemTrust);
         assert!(client.captured_fingerprint().is_none());
     }
 
     #[test]
-    fn pin_policy_is_preserved_on_client() {
-        let client = AmtWsmanClient::with_cert_policy(
-            "10.0.0.5",
-            16993,
-            "admin",
-            "p",
-            true,
-            CertPolicy::Pin("aa".repeat(32)),
+    fn approved_client_requires_consistent_identity_before_io() {
+        let password = fixture_password();
+        let pin = "AB:".repeat(31) + "AB";
+        for (tls, value) in [
+            (true, None),
+            (true, Some("bad")),
+            (false, Some(pin.as_str())),
+        ] {
+            assert!(AmtWsmanClient::approved("localhost", 0, "a", &password, tls, value).is_err());
+        }
+        let tls = AmtWsmanClient::approved("[::1]", 0, "a", &password, true, Some(&pin)).unwrap();
+        assert_eq!(tls.base_url(), "https://[::1]:16993");
+        assert_eq!(tls.cert_policy, CertPolicy::PinOnly("AB".repeat(32)));
+        assert_eq!(
+            AmtWsmanClient::approved("::1", 0, "a", &password, false, None)
+                .unwrap()
+                .base_url(),
+            "http://[::1]:16992"
         );
-        assert!(matches!(client.cert_policy, CertPolicy::Pin(_)));
-    }
-
-    #[test]
-    fn pin_only_policy_is_preserved_on_client() {
-        let client = AmtWsmanClient::with_cert_policy(
-            "10.0.0.5",
-            16993,
-            "admin",
-            "p",
-            true,
-            CertPolicy::PinOnly("bb".repeat(32)),
-        );
-        assert!(matches!(client.cert_policy, CertPolicy::PinOnly(_)));
-    }
-
-    #[tokio::test]
-    async fn pin_only_mismatch_aborts_request() {
-        // PinOnly must enforce the pin just like Pin: a plain-HTTP response
-        // carries no observable certificate, so the request must fail with
-        // CertPinMismatch rather than silently succeed.
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            use tokio::io::{AsyncReadExt, AsyncWriteExt};
-            if let Ok((mut stream, _)) = listener.accept().await {
-                let mut buf = [0u8; 4096];
-                let _ = stream.read(&mut buf).await;
-                let body = "<html></html>";
-                let _ = stream
-                    .write_all(
-                        format!(
-                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                            body.len()
-                        )
-                        .as_bytes(),
-                    )
-                    .await;
-            }
-        });
-
-        let mut client = AmtWsmanClient::with_cert_policy(
-            &addr.ip().to_string(),
-            addr.port(),
-            "admin",
-            "p",
-            false,
-            CertPolicy::PinOnly("00".repeat(32)),
-        );
-        let soap = SoapRequest::new("Enumerate", REDIRECTION_SERVICE_URI);
-        let err = client.request(&soap).await.unwrap_err();
         assert!(
-            matches!(err, AmtError::CertPinMismatch { .. }),
-            "expected CertPinMismatch, got {err:?}"
+            AmtWsmanClient::approved("user@host", 0, "a", &password, true, Some(&pin)).is_err()
         );
     }
 
     #[tokio::test]
-    async fn pin_mismatch_aborts_request() {
-        // A client configured with a pin talking to a plain-HTTP endpoint can
-        // never observe a server certificate, so the request must fail with
-        // CertPinMismatch instead of silently succeeding.
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            use tokio::io::{AsyncReadExt, AsyncWriteExt};
-            if let Ok((mut stream, _)) = listener.accept().await {
-                let mut buf = [0u8; 4096];
-                let _ = stream.read(&mut buf).await;
-                let body = "<html></html>";
-                let _ = stream
-                    .write_all(
-                        format!(
-                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                            body.len()
-                        )
-                        .as_bytes(),
-                    )
-                    .await;
-            }
-        });
-
-        // `use_tls` is false so the transport reaches the mock at all; the
-        // pin policy still requires an observable peer certificate, which a
-        // non-TLS response cannot provide.
-        let mut client = AmtWsmanClient::with_cert_policy(
-            &addr.ip().to_string(),
-            addr.port(),
-            "admin",
-            "p",
-            false,
-            CertPolicy::Pin("00".repeat(32)),
-        );
-        let soap = SoapRequest::new("Enumerate", REDIRECTION_SERVICE_URI);
-        let err = client.request(&soap).await.unwrap_err();
-        assert!(
-            matches!(err, AmtError::CertPinMismatch { .. }),
-            "expected CertPinMismatch, got {err:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn accept_invalid_policy_completes_digest_handshake() {
+    async fn plain_http_completes_digest_handshake() {
         // Sanity check that the digest handshake path still works end-to-end
         // against a local mock that challenges once and then accepts. The
         // mock reads requests until it has answered two, so connection
@@ -2177,8 +1977,14 @@ mod tests {
             }
         });
 
-        let mut client =
-            AmtWsmanClient::new(&addr.ip().to_string(), addr.port(), "admin", "p", false);
+        let mut client = AmtWsmanClient::new(
+            &addr.ip().to_string(),
+            addr.port(),
+            "admin",
+            &fixture_password(),
+            false,
+        )
+        .unwrap();
         let soap = SoapRequest::new("Enumerate", REDIRECTION_SERVICE_URI);
         let response = client.request(&soap).await.expect("request should succeed");
         assert!(response.is_success(), "status {}", response.status);

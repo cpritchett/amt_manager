@@ -35,5 +35,5 @@ for _ in {1..100}; do
   sleep 0.1
 done
 listening || { echo 'AMT simulator did not start' >&2; exit 1; }
-cargo test --locked --manifest-path rust-core/Cargo.toml --test amtsim -- --ignored
+AMTSIM_TEST_PASSWORD=password cargo test --locked --manifest-path rust-core/Cargo.toml --test amtsim -- --ignored
 flutter test --no-pub test/amtsim_capability_test.dart test/relay_identity_test.dart

@@ -19,6 +19,31 @@ static void first_frame_cb(MyApplication* self, FlView* view) {
   gtk_widget_show(gtk_widget_get_toplevel(GTK_WIDGET(view)));
 }
 
+// The Linux secure storage plugin can abort in native code when libsecret
+// opens a missing session bus. Report an error for every method in that
+// launch. Returning an empty key could trigger fresh credential creation.
+static void storage_unavailable(FlMethodChannel*, FlMethodCall* call, gpointer) {
+  fl_method_call_respond_error(call, "SessionBusUnavailable",
+                               "Restore the desktop session and restart.",
+                               nullptr, nullptr);
+}
+
+static void guard_secure_storage(FlView* view) {
+  g_autoptr(GDBusConnection) bus =
+      g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, nullptr);
+  if (bus != nullptr && !g_dbus_connection_is_closed(bus)) {
+    return;
+  }
+  // Register after the plugins so only this launch's unavailable keyring
+  // is replaced. Flutter's messenger retains the handler until shutdown.
+  g_autoptr(FlStandardMethodCodec) codec = fl_standard_method_codec_new();
+  g_autoptr(FlMethodChannel) channel = fl_method_channel_new(
+      fl_engine_get_binary_messenger(fl_view_get_engine(view)),
+      "plugins.it_nomads.com/flutter_secure_storage", FL_METHOD_CODEC(codec));
+  fl_method_channel_set_method_call_handler(channel, storage_unavailable,
+                                            nullptr, nullptr);
+}
+
 // Implements GApplication::activate.
 static void my_application_activate(GApplication* application) {
   MyApplication* self = MY_APPLICATION(application);
@@ -74,6 +99,7 @@ static void my_application_activate(GApplication* application) {
   gtk_widget_realize(GTK_WIDGET(view));
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
+  guard_secure_storage(view);
 
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }

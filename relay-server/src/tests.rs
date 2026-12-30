@@ -7,6 +7,8 @@ use tokio::{
 };
 use tokio_tungstenite::{connect_async, tungstenite::Message as Frame};
 
+mod enrollment;
+
 const TOKEN: &str = "fixture-only";
 const LIMIT: Duration = Duration::from_secs(10);
 
@@ -40,7 +42,8 @@ impl Lab {
         .with_no_client_auth()
         .with_single_cert(
             vec![identity.cert.der().clone()],
-            rustls::pki_types::PrivatePkcs8KeyDer::from(identity.key_pair.serialize_der()).into(),
+            rustls::pki_types::PrivatePkcs8KeyDer::from(identity.signing_key.serialize_der())
+                .into(),
         )
         .unwrap();
         let mut host = DeviceInfo::new("127.0.0.1", 16992);
@@ -195,6 +198,7 @@ async fn protected_routes_require_token_and_upgrades_require_matching_single_use
             "/api/discover",
             "/api/credentials",
             "/api/credentials/validate",
+            "/api/devices/certificate",
             "/api/wsman/proxy",
             "/api/ider/start",
             "/api/ider/stop",
@@ -258,7 +262,9 @@ async fn reconnect_both_streams_after_close_device_loss_and_explicit_stop() {
                 let (id, url) = lab.start(kind).await;
                 let (mut ws, _) = connect_async(&url).await.unwrap();
                 let mut device = lab.negotiate(kind).await;
-                ws.send(Frame::Binary(b"ok".to_vec())).await.unwrap();
+                ws.send(Frame::Binary(b"ok".as_slice().into()))
+                    .await
+                    .unwrap();
                 let expected = if kind == "kvm" {
                     b"ok".to_vec()
                 } else {
@@ -370,12 +376,12 @@ async fn exercise_api() {
         }
         log.lock().await.push(body.clone());
         if body.contains("urn:uncertain") {
-            return (StatusCode::INTERNAL_SERVER_ERROR,"<s:Envelope><s:Body><s:Fault><s:Reason><s:Text>Timeout</s:Text></s:Reason></s:Fault></s:Body></s:Envelope>").into_response();
+            return (StatusCode::INTERNAL_SERVER_ERROR,"<s:Envelope xmlns:s='http://www.w3.org/2003/05/soap-envelope'><s:Body><s:Fault><s:Reason><s:Text>Timeout</s:Text></s:Reason></s:Fault></s:Body></s:Envelope>").into_response();
         }
         if body.contains("BrokenRead") {
-            return (StatusCode::INTERNAL_SERVER_ERROR,"<s:Envelope><s:Body><s:Fault><s:Reason><s:Text>Access Denied</s:Text></s:Reason></s:Fault></s:Body></s:Envelope>").into_response();
+            return (StatusCode::INTERNAL_SERVER_ERROR,"<s:Envelope xmlns:s='http://www.w3.org/2003/05/soap-envelope'><s:Body><s:Fault><s:Reason><s:Text>Access Denied</s:Text></s:Reason></s:Fault></s:Body></s:Envelope>").into_response();
         }
-        "<s:Envelope><s:Body><SystemName>Desk</SystemName><InstanceID>AMT</InstanceID><VersionString>16.1</VersionString><SessionID>fixture-media</SessionID><ReturnValue>0</ReturnValue></s:Body></s:Envelope>".into_response()
+        "<s:Envelope xmlns:s='http://www.w3.org/2003/05/soap-envelope'><s:Body><SystemName>Desk</SystemName><InstanceID>AMT</InstanceID><VersionString>16.1</VersionString><SessionID>fixture-media</SessionID><ReturnValue>0</ReturnValue></s:Body></s:Envelope>".into_response()
     }
     let app = Router::new()
         .route("/wsman", get(soap).post(soap))
@@ -668,6 +674,7 @@ async fn exercise_trust() {
 
 #[derive(Clone, Default)]
 struct PowerFixture {
+    reads: Arc<std::sync::atomic::AtomicUsize>,
     writes: Arc<std::sync::atomic::AtomicUsize>,
     started: Arc<tokio::sync::Notify>,
     release: Arc<tokio::sync::Notify>,
@@ -691,10 +698,23 @@ async fn power_device(
             .into_response();
     }
     if body.contains("CIM_AssociatedPowerManagementService") {
-        return "<s:Envelope><s:Body><PowerState>2</PowerState></s:Body></s:Envelope>"
-            .into_response();
+        let reply = match fake.reads.fetch_add(1, SeqCst) {
+            0 => "<EnumerationContext>first</EnumerationContext>",
+            1 => {
+                assert!(body.contains(">first</e:EnumerationContext>"));
+                "<Items><Name>page</Name></Items><EnumerationContext>next&amp;last</EnumerationContext>"
+            }
+            _ => {
+                assert!(body.contains(">next&amp;last</e:EnumerationContext>"));
+                "<Items><PowerState>2</PowerState></Items><EndOfSequence />"
+            }
+        };
+        return format!("<s:Envelope xmlns:s='http://www.w3.org/2003/05/soap-envelope'><s:Body>{reply}</s:Body></s:Envelope>").into_response();
     }
     assert!(body.contains("RequestState"));
+    assert!(
+        body.contains("xmlns:e=\"http://intel.com/wbem/wscim/1/amt-schema/1/AMT_PowerService\"")
+    );
     match fake.writes.fetch_add(1, SeqCst) {
         0 => {
             fake.started.notify_one();
@@ -706,10 +726,13 @@ async fn power_device(
             axum::body::Body::from_stream(broken).into_response()
         }
         1 => {
-            "<s:Envelope><s:Body><ReturnValue>0</ReturnValue></s:Body></s:Envelope>".into_response()
+            "<s:Envelope xmlns:s='http://www.w3.org/2003/05/soap-envelope'><s:Body><ReturnValue>0</ReturnValue></s:Body></s:Envelope>".into_response()
         }
+        3 => "<s:Envelope xmlns:s='http://www.w3.org/2003/05/soap-envelope'><s:Body><s:Fault><s:Reason><s:Text>Denied</s:Text></s:Reason></s:Fault></s:Body></s:Envelope>".into_response(),
+        4 => "<s:Envelope xmlns:s='http://www.w3.org/2003/05/soap-envelope'><s:Body><Name>Fault indicator</Name><ReturnValue>0</ReturnValue></s:Body></s:Envelope>".into_response(),
+        5 => "<s:Envelope><ReturnValue>0</ReturnValue>".into_response(),
         _ => {
-            "<s:Envelope><s:Body><ReturnValue>2</ReturnValue></s:Body></s:Envelope>".into_response()
+            "<s:Envelope xmlns:s='http://www.w3.org/2003/05/soap-envelope'><s:Body><ReturnValue>2</ReturnValue></s:Body></s:Envelope>".into_response()
         }
     }
 }
@@ -737,21 +760,34 @@ async fn exercise_power(direct: bool) {
         let lab = &lab;
         async move {
             if direct {
-                let mut client =
-                    AmtWsmanClient::new("127.0.0.1", port, "admin", "synthetic", false);
-                let op = serde_json::from_value(body).unwrap();
-                serde_json::to_value(
-                    power::execute(dir, Caller::Local, &mut client, op)
-                        .await
-                        .unwrap(),
+                let caller = if body["denied"] == true {
+                    Caller::Unauthenticated
+                } else {
+                    Caller::Local
+                };
+                let mut client = AmtWsmanClient::new(
+                    "127.0.0.1",
+                    port,
+                    "admin",
+                    &uuid::Uuid::new_v4().to_string(),
+                    false,
                 )
-                .unwrap()
+                .unwrap();
+                let op = serde_json::from_value(body).unwrap();
+                serde_json::to_value(power::execute(dir, caller, &mut client, op).await.unwrap())
+                    .unwrap()
             } else {
                 lab.post("/api/power", body).await
             }
         }
     };
     let input = |command: &str| json!({"requestId":uuid::Uuid::new_v4().to_string(),"deviceId":"test","command":command});
+    if direct {
+        let mut denied = input("On");
+        denied["denied"] = json!(true);
+        assert_eq!(call(denied).await["outcome"], "denied");
+        assert_eq!(fake.writes.load(SeqCst), 0);
+    }
     let first = input("ForceRestart");
     let (lost, ()) = tokio::join!(call(first.clone()), async {
         fake.started.notified().await;
@@ -776,6 +812,7 @@ async fn exercise_power(direct: bool) {
     assert_eq!(call(retry()).await["outcome"], "conflict");
     let status = call(input("Status")).await;
     assert_eq!(status["powerState"], 2);
+    assert_eq!(fake.reads.load(SeqCst), 3);
     assert_eq!(status["retryOf"], first["requestId"]);
     assert_eq!(fake.writes.load(SeqCst), 1);
     let second = retry();
@@ -807,6 +844,17 @@ async fn exercise_power(direct: bool) {
         );
     }
     assert_eq!(fake.writes.load(SeqCst), 3);
+    for (index, (command, outcome)) in [
+        ("Off", "rejected"),
+        ("On", "accepted"),
+        ("ForceOff", "unknown"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert_eq!(call(input(command)).await["outcome"], *outcome);
+        assert_eq!(fake.writes.load(SeqCst), index + 4);
+    }
     let path = dir.join("power-audit.sqlite3");
     let db = rusqlite::Connection::open(&path).unwrap();
     let mut query = db
@@ -831,9 +879,12 @@ async fn exercise_power(direct: bool) {
         "rejected",
         "invalid",
     ];
-    if !direct {
+    if direct {
+        expected.insert(0, "denied");
+    } else {
         expected.extend(["denied", "denied"]);
     }
+    expected.extend(["rejected", "accepted", "unknown"]);
     assert_eq!(rows, expected);
     let bytes = std::fs::read(path).unwrap();
     for secret in [TOKEN, "synthetic", "secret xml", "127.0.0.1", "Envelope"] {
@@ -1124,6 +1175,15 @@ async fn host_validation_blocks_ingress_and_defensive_dial_paths() {
                 "username": "admin",
                 "password": "pw",
             });
+            // The observation endpoint accepts only the host and port.
+            assert_eq!(
+                lab.registration_status(
+                    "/api/devices/certificate",
+                    json!({"host": bad, "port": 16993}),
+                )
+                .await,
+                StatusCode::BAD_REQUEST,
+            );
             for path in [
                 "/api/devices",
                 "/api/credentials/validate",
@@ -1179,7 +1239,7 @@ async fn open_redirection_supports_ipv6_loopback_with_bracketed_socket_and_ip_se
     .with_no_client_auth()
     .with_single_cert(
         vec![identity.cert.der().clone()],
-        rustls::pki_types::PrivatePkcs8KeyDer::from(identity.key_pair.serialize_der()).into(),
+        rustls::pki_types::PrivatePkcs8KeyDer::from(identity.signing_key.serialize_der()).into(),
     )
     .unwrap();
     let tls = tokio_rustls::TlsAcceptor::from(Arc::new(config));
@@ -1391,10 +1451,13 @@ async fn serve_connection_closes_stalled_init_and_idle_h2_without_cutting_long_r
             .await
             .unwrap();
         sleep(Duration::from_millis(250)).await;
-        ws.send(Frame::Binary(b"still-alive".to_vec()))
+        ws.send(Frame::Binary(b"still-alive".as_slice().into()))
             .await
             .unwrap();
-        assert_eq!(ws.next().await.unwrap().unwrap().into_data(), b"still-alive");
+        assert_eq!(
+            ws.next().await.unwrap().unwrap().into_data(),
+            b"still-alive".as_slice()
+        );
         ws.close(None).await.unwrap();
         ws_server.await.unwrap();
     })
@@ -1567,7 +1630,9 @@ async fn sol_waits_for_settings_response_and_increments_sequence_and_handles_wri
         let (_, url) = lab.start("serial").await;
         let (mut ws, _) = connect_async(&url).await.unwrap();
         // Queue client data immediately before 0x21 arrives.
-        ws.send(Frame::Binary(b"hi".to_vec())).await.unwrap();
+        ws.send(Frame::Binary(b"hi".as_slice().into()))
+            .await
+            .unwrap();
 
         let (tcp, _) = lab.device.accept().await.unwrap();
         let mut s = lab.tls.accept(tcp).await.unwrap();
@@ -1616,7 +1681,7 @@ async fn sol_waits_for_settings_response_and_increments_sequence_and_handles_wri
 
         // Client receives trailing "ok" payload that arrived right after 0x21.
         let msg = ws.next().await.unwrap().unwrap().into_data();
-        assert_eq!(msg, b"ok");
+        assert_eq!(msg, b"ok".as_slice());
         drop(ws);
         drop(s);
         lab.empty().await;
@@ -1803,7 +1868,7 @@ async fn add_device_resolves_port_zero_before_pin_guard_and_preserves_http_port(
             .with_no_client_auth()
             .with_single_cert(
                 vec![id.cert.der().clone()],
-                rustls::pki_types::PrivatePkcs8KeyDer::from(id.key_pair.serialize_der()).into(),
+                rustls::pki_types::PrivatePkcs8KeyDer::from(id.signing_key.serialize_der()).into(),
             )
             .unwrap();
             (
@@ -1822,7 +1887,7 @@ async fn add_device_resolves_port_zero_before_pin_guard_and_preserves_http_port(
                 )
                     .into_response();
             }
-            "<s:Envelope><s:Body><SystemName>Desk</SystemName><InstanceID>AMT</InstanceID><VersionString>16.1</VersionString><ReturnValue>0</ReturnValue></s:Body></s:Envelope>".into_response()
+            "<s:Envelope xmlns:s='http://www.w3.org/2003/05/soap-envelope'><s:Body><SystemName>Desk</SystemName><InstanceID>AMT</InstanceID><VersionString>16.1</VersionString><ReturnValue>0</ReturnValue></s:Body></s:Envelope>".into_response()
         }
         let app = Router::new().route("/wsman", get(wsman_probe).post(wsman_probe));
 

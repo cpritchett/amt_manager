@@ -18,6 +18,21 @@ import '../services/storage_service.dart';
 import '../widgets/certificate_dialog.dart';
 import '../widgets/flow_text.dart';
 
+/// Only the ticket query is supplied by the start response. Keep the approved
+/// HTTPS authority and the fixed serial path even for an absolute ticket URL.
+Uri serialSocketUri(String url, String ticket) {
+  final relay = Uri.parse(url);
+  if (relay.scheme != 'https' ||
+      relay.host.isEmpty ||
+      relay.userInfo.isNotEmpty) {
+    throw Failure.relay;
+  }
+  return relay
+      .replace(
+          scheme: 'wss', path: '/ws/serial', query: Uri.parse(ticket).query)
+      .removeFragment();
+}
+
 /// Terminal screen for Serial-over-LAN (SOL).
 ///
 /// Desktop mode connects directly to the device's CIRA redirection port
@@ -219,9 +234,7 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
     final data = jsonDecode(response.body) as Map<String, dynamic>;
     if (data['status'] == 'error') throw Failure.from(data['message'] ?? '');
     id = data['sessionId'] as String;
-    final ticket = Uri.parse(data['wsUrl'] as String);
-    final uri = Uri.parse(url.replaceFirst('http', 'ws'))
-        .replace(path: '/ws/serial', queryParameters: ticket.queryParameters);
+    final uri = serialSocketUri(url, data['wsUrl'] as String);
     final channel = await _relay.connectWebSocket(uri);
     if (!_current(attempt)) {
       await channel.sink.close();
@@ -283,8 +296,7 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
       builder: (ctx) => AlertDialog(
         title: const Text('Disconnect terminal?'),
         content: const Text(
-          'A terminal session is currently connected. '
-          'Do you want to disconnect before leaving?',
+          'Leaving this screen will disconnect the terminal.',
         ),
         actions: [
           TextButton(
@@ -344,7 +356,7 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
           PopupMenuButton<int>(
             enabled: !_isConnected,
             tooltip:
-                'Baud rate (informational — SOL uses the AMT-configured speed)',
+                'Baud rate for display only. AMT sets the connection speed.',
             onSelected: (value) => setState(() => _baudRate = value),
             itemBuilder: (_) => const [
               PopupMenuItem(value: 9600, child: Text('9600')),

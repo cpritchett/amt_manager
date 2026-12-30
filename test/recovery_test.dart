@@ -30,6 +30,8 @@ class _Pins extends Fake implements StorageService {
   Future<String?> getRelayServerUrl() async => relayUrl;
   String? pin, observed;
   @override
+  Future<String?> getDeviceCertFingerprint(String deviceId) async => observed;
+  @override
   Future<String?> getDevicePin(String deviceId) async => pin;
   @override
   Future<void> setDevicePin(String deviceId, String value) async {
@@ -106,6 +108,29 @@ bool _contains(BuildContext ancestor, BuildContext child) {
 }
 
 void main() {
+  testWidgets('pin guidance matches the available certificate action',
+      (t) async {
+    final store = _Pins();
+    await t.pumpWidget(const MaterialApp(home: Scaffold()));
+    for (final fingerprint in [null, 'incomplete', 'AB' * 32]) {
+      store.observed = fingerprint;
+      final result = showCertificateDialog(t.element(find.byType(Scaffold)),
+          device: host(2), service: store);
+      await t.pumpAndSettle();
+      if (fingerprint == 'AB' * 32) {
+        expect(find.textContaining('trusted source'), findsOneWidget);
+        expect(find.text('Pin fingerprint'), findsOneWidget);
+      } else {
+        expect(find.textContaining('No valid fingerprint'), findsOneWidget);
+        expect(find.text('Pin fingerprint'), findsNothing);
+      }
+      await t.tap(find.text('Close'));
+      await t.pumpAndSettle();
+      expect(await result, isFalse);
+      expect(store.pin, isNull);
+    }
+  });
+
   testWidgets(
       'a fresh observation never replaces the approved pin without operator action',
       (t) async {
@@ -378,7 +403,7 @@ void main() {
     await t.tap(find.text('Retry scan'));
     await t.pumpAndSettle();
     expect(seed.retry, isNull);
-    expect(find.text('Review network scope'), findsOneWidget);
+    expect(find.text('Confirm network scan'), findsOneWidget);
     expect(find.text('192.0.2.0/24'), findsOneWidget);
     await t.tap(find.text('Start scan'));
     await t.pumpAndSettle();
@@ -474,6 +499,7 @@ void main() {
       await t.pumpAndSettle();
       pending.complete(const PowerResult('accepted'));
       expect(calls, [('ForceRestart', null)]);
+      expect(find.textContaining('won’t repeat the command'), findsOneWidget);
       await t.tap(find.text('Check power state'));
       await t.pumpAndSettle();
       expect(calls.last, ('Status', null));
@@ -483,8 +509,11 @@ void main() {
             .text(decision == 'retry' ? 'Retry · Force restart' : 'Cancel'));
         await t.pumpAndSettle();
       }
-      expect(await result,
-          contains(decision == 'retry' ? 'Request sent' : 'No retry sent'));
+      expect(
+          await result,
+          contains(decision == 'retry'
+              ? 'Request sent'
+              : 'The power command wasn’t repeated'));
       expect(calls.length, decision == 'retry' ? 3 : 2);
       if (decision == 'retry') expect(calls.last, ('ForceRestart', 'original'));
     });
@@ -550,7 +579,7 @@ void main() {
     await t.pumpAndSettle();
     await t.tap(find.byTooltip('Set credentials'));
     await t.pumpAndSettle();
-    expect(find.textContaining('⟦AMT Credentials'), findsOneWidget);
+    expect(find.textContaining('⟦AMT credentials'), findsOneWidget);
     await press(t, LogicalKeyboardKey.escape);
     await t.scrollUntilVisible(find.text('Power'), 200,
         scrollable: find.byType(Scrollable).first);

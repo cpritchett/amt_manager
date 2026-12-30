@@ -45,11 +45,11 @@ class SupportReport {
         SettingsRead.unavailable =>
           'Unlock the system keychain and retry loading settings. Keep the original database and keys together for recovery.',
         SettingsRead.ready when !native && !relayConfigured =>
-          'Direct access is unavailable. Restore the full app bundle or configure an HTTPS relay in Settings.',
+          'To connect directly, reinstall the full app. You can also set up an HTTPS relay in Settings.',
         SettingsRead.ready when !native =>
-          'Only the relay is available. Check its address and verify the certificate before connecting.',
+          'You can connect through the relay only. Check its address and verify its certificate before connecting.',
         SettingsRead.ready =>
-          'The native core loaded. This report does not test network access or contact a device.',
+          'Direct connections are supported. This report doesn’t test the network or contact any devices.',
       };
 }
 

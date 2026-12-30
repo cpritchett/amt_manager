@@ -81,7 +81,7 @@ class DeviceInventorySection extends ConsumerWidget {
                         const Text(
                             'Could not refresh inventory. Check connectivity, credentials and certificate approval.'),
                         if (snapshot != null)
-                          const Text('Showing the previous reading.'),
+                          const Text('Showing the last available inventory.'),
                         TextButton(
                             onPressed: refresh, child: const Text('Try again')),
                       ]))),
@@ -94,7 +94,7 @@ class DeviceInventorySection extends ConsumerWidget {
               _panel(context, 'Boot settings', Icons.settings_power_rounded,
                   snapshot.boot,
                   note:
-                      'Read only. These flags do not establish the permanent boot order or confirm a one-time override.'),
+                      'These settings are read-only. They don’t show the normal boot order or whether a one-time boot is scheduled.'),
             ]);
             final events = _Events(key: ValueKey(snapshot), snapshot: snapshot);
             if (box.maxWidth >= 810 &&
@@ -212,7 +212,7 @@ class _EventsState extends State<_Events> {
           if (all.isEmpty && widget.snapshot.logNote == null)
             const Padding(
                 padding: EdgeInsets.symmetric(vertical: 16),
-                child: Text('No records in the device log.')),
+                child: Text('No events recorded.')),
           if (codes.length > 1)
             Padding(
                 padding: const EdgeInsets.symmetric(vertical: 12),

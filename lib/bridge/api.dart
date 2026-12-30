@@ -3,11 +3,12 @@
 
 // ignore_for_file: invalid_use_of_internal_member, unused_import, unnecessary_import
 
+import 'api/stop.dart';
 import 'db/secrets.dart';
 import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `feed`, `latest_sequence`, `next_frame`
+// These functions are ignored because they are not marked as `pub`: `feed`, `next_frame`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `H264Session`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`
 
@@ -24,6 +25,15 @@ Future<List<DeviceInfo>> discoverDevices(
     RustLib.instance.api
         .crateApiDiscoverDevices(timeoutSecs: timeoutSecs, range: range);
 
+/// Run the existing discovery operation with a caller-owned stop signal.
+/// Dropping the operation releases its sockets without publishing partial results.
+Future<List<DeviceInfo>> discoverUntilStopped(
+        {required BigInt timeoutSecs,
+        String? range,
+        required DiscoveryStop stop}) =>
+    RustLib.instance.api.crateApiDiscoverUntilStopped(
+        timeoutSecs: timeoutSecs, range: range, stop: stop);
+
 /// Test connection to an AMT device and retrieve detailed info
 Future<DeviceInfo> testConnection(
         {required String host,
@@ -31,14 +41,14 @@ Future<DeviceInfo> testConnection(
         required String username,
         required String password,
         required bool useTls,
-        required bool skipCertCheck}) =>
+        String? certificatePin}) =>
     RustLib.instance.api.crateApiTestConnection(
         host: host,
         port: port,
         username: username,
         password: password,
         useTls: useTls,
-        skipCertCheck: skipCertCheck);
+        certificatePin: certificatePin);
 
 /// Save credentials for a device (encrypted at rest)
 Future<String> saveCredentials(
@@ -60,7 +70,7 @@ Future<CredentialEntry?> getCredentials({required String deviceId}) =>
 Future<void> deleteCredentials({required String deviceId}) =>
     RustLib.instance.api.crateApiDeleteCredentials(deviceId: deviceId);
 
-/// List all saved devices with their credentials status
+/// List saved account metadata. Password and certificate fields are always null.
 Future<List<CredentialEntry>> listDevices() =>
     RustLib.instance.api.crateApiListDevices();
 
@@ -71,14 +81,16 @@ Future<KvmSession> startKvmSession(
         required int port,
         required String username,
         required String password,
-        required bool useTls}) =>
+        required bool useTls,
+        String? certificatePin}) =>
     RustLib.instance.api.crateApiStartKvmSession(
         deviceId: deviceId,
         host: host,
         port: port,
         username: username,
         password: password,
-        useTls: useTls);
+        useTls: useTls,
+        certificatePin: certificatePin);
 
 /// Open an H.264 decode session and return its handle id.
 ///
@@ -92,7 +104,8 @@ BigInt h264OpenSession() => RustLib.instance.api.crateApiH264OpenSession();
 
 /// Feed one chunk of H.264 stream data (a RUD video payload) to a session.
 ///
-/// Returns true when a new picture became available.
+/// Returns true when the latest picture changed during this feed. This
+/// compares sequence numbers only. Fetch pixels with `h264_session_next_frame`.
 ///
 /// # Errors
 ///
@@ -102,7 +115,8 @@ bool h264SessionFeed({required BigInt sessionId, required List<int> data}) =>
     RustLib.instance.api
         .crateApiH264SessionFeed(sessionId: sessionId, data: data);
 
-/// Pull the most recently decoded picture from a session, if any.
+/// Copy the latest picture, including its RGBA buffer, without consuming it.
+/// Call once after one or more feeds report a new picture.
 ///
 /// # Errors
 ///
@@ -125,12 +139,16 @@ Future<void> endKvmSession(
         required int port,
         required String username,
         required String password,
+        required bool useTls,
+        String? certificatePin,
         required String sessionId}) =>
     RustLib.instance.api.crateApiEndKvmSession(
         host: host,
         port: port,
         username: username,
         password: password,
+        useTls: useTls,
+        certificatePin: certificatePin,
         sessionId: sessionId);
 
 /// Start an IDER (media redirection) session
@@ -140,6 +158,8 @@ Future<IderSession> startIderSession(
         required int port,
         required String username,
         required String password,
+        required bool useTls,
+        String? certificatePin,
         required String isoPath}) =>
     RustLib.instance.api.crateApiStartIderSession(
         deviceId: deviceId,
@@ -147,6 +167,8 @@ Future<IderSession> startIderSession(
         port: port,
         username: username,
         password: password,
+        useTls: useTls,
+        certificatePin: certificatePin,
         isoPath: isoPath);
 
 /// Detach IDER media
@@ -155,12 +177,16 @@ Future<void> endIderSession(
         required int port,
         required String username,
         required String password,
+        required bool useTls,
+        String? certificatePin,
         required String sessionId}) =>
     RustLib.instance.api.crateApiEndIderSession(
         host: host,
         port: port,
         username: username,
         password: password,
+        useTls: useTls,
+        certificatePin: certificatePin,
         sessionId: sessionId);
 
 /// Start a Serial-over-LAN session
@@ -170,6 +196,8 @@ Future<SerialSession> startSerialSession(
         required int port,
         required String username,
         required String password,
+        required bool useTls,
+        String? certificatePin,
         required int baudRate}) =>
     RustLib.instance.api.crateApiStartSerialSession(
         deviceId: deviceId,
@@ -177,6 +205,8 @@ Future<SerialSession> startSerialSession(
         port: port,
         username: username,
         password: password,
+        useTls: useTls,
+        certificatePin: certificatePin,
         baudRate: baudRate);
 
 /// End a Serial-over-LAN session
@@ -185,12 +215,16 @@ Future<void> endSerialSession(
         required int port,
         required String username,
         required String password,
+        required bool useTls,
+        String? certificatePin,
         required String sessionId}) =>
     RustLib.instance.api.crateApiEndSerialSession(
         host: host,
         port: port,
         username: username,
         password: password,
+        useTls: useTls,
+        certificatePin: certificatePin,
         sessionId: sessionId);
 
 /// Open a live Serial-over-LAN stream against the device's CIRA redirection

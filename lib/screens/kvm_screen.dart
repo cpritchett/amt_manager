@@ -104,7 +104,7 @@ class _KvmScreenState extends ConsumerState<KvmScreen>
       _review = null;
     });
     if (old != null && !await _close(old)) {
-      _failure = 'Could not confirm session closure';
+      _failure = 'Couldn’t confirm that the KVM session ended.';
       connect = false;
     }
     if (_leaving) return;

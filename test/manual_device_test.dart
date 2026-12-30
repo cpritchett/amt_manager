@@ -224,6 +224,21 @@ void main() {
       expect(loaded.single.name, 'New Name');
     });
 
+    test('normalization keeps the relay registration ID on disk', () async {
+      const relayId = 'relay-registration-42';
+      final added = await service.addDevice(
+        host: '  NUC01.LOCAL. ',
+        registeredId: relayId,
+      );
+      expect(added.id, relayId);
+      final saved = (await service.loadDevices()).single;
+      expect(saved.id, relayId);
+      expect(saved.name, 'nuc01.local');
+      expect(saved.ipAddress, 'nuc01.local');
+      await service.removeDevice(relayId);
+      expect(await service.loadDevices(), isEmpty);
+    });
+
     test('addDevice normalizes host casing and trailing dots', () async {
       final first = await service.addDevice(host: '  NUC01.LOCAL.. ');
       expect(first.ipAddress, 'nuc01.local');

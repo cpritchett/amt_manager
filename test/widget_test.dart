@@ -417,7 +417,7 @@ void main() {
         overrides: [storageProvider.overrideWithValue(storage)],
         child: const MaterialApp(home: SettingsScreen())));
     await tester.pumpAndSettle();
-    expect(find.text('Auth token'), findsOneWidget);
+    expect(find.text('Access token'), findsOneWidget);
     expect(tester.widget<TextField>(find.byType(TextField).last).obscureText,
         isTrue);
     await tester.enterText(

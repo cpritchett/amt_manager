@@ -2,6 +2,8 @@
 
 use flutter_rust_bridge::frb;
 
+pub mod stop;
+
 use crate::amt;
 use crate::db;
 
@@ -67,9 +69,15 @@ pub struct SerialSession {
 /// Initialize the AMT core library
 #[frb(sync)]
 pub fn init_amf() -> Result<(), String> {
-    env_logger::init();
-    log::info!("AMT Manager core initialized");
-    Ok(())
+    static INITIALIZED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    std::panic::catch_unwind(|| {
+        INITIALIZED.get_or_init(|| {
+            // The only try_init error means the host already owns logging.
+            // Leave its logger and level intact across reloads.
+            let _ = env_logger::try_init();
+        });
+    })
+    .map_err(|_| "Could not initialize AMT logging".to_owned())
 }
 
 /// Discover Intel AMT devices on the local network.
@@ -87,6 +95,18 @@ pub async fn discover_devices(
         .map_err(|e| e.to_string())
 }
 
+/// Run the existing discovery operation with a caller-owned stop signal.
+/// Dropping the operation releases its sockets without publishing partial results.
+#[frb]
+pub async fn discover_until_stopped(
+    timeout_secs: u64,
+    range: Option<String>,
+    stop: &stop::DiscoveryStop,
+) -> Result<Vec<DeviceInfo>, String> {
+    stop.until_stopped(discover_devices(timeout_secs, range))
+        .await
+}
+
 /// Test connection to an AMT device and retrieve detailed info
 #[frb]
 pub async fn test_connection(
@@ -95,11 +115,18 @@ pub async fn test_connection(
     username: String,
     password: String,
     use_tls: bool,
-    skip_cert_check: bool,
+    certificate_pin: Option<String>,
 ) -> Result<DeviceInfo, String> {
-    amt::test_device_connection(&host, port, &username, &password, use_tls, skip_cert_check)
-        .await
-        .map_err(|e| e.to_string())
+    amt::test_device_connection(
+        &host,
+        port,
+        &username,
+        &password,
+        use_tls,
+        certificate_pin.as_deref(),
+    )
+    .await
+    .map_err(|e| e.to_string())
 }
 
 /// Save credentials for a device (encrypted at rest)
@@ -131,7 +158,7 @@ pub async fn delete_credentials(device_id: String) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-/// List all saved devices with their credentials status
+/// List saved account metadata. Password and certificate fields are always null.
 #[frb]
 pub async fn list_devices() -> Result<Vec<CredentialEntry>, String> {
     db::secrets::list_credentials()
@@ -148,8 +175,18 @@ pub async fn start_kvm_session(
     username: String,
     password: String,
     use_tls: bool,
+    certificate_pin: Option<String>,
 ) -> Result<KvmSession, String> {
-    kvm::start_session(&device_id, &host, port, &username, &password, use_tls)
+    let mut client = crate::wsman::AmtWsmanClient::approved(
+        &host,
+        port,
+        &username,
+        &password,
+        use_tls,
+        certificate_pin.as_deref(),
+    )
+    .map_err(|e| e.to_string())?;
+    kvm::start_session(&device_id, &mut client)
         .await
         .map_err(|e| e.to_string())
 }
@@ -183,20 +220,15 @@ impl H264Session {
     /// Returns a string description when openh264 rejects the data.
     /// Corrupt-slice errors are recoverable.
     fn feed(&mut self, data: &[u8]) -> Result<bool, String> {
-        let before = latest_sequence(&self.decoder);
+        let before = self.decoder.latest_sequence();
         self.decoder.feed(data).map_err(|e| e.to_string())?;
-        Ok(latest_sequence(&self.decoder) != before)
+        Ok(self.decoder.latest_sequence() != before)
     }
 
     /// Pull the most recently decoded picture, if any.
     fn next_frame(&self) -> Option<DecodedVideoFrame> {
         self.decoder.next_frame().ok().map(DecodedVideoFrame::from)
     }
-}
-
-/// Read the sequence number of the latest frame without cloning pixels.
-fn latest_sequence(decoder: &h264::H264Decoder) -> u64 {
-    decoder.next_frame().map_or(u64::MAX, |f| f.sequence)
 }
 
 /// A decoded KVM video picture ready for rendering.
@@ -249,7 +281,8 @@ pub fn h264_open_session() -> Result<u64, String> {
 
 /// Feed one chunk of H.264 stream data (a RUD video payload) to a session.
 ///
-/// Returns true when a new picture became available.
+/// Returns true when the latest picture changed during this feed. This
+/// compares sequence numbers only. Fetch pixels with `h264_session_next_frame`.
 ///
 /// # Errors
 ///
@@ -264,7 +297,8 @@ pub fn h264_session_feed(session_id: u64, data: Vec<u8>) -> Result<bool, String>
     session.feed(&data)
 }
 
-/// Pull the most recently decoded picture from a session, if any.
+/// Copy the latest picture, including its RGBA buffer, without consuming it.
+/// Call once after one or more feeds report a new picture.
 ///
 /// # Errors
 ///
@@ -298,24 +332,47 @@ pub async fn end_kvm_session(
     port: u16,
     username: String,
     password: String,
+    use_tls: bool,
+    certificate_pin: Option<String>,
     session_id: String,
 ) -> Result<(), String> {
-    kvm::end_session(&host, port, &username, &password, &session_id)
+    let mut client = crate::wsman::AmtWsmanClient::approved(
+        &host,
+        port,
+        &username,
+        &password,
+        use_tls,
+        certificate_pin.as_deref(),
+    )
+    .map_err(|e| e.to_string())?;
+    kvm::end_session(&mut client, &session_id)
         .await
         .map_err(|e| e.to_string())
 }
 
 /// Start an IDER (media redirection) session
 #[frb]
+#[allow(clippy::too_many_arguments)]
 pub async fn start_ider_session(
     device_id: String,
     host: String,
     port: u16,
     username: String,
     password: String,
+    use_tls: bool,
+    certificate_pin: Option<String>,
     iso_path: String,
 ) -> Result<IderSession, String> {
-    ider::attach_iso(&device_id, &host, port, &username, &password, &iso_path)
+    let mut client = crate::wsman::AmtWsmanClient::approved(
+        &host,
+        port,
+        &username,
+        &password,
+        use_tls,
+        certificate_pin.as_deref(),
+    )
+    .map_err(|e| e.to_string())?;
+    ider::attach_iso(&device_id, &mut client, &iso_path)
         .await
         .map_err(|e| e.to_string())
 }
@@ -327,24 +384,47 @@ pub async fn end_ider_session(
     port: u16,
     username: String,
     password: String,
+    use_tls: bool,
+    certificate_pin: Option<String>,
     session_id: String,
 ) -> Result<(), String> {
-    ider::detach_iso(&host, port, &username, &password, &session_id)
+    let mut client = crate::wsman::AmtWsmanClient::approved(
+        &host,
+        port,
+        &username,
+        &password,
+        use_tls,
+        certificate_pin.as_deref(),
+    )
+    .map_err(|e| e.to_string())?;
+    ider::detach_with_client(&mut client, &session_id)
         .await
         .map_err(|e| e.to_string())
 }
 
 /// Start a Serial-over-LAN session
 #[frb]
+#[allow(clippy::too_many_arguments)]
 pub async fn start_serial_session(
     device_id: String,
     host: String,
     port: u16,
     username: String,
     password: String,
+    use_tls: bool,
+    certificate_pin: Option<String>,
     baud_rate: u32,
 ) -> Result<SerialSession, String> {
-    amt::start_serial(&device_id, &host, port, &username, &password, baud_rate)
+    let mut client = crate::wsman::AmtWsmanClient::approved(
+        &host,
+        port,
+        &username,
+        &password,
+        use_tls,
+        certificate_pin.as_deref(),
+    )
+    .map_err(|e| e.to_string())?;
+    amt::start_serial(&device_id, &mut client, baud_rate)
         .await
         .map_err(|e| e.to_string())
 }
@@ -356,9 +436,20 @@ pub async fn end_serial_session(
     port: u16,
     username: String,
     password: String,
+    use_tls: bool,
+    certificate_pin: Option<String>,
     session_id: String,
 ) -> Result<(), String> {
-    amt::end_serial(&host, port, &username, &password, &session_id)
+    let mut client = crate::wsman::AmtWsmanClient::approved(
+        &host,
+        port,
+        &username,
+        &password,
+        use_tls,
+        certificate_pin.as_deref(),
+    )
+    .map_err(|e| e.to_string())?;
+    amt::end_serial(&mut client, &session_id)
         .await
         .map_err(|e| e.to_string())
 }
@@ -565,19 +656,15 @@ pub async fn wsman_request(
     body_xml: Option<String>,
     selectors: Option<Vec<ListString>>,
 ) -> Result<WsmanResponse, String> {
-    let cert_policy = match certificate_pin {
-        Some(pin) => crate::wsman::CertPolicy::PinOnly(pin),
-        None if use_tls => return Err("Verify the device certificate before connecting".into()),
-        None => crate::wsman::CertPolicy::SystemTrust,
-    };
-    let mut client = crate::wsman::AmtWsmanClient::with_cert_policy(
+    let mut client = crate::wsman::AmtWsmanClient::approved(
         &host,
         port,
         &username,
         &password,
         use_tls,
-        cert_policy,
-    );
+        certificate_pin.as_deref(),
+    )
+    .map_err(|e| e.to_string())?;
     let mut soap = crate::wsman::SoapRequest::new(action.clone(), resource_uri).with_timeout(30);
     if let Some(body) = body_xml.filter(|b| !b.is_empty()) {
         soap = soap.with_body(body);
@@ -640,8 +727,8 @@ pub async fn power_command(
         command,
         retry_of,
     };
-    let pin = certificate_pin.unwrap_or_default();
-    let reply = if use_tls && (pin.len() != 64 || !pin.bytes().all(|c| c.is_ascii_hexdigit())) {
+    let pin = crate::sol::pin_bytes(certificate_pin.as_deref()).map(hex::encode);
+    let reply = if use_tls && pin.is_err() {
         power::reject(
             dir,
             Caller::Local,
@@ -651,12 +738,13 @@ pub async fn power_command(
         .await?
     } else {
         let policy = if use_tls {
-            CertPolicy::PinOnly(pin)
+            CertPolicy::PinOnly(pin.map_err(|error| error.to_string())?)
         } else {
             CertPolicy::SystemTrust
         };
         let mut client =
-            AmtWsmanClient::with_cert_policy(&host, port, &username, &password, use_tls, policy);
+            AmtWsmanClient::with_cert_policy(&host, port, &username, &password, use_tls, policy)
+                .map_err(|e| e.to_string())?;
         power::execute(dir, Caller::Local, &mut client, request).await?
     };
     serde_json::to_string(&reply).map_err(|_| "Power result unavailable".into())

@@ -11,11 +11,6 @@ use uuid::Uuid;
 
 use crate::wsman::{escape_xml, AmtError, AmtWsmanClient, REDIRECTION_SERVICE_URI};
 
-/// Default port used when the caller passes `0` and TLS is requested.
-const DEFAULT_HTTPS_PORT: u16 = 16993;
-/// Plain-HTTP AMT port fallback.
-const DEFAULT_HTTP_PORT: u16 = 16992;
-
 // ============================================================================
 // KVM Session Management
 // ============================================================================
@@ -28,24 +23,8 @@ const DEFAULT_HTTP_PORT: u16 = 16992;
 /// registers the session on the device side.
 pub async fn start_session(
     device_id: &str,
-    host: &str,
-    port: u16,
-    username: &str,
-    password: &str,
-    use_tls: bool,
+    client: &mut AmtWsmanClient,
 ) -> Result<crate::api::KvmSession, AmtError> {
-    let resolved_port = if port == 0 {
-        if use_tls {
-            DEFAULT_HTTPS_PORT
-        } else {
-            DEFAULT_HTTP_PORT
-        }
-    } else {
-        port
-    };
-
-    let mut client = AmtWsmanClient::new(host, resolved_port, username, password, use_tls);
-
     // RequestState with MuxInstanceType=REDMAN opens the KVM mux.
     let body = concat!(
         "<e:RequestState>",
@@ -65,7 +44,7 @@ pub async fn start_session(
 
     // The KVM stream rides the CIRA redirection port (16994/16995), not the
     // WS-MAN port; the relay server exposes it as a WebSocket at /kvm/<id>.
-    let ws_url = format!("wss://{host}:{resolved_port}/kvm/{session_id}");
+    let ws_url = session_url(client, &session_id)?;
 
     Ok(crate::api::KvmSession {
         session_id,
@@ -74,7 +53,7 @@ pub async fn start_session(
         rtc_config: Some(
             serde_json::json!({
                 "mux_instance_type": "REDMAN",
-                "device_port": resolved_port,
+                "device_port": client.port(),
                 "video_codec": "H.264",
             })
             .to_string(),
@@ -82,17 +61,23 @@ pub async fn start_session(
     })
 }
 
-/// End an active KVM session via `EndSession` on the `RedirectionService`.
-pub async fn end_session(
-    host: &str,
-    port: u16,
-    username: &str,
-    password: &str,
-    session_id: &str,
-) -> Result<(), AmtError> {
-    let use_tls = port == DEFAULT_HTTPS_PORT;
-    let mut client = AmtWsmanClient::new(host, port, username, password, use_tls);
+fn session_url(client: &AmtWsmanClient, id: &str) -> Result<String, AmtError> {
+    if id.is_empty()
+        || matches!(id, "." | "..")
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b))
+    {
+        return Err(AmtError::NotAmt("Invalid KVM session identifier".into()));
+    }
+    Ok(format!(
+        "{}/kvm/{id}",
+        client.base_url().replacen("http", "ws", 1)
+    ))
+}
 
+/// End an active KVM session via `EndSession` on the `RedirectionService`.
+pub async fn end_session(client: &mut AmtWsmanClient, session_id: &str) -> Result<(), AmtError> {
     let body = format!(
         concat!(
             "<e:EndSession>",
@@ -117,6 +102,27 @@ pub async fn end_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_urls_preserve_transport_and_validate_the_path() {
+        for (tls, scheme) in [(true, "wss"), (false, "ws")] {
+            let client = AmtWsmanClient::new(
+                "::1",
+                12345,
+                "admin",
+                &uuid::Uuid::new_v4().to_string(),
+                tls,
+            )
+            .unwrap();
+            assert_eq!(
+                session_url(&client, "safe-id").unwrap(),
+                format!("{scheme}://[::1]:12345/kvm/safe-id")
+            );
+            for bad in ["", ".", "..", "a/b", "a?b", "a#b", "%2f"] {
+                assert!(session_url(&client, bad).is_err());
+            }
+        }
+    }
 
     #[test]
     fn builds_request_state_body_for_redman() {
