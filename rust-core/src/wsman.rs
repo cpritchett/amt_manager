@@ -9,6 +9,8 @@
 //! * Redirection session control (KVM / SOL / IDER), see [`crate::kvm`] and
 //!   [`crate::ider`]
 
+mod xml;
+
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex};
@@ -426,6 +428,33 @@ impl SoapRequest {
         self
     }
 
+    fn checked_envelope(&self) -> Result<String, AmtError> {
+        let local = local_name(&self.action);
+        let mut chars = local.chars();
+        if !chars
+            .next()
+            .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_')
+            || !chars.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.'))
+            || (!self.action.contains("://") && self.action != local)
+        {
+            return Err(AmtError::InvalidXml);
+        }
+        let envelope = self.to_envelope();
+        let doc = xml::parse(&envelope)?;
+        let root = doc.root_element();
+        let mut bodies = root
+            .children()
+            .filter(|n| n.has_tag_name((SOAP_ENVELOPE_NS, "Body")));
+        if bodies
+            .next()
+            .is_none_or(|body| body.children().filter(roxmltree::Node::is_element).count() != 1)
+            || bodies.next().is_some()
+        {
+            return Err(AmtError::InvalidXml);
+        }
+        Ok(envelope)
+    }
+
     /// Render the request as a SOAP 1.2 envelope string.
     ///
     /// The layout mirrors what AMT devices accept (verified against AMT
@@ -481,7 +510,8 @@ impl SoapRequest {
         xml.push_str(r#"<?xml version="1.0" encoding="UTF-8"?>"#);
         let _ = write!(
             xml,
-            r#"<s:Envelope xmlns:s="{SOAP_ENVELOPE_NS}" xmlns:w="{WSMAN_NS}" xmlns:a="{WSA_NS}">"#
+            r#"<s:Envelope xmlns:s="{SOAP_ENVELOPE_NS}" xmlns:w="{WSMAN_NS}" xmlns:a="{WSA_NS}" xmlns:e="{}">"#,
+            escape_xml(&self.resource_uri)
         );
         xml.push_str("<s:Header>");
         // `mustUnderstand` on Action is required by the WS-Addressing spec and
@@ -569,8 +599,18 @@ impl SoapResponse {
     #[must_use]
     pub fn selectors(&self) -> HashMap<String, String> {
         let mut map = HashMap::new();
-        for (name, value) in extract_tagged_pairs(&self.xml, "Selector") {
-            map.insert(name, value);
+        if let Ok(doc) = xml::parse(&self.xml) {
+            for node in doc
+                .descendants()
+                .filter(|n| n.is_element() && n.tag_name().name() == "Selector")
+            {
+                if let (Some(name), Some(value)) = (
+                    node.attribute("Name").or_else(|| node.attribute("name")),
+                    node.text(),
+                ) {
+                    map.insert(name.to_string(), value.trim().to_string());
+                }
+            }
         }
         map
     }
@@ -579,13 +619,13 @@ impl SoapResponse {
     /// text content.
     #[must_use]
     pub fn find_text(&self, tag: &str) -> Option<String> {
-        extract_first_text(&self.xml, tag)
+        xml::texts(&self.xml, tag).into_iter().next()
     }
 
     /// Find every element whose local name matches `tag`.
     #[must_use]
     pub fn find_all_text(&self, tag: &str) -> Vec<String> {
-        extract_all_text(&self.xml, tag)
+        xml::texts(&self.xml, tag)
     }
 
     /// Look up a value by trying several candidate element names.
@@ -596,240 +636,6 @@ impl SoapResponse {
 }
 
 /// Pull `(Name, text)` pairs out of `<X Name="...">text</X>` elements.
-fn extract_tagged_pairs(xml: &str, tag: &str) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    let mut search_from = 0;
-
-    while let Some(open_rel) = find_element_open(xml, search_from, tag) {
-        if xml.as_bytes().get(open_rel + 1) == Some(&b'/') {
-            search_from = open_rel + 2;
-            continue;
-        }
-
-        let Some(gt_rel) = xml[open_rel..].find('>') else {
-            break;
-        };
-        let open_end = open_rel + gt_rel + 1;
-        let open_tag = &xml[open_rel..open_end];
-
-        let name = attribute(open_tag, "Name").or_else(|| attribute(open_tag, "name"));
-
-        let Some((text_end, next_from)) = find_element_span(xml, open_end, tag) else {
-            break;
-        };
-
-        if let Some(name) = name {
-            let text = xml[open_end..text_end].trim();
-            out.push((name, decode_xml_entities(text)));
-        }
-
-        search_from = next_from;
-    }
-
-    out
-}
-
-/// Locate the next `<tag` or `<p:tag` opening at or after `from`.
-fn find_element_open(xml: &str, from: usize, tag: &str) -> Option<usize> {
-    let mut best = None;
-    let mut cursor = from;
-
-    while cursor < xml.len() {
-        let rel = xml[cursor..].find('<')? + cursor;
-        let after = rel + 1;
-        let rest = &xml[after..];
-
-        // Strip an optional namespace prefix.
-        let (rest, _) = match rest.split_once(':') {
-            Some((prefix, tail)) if !prefix.contains([' ', '/', '>']) => (tail, prefix),
-            _ => (rest, ""),
-        };
-
-        if rest.starts_with(tag) {
-            let next = rest.as_bytes().get(tag.len()).copied();
-            if next.is_none_or(|b| b.is_ascii_whitespace() || b == b'>' || b == b'/') {
-                best = Some(after - 1);
-                break;
-            }
-        }
-        cursor = after;
-    }
-
-    best
-}
-
-/// Read `name="value"` (or `name='value'`) from a tag string.
-fn attribute(tag: &str, name: &str) -> Option<String> {
-    let idx = tag.find(name)?;
-    let after = &tag[idx + name.len()..];
-    let after = after.trim_start();
-    if !after.starts_with('=') {
-        return None;
-    }
-    let after = after[1..].trim_start();
-    let quote = after.chars().next()?;
-    if quote != '"' && quote != '\'' {
-        return None;
-    }
-    let inner = &after[quote.len_utf8()..];
-    let end = inner.find(quote)?;
-    Some(inner[..end].to_string())
-}
-
-/// Return the text of the first element named `tag`.
-fn extract_first_text(xml: &str, tag: &str) -> Option<String> {
-    extract_all_text(xml, tag).into_iter().next()
-}
-
-/// Return the text of every element named `tag`, in document order.
-///
-/// Nested elements of the same name are handled correctly: the outermost
-/// match wins and its full inner XML (including nested tags) is returned.
-fn extract_all_text(xml: &str, tag: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut search_from = 0;
-
-    while let Some(open_rel) = find_element_open(xml, search_from, tag) {
-        // Skip closing tags — those are handled by the close-tag scan below.
-        if xml.as_bytes().get(open_rel + 1) == Some(&b'/') {
-            search_from = open_rel + 2;
-            continue;
-        }
-
-        let Some(gt_rel) = xml[open_rel..].find('>') else {
-            break;
-        };
-        let open_end = open_rel + gt_rel + 1;
-        let open_tag = &xml[open_rel..open_end];
-
-        // Self-closing elements carry no text.
-        if open_tag.trim_end().ends_with('/') {
-            search_from = open_end;
-            continue;
-        }
-
-        let Some((text_end, next_from)) = find_element_span(xml, open_end, tag) else {
-            break;
-        };
-
-        out.push(decode_xml_entities(xml[open_end..text_end].trim()));
-        search_from = next_from;
-    }
-
-    out
-}
-
-/// Given the index just past an element's opening `>`, return
-/// `(text_end, next_search_start)` where `text_end` is the index of the
-/// matching closing tag's `<` and `next_search_start` is just past that
-/// closing tag's `>`.
-///
-/// Tracks nesting depth so that `<a><a>x</a></a>` yields `x` for the inner
-/// element and the full inner XML for the outer one.
-fn find_element_span(xml: &str, from: usize, tag: &str) -> Option<(usize, usize)> {
-    let mut cursor = from;
-    let mut depth = 1u32;
-
-    while cursor < xml.len() {
-        let rel = xml[cursor..].find('<')? + cursor;
-        let after = rel + 1;
-        let is_close = xml.as_bytes().get(after) == Some(&b'/');
-        let name_start = if is_close { after + 1 } else { after };
-        let rest = &xml[name_start..];
-
-        // Strip an optional namespace prefix such as `n:` or `s:`.
-        let local = match rest.split_once(':') {
-            Some((prefix, tail))
-                if !prefix.is_empty() && !prefix.contains([' ', '/', '>', '\t', '\r', '\n']) =>
-            {
-                tail
-            }
-            _ => rest,
-        };
-
-        let matches = local.starts_with(tag)
-            && local
-                .as_bytes()
-                .get(tag.len())
-                .is_none_or(|b| b.is_ascii_whitespace() || *b == b'>');
-
-        if matches {
-            if is_close {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    // `rel` is the '<' of the matching closing tag.
-                    let gt = xml[name_start..].find('>')?;
-                    return Some((rel, name_start + gt + 1));
-                }
-            } else {
-                depth += 1;
-            }
-        }
-
-        cursor = after;
-    }
-
-    None
-}
-
-/// Decode the five predefined XML entities plus numeric character references.
-fn decode_xml_entities(input: &str) -> String {
-    if !input.contains('&') {
-        return input.to_string();
-    }
-
-    let mut out = String::with_capacity(input.len());
-    let mut rest = input;
-
-    while let Some(idx) = rest.find('&') {
-        out.push_str(&rest[..idx]);
-        let after = &rest[idx..];
-        let Some(end) = after.find(';') else {
-            out.push_str(after);
-            return out;
-        };
-        let entity = &after[1..end];
-
-        match entity {
-            "amp" => out.push('&'),
-            "lt" => out.push('<'),
-            "gt" => out.push('>'),
-            "quot" => out.push('"'),
-            "apos" => out.push('\''),
-            _ => {
-                if let Some(hex) = entity
-                    .strip_prefix("#x")
-                    .or_else(|| entity.strip_prefix("#X"))
-                {
-                    if let Ok(cp) = u32::from_str_radix(hex, 16) {
-                        if let Some(ch) = char::from_u32(cp) {
-                            out.push(ch);
-                        }
-                    }
-                } else if let Some(dec) = entity.strip_prefix('#') {
-                    if let Ok(cp) = dec.parse::<u32>() {
-                        if let Some(ch) = char::from_u32(cp) {
-                            out.push(ch);
-                        }
-                    }
-                } else {
-                    out.push_str(&after[..=end]);
-                }
-            }
-        }
-
-        rest = &after[end + 1..];
-    }
-
-    out.push_str(rest);
-    out
-}
-
-/// Extract a human-readable message from a SOAP fault, if present.
-///
-/// Prefers the deepest `<Text>` / `<faultstring>` value so that wrapping
-/// elements such as `<Reason>` do not leak their nested XML into the message.
-#[must_use]
 /// Whether a SOAP fault string represents a transient device-side condition
 /// worth retrying (as opposed to a permanent error like bad credentials).
 fn is_transient_fault(fault: &str) -> bool {
@@ -839,20 +645,7 @@ fn is_transient_fault(fault: &str) -> bool {
 
 #[must_use]
 pub fn extract_fault(xml: &str) -> Option<String> {
-    if !xml.contains("Fault") {
-        return None;
-    }
-
-    let candidates = ["Text", "faultstring", "Reason", "Subcode"];
-    for tag in candidates {
-        let values = extract_all_text(xml, tag);
-        // The innermost match is the last one found in document order.
-        if let Some(last) = values.into_iter().rev().find(|v| !v.trim().is_empty()) {
-            return Some(last);
-        }
-    }
-
-    Some("Unknown SOAP fault".to_string())
+    xml::fault(xml)
 }
 
 // ============================================================================
@@ -1211,12 +1004,12 @@ impl AmtWsmanClient {
         soap: &SoapRequest,
     ) -> Result<SoapResponse, AmtError> {
         let url = format!("{}{WSMAN_PATH}", self.base_url());
-        let envelope = soap.to_envelope();
+        let envelope = soap.checked_envelope()?;
 
         // Challenge with a read so a power write goes on the wire once.
         let power = is_power_action(&soap.action, &soap.resource_uri, &soap.body_xml);
         let mut response = if power {
-            let probe = SoapRequest::new("Get", &soap.resource_uri).to_envelope();
+            let probe = SoapRequest::new("Get", &soap.resource_uri).checked_envelope()?;
             let challenge = self.post_raw(&url, &probe, None).await?;
             if challenge.status().as_u16() != 401 {
                 return Err(AmtError::NotAmt("Expected a Digest challenge".into()));
@@ -1268,7 +1061,7 @@ impl AmtWsmanClient {
         }
 
         let status = response.status().as_u16();
-        let body = response.text().await.map_err(AmtError::Network)?;
+        let body = xml::read(response).await?;
 
         if matches!(status, 401 | 403) {
             return Err(AmtError::Auth(
@@ -1304,50 +1097,30 @@ impl AmtWsmanClient {
     /// Enumerate a resource and follow up with Pull requests until the full
     /// item set is returned.
     ///
-    /// AMT firmware answers `Enumerate` with only an `EnumerationContext`;
-    /// the instances themselves arrive via WS-Enumeration `Pull`. This method
-    /// performs both steps and returns the final `PullResponse`, whose XML
-    /// contains the `<Items>` payload. If the device answers the initial
-    /// Enumerate with items inline (some firmware revisions do), that
-    /// response is returned unchanged.
+    /// Follow the current context. Keep inline items and reject incomplete
+    /// results if a sequence stalls or exceeds the page or byte budget.
     ///
     /// # Errors
     ///
-    /// Propagates [`Self::request`] errors plus [`AmtError::Soap`] on fault.
+    /// Returns transport, XML, budget and SOAP errors without partial results.
     pub async fn enumerate_all(&mut self, resource_uri: &str) -> Result<SoapResponse, AmtError> {
         let first = self.enumerate(resource_uri).await?;
-
-        let Some(context) = first.find_text("EnumerationContext") else {
-            // No context means the items were already included inline.
+        let mut pages = xml::Enumeration::default();
+        let Some(mut token) = pages.push(&first)? else {
             return Ok(first);
         };
-
-        let mut xml = String::new();
-        let mut end_of_sequence = false;
-        while !end_of_sequence {
+        loop {
             let body = format!(
-                r#"<e:Pull xmlns:e="{enum_ns}"><e:EnumerationContext>{context}</e:EnumerationContext><e:MaxElements>32</e:MaxElements></e:Pull>"#,
-                enum_ns = ENUMERATION_NS,
-                context = escape_xml(&context),
+                r#"<e:Pull xmlns:e="{ENUMERATION_NS}"><e:EnumerationContext>{}</e:EnumerationContext><e:MaxElements>32</e:MaxElements></e:Pull>"#,
+                escape_xml(&token),
             );
             let soap = SoapRequest::new("Pull", resource_uri).with_body(body);
-            let resp = self.request(&soap).await?;
-            if let Some(fault) = resp.fault.clone() {
-                return Err(AmtError::Soap(fault));
-            }
-            xml.push_str(&resp.xml);
-            end_of_sequence = resp.find_text("EndOfSequence").is_some();
-            if !end_of_sequence && resp.find_text("EnumerationContext").is_none() {
-                // Device ended the sequence without an explicit marker.
-                break;
-            }
+            let response = self.request(&soap).await?;
+            let Some(next) = pages.push(&response)? else {
+                return pages.finish();
+            };
+            token = next;
         }
-
-        Ok(SoapResponse {
-            xml,
-            fault: None,
-            status: 200,
-        })
     }
 
     /// Get a single resource instance identified by `selectors`.
@@ -1693,24 +1466,7 @@ pub async fn start_serial(
     validate_baud_rate(baud_rate)?;
 
     // RequestState with MuxInstanceType=CIRA (SOL) and MuxTypeEnum=COM2.
-    let body = format!(
-        concat!(
-            "<e:RequestState>",
-            "<w:SelectorSet>",
-            "<w:Selector Name=\"MuxInstanceType\">CIRA</w:Selector>",
-            "<w:Selector Name=\"MuxTypeEnum\">COM2</w:Selector>",
-            "</w:SelectorSet>",
-            "<InputData><RS232Config>",
-            "<BaudRate>{baud_rate}</BaudRate>",
-            "<DataBits>8</DataBits>",
-            "<Parity>None</Parity>",
-            "<StopBits>1</StopBits>",
-            "<FifoEnabled>true</FifoEnabled>",
-            "</RS232Config></InputData>",
-            "</e:RequestState>"
-        ),
-        baud_rate = baud_rate,
-    );
+    let body = serial_start_body(baud_rate);
 
     let response = client
         .invoke("RequestState", REDIRECTION_SERVICE_URI, &body)
@@ -1735,20 +1491,42 @@ pub async fn start_serial(
 /// Propagates WS-MAN errors from the `EndSession` invocation.
 pub async fn end_serial(client: &mut AmtWsmanClient, session_id: &str) -> Result<(), AmtError> {
     let body = format!(
-        concat!(
-            "<e:EndSession>",
-            "<w:SelectorSet>",
-            "<w:Selector Name=\"SessionIdentification\">{id}</w:Selector>",
-            "</w:SelectorSet>",
-            "</e:EndSession>"
-        ),
-        id = escape_xml(session_id),
+        concat!("<e:EndSession>", "{}", "</e:EndSession>"),
+        serial_selector(session_id),
     );
 
     client
         .invoke("EndSession", REDIRECTION_SERVICE_URI, &body)
         .await?;
     Ok(())
+}
+
+fn serial_start_body(baud_rate: u32) -> String {
+    format!(
+        concat!(
+            "<e:RequestState>",
+            "<w:SelectorSet>",
+            "<w:Selector Name=\"MuxInstanceType\">CIRA</w:Selector>",
+            "<w:Selector Name=\"MuxTypeEnum\">COM2</w:Selector>",
+            "</w:SelectorSet>",
+            "<InputData><RS232Config>",
+            "<BaudRate>{baud_rate}</BaudRate>",
+            "<DataBits>8</DataBits>",
+            "<Parity>None</Parity>",
+            "<StopBits>1</StopBits>",
+            "<FifoEnabled>true</FifoEnabled>",
+            "</RS232Config></InputData>",
+            "</e:RequestState>"
+        ),
+        baud_rate = baud_rate,
+    )
+}
+
+fn serial_selector(session_id: &str) -> String {
+    format!(
+        r#"<w:SelectorSet><w:Selector Name="SessionIdentification">{}</w:Selector></w:SelectorSet>"#,
+        escape_xml(session_id)
+    )
 }
 
 /// Reject baud rates outside the range RS-232 supports.
@@ -1771,6 +1549,9 @@ fn validate_baud_rate(baud: u32) -> Result<(), AmtError> {
 /// Errors produced by the WS-MAN layer.
 #[derive(Debug, thiserror::Error)]
 pub enum AmtError {
+    /// Malformed or incomplete XML, or a response outside the supported limits.
+    #[error("Invalid or incomplete WS-MAN XML, or response limit exceeded")]
+    InvalidXml,
     /// Transport-level failure talking to the device.
     #[error("Network error: {0}")]
     Network(#[from] reqwest::Error),
@@ -1970,7 +1751,7 @@ mod tests {
 
     #[test]
     fn extracts_text_and_selectors_from_response() {
-        let xml = r#"<?xml version="1.0"?><s:Envelope><s:Body>
+        let xml = r#"<?xml version="1.0"?><s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:n="urn:device" xmlns:e="urn:enum"><s:Body>
             <e:EnumerateResponse>
               <e:EnumerationContext>ctx-1</e:EnumerationContext>
               <Items>
@@ -2005,8 +1786,43 @@ mod tests {
     }
 
     #[test]
+    fn serial_envelopes_bind_namespaces_and_escape_identifiers() {
+        let id = "<&'quoted>";
+        for (action, body) in [
+            ("RequestState", serial_start_body(9600)),
+            (
+                "EndSession",
+                format!("<e:EndSession>{}</e:EndSession>", serial_selector(id)),
+            ),
+        ] {
+            let request = SoapRequest::new(action, REDIRECTION_SERVICE_URI).with_body(body);
+            let envelope = request.checked_envelope().unwrap();
+            let doc = xml::parse(&envelope).unwrap();
+            assert!(doc
+                .descendants()
+                .any(|n| n.has_tag_name((REDIRECTION_SERVICE_URI, action))));
+            assert!(doc.descendants().any(|n| n.has_tag_name((WSA_NS, "Action"))
+                && n.text() == Some(action_uri(action).as_str())));
+            if action == "EndSession" {
+                assert!(doc
+                    .descendants()
+                    .any(|n| n.has_tag_name((WSMAN_NS, "Selector")) && n.text() == Some(id)));
+            }
+        }
+        for action in ["", "not valid", "1bad", "x:y", "bad/thing", "<tag>"] {
+            assert!(SoapRequest::new(action, "urn:test")
+                .checked_envelope()
+                .is_err());
+        }
+        assert!(SoapRequest::new("Get", "urn:test")
+            .with_body("<unknown:Tag/>")
+            .checked_envelope()
+            .is_err());
+    }
+
+    #[test]
     fn detects_soap_fault() {
-        let xml = "<s:Envelope><s:Body><s:Fault><s:Reason><s:Text>Access Denied</s:Text></s:Reason></s:Fault></s:Body></s:Envelope>";
+        let xml = "<s:Envelope xmlns:s='http://www.w3.org/2003/05/soap-envelope'><s:Body><s:Fault><s:Reason><s:Text>Access Denied</s:Text></s:Reason></s:Fault></s:Body></s:Envelope>";
         let response = SoapResponse {
             xml: xml.to_string(),
             fault: extract_fault(xml),
@@ -2036,8 +1852,10 @@ mod tests {
 
     #[test]
     fn decodes_xml_entities() {
-        assert_eq!(decode_xml_entities("a &amp; b &lt;c&gt;"), "a & b <c>");
-        assert_eq!(decode_xml_entities("&#65;&#x42;"), "AB");
+        assert_eq!(
+            xml::texts("<T>a &amp; b &lt;c&gt; &#65;&#x42;</T>", "T"),
+            ["a & b <c> AB"]
+        );
     }
 
     #[test]

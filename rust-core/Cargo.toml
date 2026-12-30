@@ -9,6 +9,7 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]
 # HTTP/WSMAN client
+roxmltree = "0.21.3"
 # Android has no system OpenSSL. Keep the other default features and use
 # the same Rustls transport already used for pinned WS-MAN connections.
 reqwest = { version = "0.12", default-features = false, features = ["charset", "http2", "system-proxy", "rustls-tls", "cookies", "stream"] }

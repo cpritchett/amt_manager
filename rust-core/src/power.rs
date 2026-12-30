@@ -251,6 +251,9 @@ pub async fn execute(
     client: &mut AmtWsmanClient,
     request: Request,
 ) -> Result<Reply, String> {
+    if matches!(caller, Caller::Unauthenticated) {
+        return reject(dir, caller, &client.base_url(), request).await;
+    }
     let attempt = Attempt::new(caller, &client.base_url(), request);
     let (attempt, decision) = transaction(dir, move |db| {
         let decision = attempt.claim(db)?;
@@ -276,12 +279,11 @@ pub async fn execute(
             reply
         }
         Decision::Write => {
-            let soap = SoapRequest::new("RequestState", POWER_URI).with_body(format!(
-                "<e:RequestState><w:SelectorSet><w:Selector Name=\"PowerState\">{}</w:Selector></w:SelectorSet></e:RequestState>",attempt.command));
+            let soap = power_request(&attempt.command);
             let response = tokio::time::timeout(IO_LIMIT, client.request_once(&soap)).await;
             let outcome = match response {
                 Ok(Ok(response)) => classify(&response),
-                Ok(Err(AmtError::Auth(_) | AmtError::NotAmt(_))) => "rejected",
+                Ok(Err(AmtError::Auth(_))) => "rejected",
                 _ => "unknown",
             };
             attempt.reply(outcome)
@@ -298,6 +300,12 @@ pub async fn execute(
         }
         Ok(reply)
     }).await
+}
+
+fn power_request(command: &str) -> SoapRequest {
+    SoapRequest::new("RequestState", POWER_URI).with_body(format!(
+        r#"<e:RequestState><w:SelectorSet><w:Selector Name="PowerState">{}</w:Selector></w:SelectorSet></e:RequestState>"#,
+        crate::wsman::escape_xml(command)))
 }
 
 fn classify(response: &SoapResponse) -> &'static str {
@@ -318,10 +326,25 @@ fn classify(response: &SoapResponse) -> &'static str {
     if !response.is_success() {
         return "unknown";
     }
-    match response
-        .find_text("ReturnValue")
-        .and_then(|v| v.trim().parse::<u32>().ok())
-    {
+    let Ok(doc) = roxmltree::Document::parse(&response.xml) else {
+        return "unknown";
+    };
+    let ns = "http://www.w3.org/2003/05/soap-envelope";
+    let Some(body) = doc
+        .root_element()
+        .children()
+        .find(|n| n.has_tag_name((ns, "Body")))
+    else {
+        return "unknown";
+    };
+    let mut values = body
+        .descendants()
+        .filter(|n| n.is_element() && n.tag_name().name() == "ReturnValue");
+    let value = values.next().and_then(|n| n.text());
+    if values.next().is_some() {
+        return "unknown";
+    }
+    match value.and_then(|v| v.trim().parse::<u32>().ok()) {
         Some(0 | 4096) => "accepted",
         Some(_) => "rejected",
         None => "unknown",
@@ -331,6 +354,28 @@ fn classify(response: &SoapResponse) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn power_envelope_binds_the_resource_and_selector() {
+        let value = "reserved <&>";
+        let text = power_request(value).to_envelope();
+        let doc = roxmltree::Document::parse(&text).unwrap();
+        let request = doc
+            .descendants()
+            .find(|n| n.has_tag_name((POWER_URI, "RequestState")))
+            .unwrap();
+        let selector = request
+            .descendants()
+            .find(|n| {
+                n.has_tag_name(("http://schemas.dmtf.org/wbem/wsman/1/wsman.xsd", "Selector"))
+            })
+            .unwrap();
+        assert_eq!(selector.text(), Some(value));
+        assert_eq!(selector.attribute("Name"), Some("PowerState"));
+        assert!(doc.descendants().any(
+            |n| n.text() == Some("http://schemas.xmlsoap.org/ws/2004/09/transfer/RequestState")
+        ));
+    }
 
     fn input(id: &str, command: &str) -> Request {
         Request {
