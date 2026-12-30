@@ -1830,7 +1830,7 @@ async fn add_device_resolves_port_zero_before_pin_guard_and_preserves_http_port(
         Some(0)
     );
 
-    // End-to-end 409 Conflict pin-change guard on an ephemeral TLS port.
+    // An explicit conflict is rejected before I/O. A changed peer instead fails TLS.
     let tls_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let tls_port = tls_listener.local_addr().unwrap().port();
     timeout(LIMIT, async {
@@ -1864,18 +1864,18 @@ async fn add_device_resolves_port_zero_before_pin_guard_and_preserves_http_port(
                 )
                     .into_response();
             }
-            "<s:Envelope><s:Body><SystemName>Desk</SystemName><InstanceID>AMT</InstanceID><VersionString>16.1</VersionString><ReturnValue>0</ReturnValue></s:Body></s:Envelope>".into_response()
+            "<s:Envelope xmlns:s='http://www.w3.org/2003/05/soap-envelope'><s:Body><SystemName>Desk</SystemName><InstanceID>AMT</InstanceID><VersionString>16.1</VersionString><ReturnValue>0</ReturnValue></s:Body></s:Envelope>".into_response()
         }
         let app = Router::new().route("/wsman", get(wsman_probe).post(wsman_probe));
 
         let (tls1, pin1) = make_tls("127.0.0.1");
-        let (tls2, _pin2) = make_tls("127.0.0.1");
+        let (tls2, pin2) = make_tls("127.0.0.1");
         {
             let mut devices = lab.state.devices.lock().await;
             devices[0].use_tls = true;
             devices[0].https_port = tls_port;
             devices[0].http_port = 16992;
-            devices[0].cert_fingerprint = pin1;
+            devices[0].cert_fingerprint = pin1.clone();
         }
         drop(tls1);
 
@@ -1904,21 +1904,23 @@ async fn add_device_resolves_port_zero_before_pin_guard_and_preserves_http_port(
             }
         });
 
-        let res = lab
-            .client
-            .post(lab.url("/api/devices"))
-            .header("X-Relay-Token", TOKEN)
-            .json(&json!({
-                "host": "127.0.0.1",
-                "port": tls_port,
-                "useTls": true,
-                "username": "admin",
-                "password": "pw",
-            }))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(res.status(), StatusCode::CONFLICT);
+        let mut request = json!({
+            "host": "127.0.0.1",
+            "port": tls_port,
+            "useTls": true,
+            "username": "admin",
+            "password": "pw",
+            "certificatePin": pin2,
+        });
+        for expected in [StatusCode::CONFLICT, StatusCode::BAD_GATEWAY] {
+            let res = lab.client.post(lab.url("/api/devices"))
+                .header("X-Relay-Token", TOKEN)
+                .json(&request)
+                .send().await.unwrap();
+            assert_eq!(res.status(), expected);
+            assert_eq!(lab.state.devices.lock().await[0].cert_fingerprint, pin1);
+            request["certificatePin"] = json!(pin1);
+        }
         tls_server.abort();
         let _ = tls_server.await;
 
