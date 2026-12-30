@@ -510,7 +510,7 @@ pub async fn discover_ssdp(timeout: Duration) -> Result<Vec<DeviceInfo>, AmtErro
                     continue;
                 };
 
-                let host = host_from_url(&location).unwrap_or_default();
+                let host = normalize_device_host(&host_from_url(&location).unwrap_or_default());
                 if host.is_empty() || !seen.insert(host.clone()) {
                     continue;
                 }
@@ -638,6 +638,9 @@ mod tests {
         for host in ["büro.local", "  BÜRO.LOCAL. "] {
             assert_eq!(stable_device_id(host), "amt-d25d5ec6b895664d", "{host}");
         }
+        assert_eq!(normalize_device_host("..."), "");
+        assert_eq!(normalize_device_host("   "), "");
+        assert_eq!(normalize_device_host("Nuc01.local."), "nuc01.local");
     }
 
     #[test]
