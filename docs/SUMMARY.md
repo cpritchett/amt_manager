@@ -5,6 +5,7 @@
 # Using AMT Manager
 
 - [Offline desktop](demo.md)
+- [Script preview](script-preview.md)
 - [First device](homelab.md)
 - [Remote consoles](console.md)
 - [Power and recovery](power.md)
