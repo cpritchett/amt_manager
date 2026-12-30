@@ -12,6 +12,9 @@ Close the app and stop the relay before copying data. Take a consistent SQLite b
 | Native Rust client (Windows, Linux, macOS and iOS) | `amt_secrets.db` in the platform app-data directory or the file selected by `AMT_MANAGER_DB_PATH` | OS keyring service `amt_manager`, account `master-key` |
 | Relay | `relay-state.json` in `RELAY_DATA_DIR` and the [power journal](power.md) | Matching `relay.key` or the supplied `RELAY_CRYPTO_KEY`, the TLS certificate chain and private key, and access to the shared `RELAY_AUTH_TOKEN` |
 
+On Linux, also check [application support](qualification.md#repeat-a-clean-installation) for `amt_credentials.db` when the profile was created without an XDG Documents directory.
+
+
 The database files contain readable metadata. Older Flutter files can also contain the master key, a token or an unencrypted certificate. Treat all copies as sensitive, even after migration. Removing a row does not erase earlier backups or journal pages.
 
 ## What changes during an upgrade
