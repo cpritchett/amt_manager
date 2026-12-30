@@ -225,6 +225,15 @@ struct AddDeviceRequest {
     password: String,
     #[serde(default, rename = "useTls", alias = "use_tls")]
     use_tls: Option<bool>,
+    #[serde(default, rename = "certificatePin")]
+    certificate_pin: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CertificateRequest {
+    host: String,
+    port: u16,
 }
 
 fn default_use_tls() -> bool {
@@ -835,6 +844,7 @@ fn router(state: RelayState) -> Router {
         .route("/api/devices", get(handler_list_devices))
         .route("/api/devices", post(handler_add_device))
         .route("/api/devices", axum::routing::delete(handler_delete_device))
+        .route("/api/devices/certificate", post(handler_device_certificate))
         .route("/api/credentials", post(handler_save_credentials))
         .route(
             "/api/credentials/validate",
@@ -927,6 +937,79 @@ async fn handler_list_devices(state: axum::extract::State<RelayState>) -> axum::
     .into_response()
 }
 
+/// Only observe a leaf. No account fields, trust updates or credentials.
+async fn handler_device_certificate(
+    Json(req): Json<CertificateRequest>,
+) -> axum::response::Response {
+    match wsman::observe_device_certificate(&req.host, req.port).await {
+        Ok(pin) => Json(serde_json::json!({"fingerprint":pin})).into_response(),
+        Err(_) => StatusCode::BAD_GATEWAY.into_response(),
+    }
+}
+
+fn same_endpoint(device: &DeviceInfo, host: &str, port: u16, tls: bool) -> bool {
+    device
+        .ip_address
+        .trim_end_matches('.')
+        .eq_ignore_ascii_case(host.trim_end_matches('.'))
+        && (if tls {
+            device.https_port
+        } else {
+            device.http_port
+        }) == port
+}
+
+// Resolve trust before contacting the device. A request cannot replace a
+// saved pin, including on a validation-only call. Do not hold locks over I/O.
+async fn probe_approved(
+    state: &RelayState,
+    req: &AddDeviceRequest,
+) -> Result<(amt_manager_core::api::DeviceInfo, bool), StatusCode> {
+    let tls = match (req.use_tls, req.port) {
+        (Some(value), _) => value,
+        (None, 16992) => false,
+        (None, 16993) => true,
+        _ => return Err(StatusCode::BAD_REQUEST),
+    };
+    let port = wsman::management_port(req.port, tls);
+    let host = wsman::device_host(&req.host).map_err(|_| StatusCode::BAD_REQUEST)?;
+    let supplied = req.certificate_pin.as_deref().map(normalize_fingerprint);
+    let mut approved = supplied;
+    {
+        let devices = state.devices.lock().await;
+        for saved in devices
+            .iter()
+            .filter(|d| same_endpoint(d, &host, port, tls))
+        {
+            if saved.cert_fingerprint.is_empty() {
+                continue;
+            }
+            let pin = normalize_fingerprint(&saved.cert_fingerprint);
+            if !tls || approved.as_ref().is_some_and(|value| *value != pin) {
+                return Err(StatusCode::CONFLICT);
+            }
+            approved = Some(pin);
+        }
+    }
+    if tls != approved.is_some() {
+        return Err(StatusCode::PRECONDITION_REQUIRED);
+    }
+    let info = wsman::test_device_connection(
+        &host,
+        port,
+        &req.username,
+        &req.password,
+        tls,
+        approved.as_deref(),
+    )
+    .await
+    .map_err(|err| match err {
+        wsman::AmtError::Auth(_) => StatusCode::UNAUTHORIZED,
+        _ => StatusCode::BAD_GATEWAY,
+    })?;
+    Ok((info, tls))
+}
+
 /// Register a device manually and store its credentials (POST /api/devices).
 async fn handler_add_device(
     state: axum::extract::State<RelayState>,
@@ -934,28 +1017,15 @@ async fn handler_add_device(
 ) -> axum::response::Response {
     tracing::info!("Adding device: {}:{}", req.host, req.port);
 
-    // Verify the device actually speaks AMT WS-MAN before listing it.
-    // AMT devices ship factory self-signed certificates, so chain validation
-    // is skipped here; the probe captures the leaf fingerprint and stores it
-    // on the device record, which later enforces pinning (trust on first use).
-    let use_tls = req.use_tls.unwrap_or(req.port == 16993);
-    let probe = amt_manager_core::wsman::test_device_connection(
-        &req.host,
-        req.port,
-        &req.username,
-        &req.password,
-        use_tls,
-        true,
-    )
-    .await;
-
-    let Ok(core_device) = probe else {
-        return (
-            StatusCode::BAD_GATEWAY,
-            Json(serde_json::json!({"status":"error","message":"Device probe failed"})),
-        )
-            .into_response();
-    };
+    let (core_device, use_tls) =
+        match probe_approved(&state, &req).await {
+            Ok(result) => result,
+            Err(status) => return (
+                status,
+                Json(serde_json::json!({"status":"error","message":"Device verification failed"})),
+            )
+                .into_response(),
+        };
     let mut device = DeviceInfo::from_core(&core_device);
     device.use_tls = use_tls;
     if use_tls {
@@ -964,9 +1034,9 @@ async fn handler_add_device(
     }
     device.id = Uuid::new_v4().to_string();
     let mut devices = state.devices.lock().await;
-    let previous = devices.iter().position(|d| {
-        d.ip_address == req.host && (if use_tls { d.https_port } else { d.http_port }) == req.port
-    });
+    let previous = devices
+        .iter()
+        .position(|d| same_endpoint(d, &core_device.host, core_device.port, use_tls));
     if let Some(index) = previous {
         let existing = &devices[index];
         if !existing.cert_fingerprint.is_empty()
@@ -1056,31 +1126,14 @@ async fn handler_delete_device(
 
 /// Test credentials against an AMT device without storing a device or credentials.
 async fn handler_validate_credentials(
+    State(state): State<RelayState>,
     Json(req): Json<AddDeviceRequest>,
 ) -> axum::response::Response {
-    let use_tls = req.use_tls.unwrap_or(req.port == 16993);
-    // AMT devices ship factory self-signed certificates; skip chain validation
-    // here (the add-device flow captures and pins the fingerprint instead).
-    match amt_manager_core::wsman::test_device_connection(
-        &req.host,
-        req.port,
-        &req.username,
-        &req.password,
-        use_tls,
-        true,
-    )
-    .await
-    {
-        Ok(_) => Json(serde_json::json!({
-            "status": "ok",
-        }))
-        .into_response(),
-        Err(err) => (
-            StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({
-                "status": "error",
-                "message": err.to_string(),
-            })),
+    match probe_approved(&state, &req).await {
+        Ok(_) => Json(serde_json::json!({"status":"ok"})).into_response(),
+        Err(status) => (
+            status,
+            Json(serde_json::json!({"status":"error","message":"Device verification failed"})),
         )
             .into_response(),
     }
@@ -1263,7 +1316,8 @@ async fn device_client(state: &RelayState, id: &str) -> Result<(String, AmtWsman
     };
     let host = device.ip_address.clone();
     let client =
-        AmtWsmanClient::with_cert_policy(&host, port, &username, &password, device.use_tls, policy);
+        AmtWsmanClient::with_cert_policy(&host, port, &username, &password, device.use_tls, policy)
+            .map_err(|_| error("Invalid device connection settings"))?;
     Ok((host, client))
 }
 

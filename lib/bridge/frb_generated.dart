@@ -91,6 +91,8 @@ abstract class RustLibApi extends BaseApi {
       required int port,
       required String username,
       required String password,
+      required bool useTls,
+      String? certificatePin,
       required String sessionId});
 
   Future<void> crateApiEndKvmSession(
@@ -98,6 +100,8 @@ abstract class RustLibApi extends BaseApi {
       required int port,
       required String username,
       required String password,
+      required bool useTls,
+      String? certificatePin,
       required String sessionId});
 
   Future<void> crateApiEndSerialSession(
@@ -105,6 +109,8 @@ abstract class RustLibApi extends BaseApi {
       required int port,
       required String username,
       required String password,
+      required bool useTls,
+      String? certificatePin,
       required String sessionId});
 
   Future<CredentialEntry?> crateApiGetCredentials({required String deviceId});
@@ -175,6 +181,8 @@ abstract class RustLibApi extends BaseApi {
       required int port,
       required String username,
       required String password,
+      required bool useTls,
+      String? certificatePin,
       required String isoPath});
 
   Future<KvmSession> crateApiStartKvmSession(
@@ -183,7 +191,8 @@ abstract class RustLibApi extends BaseApi {
       required int port,
       required String username,
       required String password,
-      required bool useTls});
+      required bool useTls,
+      String? certificatePin});
 
   Future<SerialSession> crateApiStartSerialSession(
       {required String deviceId,
@@ -191,6 +200,8 @@ abstract class RustLibApi extends BaseApi {
       required int port,
       required String username,
       required String password,
+      required bool useTls,
+      String? certificatePin,
       required int baudRate});
 
   Future<DeviceInfo> crateApiTestConnection(
@@ -199,7 +210,7 @@ abstract class RustLibApi extends BaseApi {
       required String username,
       required String password,
       required bool useTls,
-      required bool skipCertCheck});
+      String? certificatePin});
 
   Future<WsmanResponse> crateApiWsmanRequest(
       {required String host,
@@ -278,6 +289,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       required int port,
       required String username,
       required String password,
+      required bool useTls,
+      String? certificatePin,
       required String sessionId}) {
     return handler.executeNormal(NormalTask(
       callFfi: (port_) {
@@ -286,6 +299,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         sse_encode_u_16(port, serializer);
         sse_encode_String(username, serializer);
         sse_encode_String(password, serializer);
+        sse_encode_bool(useTls, serializer);
+        sse_encode_opt_String(certificatePin, serializer);
         sse_encode_String(sessionId, serializer);
         pdeCallFfi(generalizedFrbRustBinding, serializer,
             funcId: 3, port: port_);
@@ -295,14 +310,30 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         decodeErrorData: sse_decode_String,
       ),
       constMeta: kCrateApiEndIderSessionConstMeta,
-      argValues: [host, port, username, password, sessionId],
+      argValues: [
+        host,
+        port,
+        username,
+        password,
+        useTls,
+        certificatePin,
+        sessionId
+      ],
       apiImpl: this,
     ));
   }
 
   TaskConstMeta get kCrateApiEndIderSessionConstMeta => const TaskConstMeta(
         debugName: "end_ider_session",
-        argNames: ["host", "port", "username", "password", "sessionId"],
+        argNames: [
+          "host",
+          "port",
+          "username",
+          "password",
+          "useTls",
+          "certificatePin",
+          "sessionId"
+        ],
       );
 
   @override
@@ -311,6 +342,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       required int port,
       required String username,
       required String password,
+      required bool useTls,
+      String? certificatePin,
       required String sessionId}) {
     return handler.executeNormal(NormalTask(
       callFfi: (port_) {
@@ -319,6 +352,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         sse_encode_u_16(port, serializer);
         sse_encode_String(username, serializer);
         sse_encode_String(password, serializer);
+        sse_encode_bool(useTls, serializer);
+        sse_encode_opt_String(certificatePin, serializer);
         sse_encode_String(sessionId, serializer);
         pdeCallFfi(generalizedFrbRustBinding, serializer,
             funcId: 4, port: port_);
@@ -328,14 +363,30 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         decodeErrorData: sse_decode_String,
       ),
       constMeta: kCrateApiEndKvmSessionConstMeta,
-      argValues: [host, port, username, password, sessionId],
+      argValues: [
+        host,
+        port,
+        username,
+        password,
+        useTls,
+        certificatePin,
+        sessionId
+      ],
       apiImpl: this,
     ));
   }
 
   TaskConstMeta get kCrateApiEndKvmSessionConstMeta => const TaskConstMeta(
         debugName: "end_kvm_session",
-        argNames: ["host", "port", "username", "password", "sessionId"],
+        argNames: [
+          "host",
+          "port",
+          "username",
+          "password",
+          "useTls",
+          "certificatePin",
+          "sessionId"
+        ],
       );
 
   @override
@@ -344,6 +395,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       required int port,
       required String username,
       required String password,
+      required bool useTls,
+      String? certificatePin,
       required String sessionId}) {
     return handler.executeNormal(NormalTask(
       callFfi: (port_) {
@@ -352,6 +405,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         sse_encode_u_16(port, serializer);
         sse_encode_String(username, serializer);
         sse_encode_String(password, serializer);
+        sse_encode_bool(useTls, serializer);
+        sse_encode_opt_String(certificatePin, serializer);
         sse_encode_String(sessionId, serializer);
         pdeCallFfi(generalizedFrbRustBinding, serializer,
             funcId: 5, port: port_);
@@ -361,14 +416,30 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         decodeErrorData: sse_decode_String,
       ),
       constMeta: kCrateApiEndSerialSessionConstMeta,
-      argValues: [host, port, username, password, sessionId],
+      argValues: [
+        host,
+        port,
+        username,
+        password,
+        useTls,
+        certificatePin,
+        sessionId
+      ],
       apiImpl: this,
     ));
   }
 
   TaskConstMeta get kCrateApiEndSerialSessionConstMeta => const TaskConstMeta(
         debugName: "end_serial_session",
-        argNames: ["host", "port", "username", "password", "sessionId"],
+        argNames: [
+          "host",
+          "port",
+          "username",
+          "password",
+          "useTls",
+          "certificatePin",
+          "sessionId"
+        ],
       );
 
   @override
@@ -885,6 +956,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       required int port,
       required String username,
       required String password,
+      required bool useTls,
+      String? certificatePin,
       required String isoPath}) {
     return handler.executeNormal(NormalTask(
       callFfi: (port_) {
@@ -894,6 +967,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         sse_encode_u_16(port, serializer);
         sse_encode_String(username, serializer);
         sse_encode_String(password, serializer);
+        sse_encode_bool(useTls, serializer);
+        sse_encode_opt_String(certificatePin, serializer);
         sse_encode_String(isoPath, serializer);
         pdeCallFfi(generalizedFrbRustBinding, serializer,
             funcId: 25, port: port_);
@@ -903,7 +978,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         decodeErrorData: sse_decode_String,
       ),
       constMeta: kCrateApiStartIderSessionConstMeta,
-      argValues: [deviceId, host, port, username, password, isoPath],
+      argValues: [
+        deviceId,
+        host,
+        port,
+        username,
+        password,
+        useTls,
+        certificatePin,
+        isoPath
+      ],
       apiImpl: this,
     ));
   }
@@ -916,6 +1000,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           "port",
           "username",
           "password",
+          "useTls",
+          "certificatePin",
           "isoPath"
         ],
       );
@@ -927,7 +1013,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       required int port,
       required String username,
       required String password,
-      required bool useTls}) {
+      required bool useTls,
+      String? certificatePin}) {
     return handler.executeNormal(NormalTask(
       callFfi: (port_) {
         final serializer = SseSerializer(generalizedFrbRustBinding);
@@ -937,6 +1024,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         sse_encode_String(username, serializer);
         sse_encode_String(password, serializer);
         sse_encode_bool(useTls, serializer);
+        sse_encode_opt_String(certificatePin, serializer);
         pdeCallFfi(generalizedFrbRustBinding, serializer,
             funcId: 26, port: port_);
       },
@@ -945,7 +1033,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         decodeErrorData: sse_decode_String,
       ),
       constMeta: kCrateApiStartKvmSessionConstMeta,
-      argValues: [deviceId, host, port, username, password, useTls],
+      argValues: [
+        deviceId,
+        host,
+        port,
+        username,
+        password,
+        useTls,
+        certificatePin
+      ],
       apiImpl: this,
     ));
   }
@@ -958,7 +1054,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           "port",
           "username",
           "password",
-          "useTls"
+          "useTls",
+          "certificatePin"
         ],
       );
 
@@ -969,6 +1066,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       required int port,
       required String username,
       required String password,
+      required bool useTls,
+      String? certificatePin,
       required int baudRate}) {
     return handler.executeNormal(NormalTask(
       callFfi: (port_) {
@@ -978,6 +1077,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         sse_encode_u_16(port, serializer);
         sse_encode_String(username, serializer);
         sse_encode_String(password, serializer);
+        sse_encode_bool(useTls, serializer);
+        sse_encode_opt_String(certificatePin, serializer);
         sse_encode_u_32(baudRate, serializer);
         pdeCallFfi(generalizedFrbRustBinding, serializer,
             funcId: 27, port: port_);
@@ -987,7 +1088,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         decodeErrorData: sse_decode_String,
       ),
       constMeta: kCrateApiStartSerialSessionConstMeta,
-      argValues: [deviceId, host, port, username, password, baudRate],
+      argValues: [
+        deviceId,
+        host,
+        port,
+        username,
+        password,
+        useTls,
+        certificatePin,
+        baudRate
+      ],
       apiImpl: this,
     ));
   }
@@ -1000,6 +1110,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           "port",
           "username",
           "password",
+          "useTls",
+          "certificatePin",
           "baudRate"
         ],
       );
@@ -1011,7 +1123,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       required String username,
       required String password,
       required bool useTls,
-      required bool skipCertCheck}) {
+      String? certificatePin}) {
     return handler.executeNormal(NormalTask(
       callFfi: (port_) {
         final serializer = SseSerializer(generalizedFrbRustBinding);
@@ -1020,7 +1132,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         sse_encode_String(username, serializer);
         sse_encode_String(password, serializer);
         sse_encode_bool(useTls, serializer);
-        sse_encode_bool(skipCertCheck, serializer);
+        sse_encode_opt_String(certificatePin, serializer);
         pdeCallFfi(generalizedFrbRustBinding, serializer,
             funcId: 28, port: port_);
       },
@@ -1029,7 +1141,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         decodeErrorData: sse_decode_String,
       ),
       constMeta: kCrateApiTestConnectionConstMeta,
-      argValues: [host, port, username, password, useTls, skipCertCheck],
+      argValues: [host, port, username, password, useTls, certificatePin],
       apiImpl: this,
     ));
   }
@@ -1042,7 +1154,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           "username",
           "password",
           "useTls",
-          "skipCertCheck"
+          "certificatePin"
         ],
       );
 

@@ -147,6 +147,8 @@ fn wire__crate__api__end_ider_session_impl(
             let api_port = <u16>::sse_decode(&mut deserializer);
             let api_username = <String>::sse_decode(&mut deserializer);
             let api_password = <String>::sse_decode(&mut deserializer);
+            let api_use_tls = <bool>::sse_decode(&mut deserializer);
+            let api_certificate_pin = <Option<String>>::sse_decode(&mut deserializer);
             let api_session_id = <String>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
@@ -157,6 +159,8 @@ fn wire__crate__api__end_ider_session_impl(
                             api_port,
                             api_username,
                             api_password,
+                            api_use_tls,
+                            api_certificate_pin,
                             api_session_id,
                         )
                         .await?;
@@ -194,6 +198,8 @@ fn wire__crate__api__end_kvm_session_impl(
             let api_port = <u16>::sse_decode(&mut deserializer);
             let api_username = <String>::sse_decode(&mut deserializer);
             let api_password = <String>::sse_decode(&mut deserializer);
+            let api_use_tls = <bool>::sse_decode(&mut deserializer);
+            let api_certificate_pin = <Option<String>>::sse_decode(&mut deserializer);
             let api_session_id = <String>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
@@ -204,6 +210,8 @@ fn wire__crate__api__end_kvm_session_impl(
                             api_port,
                             api_username,
                             api_password,
+                            api_use_tls,
+                            api_certificate_pin,
                             api_session_id,
                         )
                         .await?;
@@ -241,6 +249,8 @@ fn wire__crate__api__end_serial_session_impl(
             let api_port = <u16>::sse_decode(&mut deserializer);
             let api_username = <String>::sse_decode(&mut deserializer);
             let api_password = <String>::sse_decode(&mut deserializer);
+            let api_use_tls = <bool>::sse_decode(&mut deserializer);
+            let api_certificate_pin = <Option<String>>::sse_decode(&mut deserializer);
             let api_session_id = <String>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
@@ -251,6 +261,8 @@ fn wire__crate__api__end_serial_session_impl(
                             api_port,
                             api_username,
                             api_password,
+                            api_use_tls,
+                            api_certificate_pin,
                             api_session_id,
                         )
                         .await?;
@@ -945,6 +957,8 @@ fn wire__crate__api__start_ider_session_impl(
             let api_port = <u16>::sse_decode(&mut deserializer);
             let api_username = <String>::sse_decode(&mut deserializer);
             let api_password = <String>::sse_decode(&mut deserializer);
+            let api_use_tls = <bool>::sse_decode(&mut deserializer);
+            let api_certificate_pin = <Option<String>>::sse_decode(&mut deserializer);
             let api_iso_path = <String>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
@@ -956,6 +970,8 @@ fn wire__crate__api__start_ider_session_impl(
                             api_port,
                             api_username,
                             api_password,
+                            api_use_tls,
+                            api_certificate_pin,
                             api_iso_path,
                         )
                         .await?;
@@ -995,6 +1011,7 @@ fn wire__crate__api__start_kvm_session_impl(
             let api_username = <String>::sse_decode(&mut deserializer);
             let api_password = <String>::sse_decode(&mut deserializer);
             let api_use_tls = <bool>::sse_decode(&mut deserializer);
+            let api_certificate_pin = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
                 transform_result_sse::<_, String>(
@@ -1006,6 +1023,7 @@ fn wire__crate__api__start_kvm_session_impl(
                             api_username,
                             api_password,
                             api_use_tls,
+                            api_certificate_pin,
                         )
                         .await?;
                         std::result::Result::Ok(output_ok)
@@ -1043,6 +1061,8 @@ fn wire__crate__api__start_serial_session_impl(
             let api_port = <u16>::sse_decode(&mut deserializer);
             let api_username = <String>::sse_decode(&mut deserializer);
             let api_password = <String>::sse_decode(&mut deserializer);
+            let api_use_tls = <bool>::sse_decode(&mut deserializer);
+            let api_certificate_pin = <Option<String>>::sse_decode(&mut deserializer);
             let api_baud_rate = <u32>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
@@ -1054,6 +1074,8 @@ fn wire__crate__api__start_serial_session_impl(
                             api_port,
                             api_username,
                             api_password,
+                            api_use_tls,
+                            api_certificate_pin,
                             api_baud_rate,
                         )
                         .await?;
@@ -1092,7 +1114,7 @@ fn wire__crate__api__test_connection_impl(
             let api_username = <String>::sse_decode(&mut deserializer);
             let api_password = <String>::sse_decode(&mut deserializer);
             let api_use_tls = <bool>::sse_decode(&mut deserializer);
-            let api_skip_cert_check = <bool>::sse_decode(&mut deserializer);
+            let api_certificate_pin = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
                 transform_result_sse::<_, String>(
@@ -1103,7 +1125,7 @@ fn wire__crate__api__test_connection_impl(
                             api_username,
                             api_password,
                             api_use_tls,
-                            api_skip_cert_check,
+                            api_certificate_pin,
                         )
                         .await?;
                         std::result::Result::Ok(output_ok)

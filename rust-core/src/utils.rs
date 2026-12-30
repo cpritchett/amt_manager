@@ -1,13 +1,34 @@
 //! Utility functions shared across the AMT core library
 
-#[allow(dead_code)]
+/// Accept one bare hostname or IP, never an authority containing a port or userinfo.
 pub fn sanitize_host(host: &str) -> Option<String> {
-    // Remove port if present, validate IP/hostname
-    let host = host.split(':').next()?;
-    if host.is_empty() {
+    if let Some(inner) = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        return inner
+            .parse::<std::net::Ipv6Addr>()
+            .ok()
+            .map(|ip| ip.to_string());
+    }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        return Some(ip.to_string());
+    }
+    let name = host.strip_suffix('.').unwrap_or(host);
+    if name.len() > 253
+        || name.split('.').any(|s| {
+            s.is_empty()
+                || s.len() > 63
+                || s.starts_with('-')
+                || s.ends_with('-')
+                || !s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+    {
         return None;
     }
-    Some(host.to_string())
+    // Reject ambiguous numeric addresses that URL parsing would reinterpret.
+    let parsed = reqwest::Url::parse(&format!("https://{host}/")).ok()?;
+    parsed
+        .host_str()?
+        .eq_ignore_ascii_case(host)
+        .then(|| host.to_ascii_lowercase())
 }
 
 #[allow(dead_code)]
@@ -32,10 +53,21 @@ mod tests {
 
     #[test]
     fn test_sanitize_host() {
-        assert_eq!(
-            sanitize_host("192.168.1.1:16993"),
-            Some("192.168.1.1".to_string())
-        );
+        for host in [
+            "192.168.1.1:16993",
+            "127.1",
+            "[::1]:80",
+            "user@host",
+            "a/b",
+            "a..b",
+            "a?b",
+            "a#b",
+        ] {
+            assert_eq!(sanitize_host(host), None);
+        }
+        for host in ["[::1]", "::1"] {
+            assert_eq!(sanitize_host(host).as_deref(), Some("::1"));
+        }
         assert_eq!(sanitize_host("amt.local"), Some("amt.local".to_string()));
         assert_eq!(sanitize_host(""), None);
     }
