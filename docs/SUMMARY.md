@@ -20,6 +20,7 @@
 - [Build the app](build.md)
 - [Tests and contributions](testing.md)
 - [AMT simulator](simulator.md)
+- [Installation and hardware results](qualification.md)
 - [Accessibility checks](interaction-checks.md)
 - [Builds and releases](releases.md)
 - [Publish the handbook](publishing.md)

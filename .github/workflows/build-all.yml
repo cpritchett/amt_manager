@@ -99,6 +99,9 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      - name: Exercise SQLite from the packaged archive
+        run: python3 scripts/check-packaged-sqlite.py build/amt_manager-linux.tar.xz
+
   build-desktop-windows:
     name: Build Windows Desktop
     runs-on: windows-latest
@@ -147,6 +150,9 @@ jobs:
           path: build/amt_manager-windows.zip
           if-no-files-found: error
           retention-days: 30
+
+      - name: Exercise SQLite from the packaged archive
+        run: python scripts/check-packaged-sqlite.py build/amt_manager-windows.zip
 
   build-android:
     name: Build Android
