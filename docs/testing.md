@@ -59,6 +59,33 @@ flutter test test/amtsim_capability_test.dart
 
 The pinned simulator reports KVM enabled but omits the Intel profile identifiers. Expect an unknown profile. This check reads configuration without opening a console or changing power.
 
+## Check overlapping pull requests
+
+Use Git 2.43 or newer, Python 3.10+ and a full clone with the relevant objects. Fetch the PR heads you want to review. This example uses two local names and assumes `upstream` points to `nlistgarten/amt_manager`.
+
+```sh
+git fetch upstream main
+git fetch upstream pull/31/head:refs/review/31 pull/34/head:refs/review/34
+python3 scripts/check-integration.py upstream/main refs/review/31 refs/review/34
+```
+
+The first revision is the base. Every remaining revision is a candidate. The checker prints the exact commits, tests each pair (including the base) and lists conflicting paths. When the pairs are clean it projects the complete set in the supplied order and in reverse. It uses temporary Git objects, leaves your index and checkout alone, and runs no builds or network requests. Use a trusted local Git configuration. The pair count grows quadratically, so group related changes for routine review.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Both orders produced the same source tree. |
+| 1 | A conflict or an order-dependent tree needs review. |
+| 2 | Missing, duplicate or invalid inputs, or a Git error. |
+
+Choose one implementation when two PRs address the same issue. If a PR depends on another, retain the shared commits so Git can see the common history. After resolving overlaps in a disposable checkout, review both sides and test the resulting code.
+
+- For Rust dependency conflicts, preserve the selected versions and feature flags. Reconcile **both** Cargo lockfiles from the final manifests, inspect the dependency changes and run locked tests for both crates.
+- Resolve native API changes in Rust first. Regenerate both sides of the Flutter bridge and check the diff before testing. A successful text merge can still change runtime behavior.
+- For relay enrollment and credential changes, exercise the failure paths together. Check that identity changes stop the operation, saved pins survive, and retry still uses the approved transport.
+- Record the commit IDs and test results in the PR. Recheck when a head changes. A matching tree does not establish runtime compatibility.
+
+Run `python3 scripts/test-integration.py` for the isolated checker tests.
+
 ## Submit a change
 
 Describe any AI assistance and how you verified the result. Read the [contribution and AI guidance](https://github.com/nlistgarten/amt_manager/blob/main/CONTRIBUTING.md). Report the platform, commit, connection path, expected behavior and actual result. Distinguish mock, simulator and hardware evidence. Use synthetic addresses and redact tokens, tickets, keys, credentials, host identifiers and private screenshots. Keep security-sensitive details out of public issues.
