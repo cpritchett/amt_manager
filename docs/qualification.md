@@ -86,6 +86,8 @@ Record each result in [#18](https://github.com/nlistgarten/amt_manager/issues/18
 | Synthetic peers, direct and relay | Simulated | [TLS, streams and relay lifecycle](simulator.md#relay-lifecycle-on-loopback) |
 | Physical AMT and Standard Manageability, direct and relay | Untested | Awaiting [firmware reports](https://github.com/nlistgarten/amt_manager/issues/16) and [KVM reports](https://github.com/nlistgarten/amt_manager/issues/9) |
 
+The [firmware qualification test sheet](firmware-qualification.md) holds the reusable read-only, console/media and disruptive checklists, with the record fields each result needs. Link simulator results from [#5](https://github.com/nlistgarten/amt_manager/issues/5) and KVM results from [#9](https://github.com/nlistgarten/amt_manager/issues/9) separately.
+
 ### One observation per report
 
 Copy this into [#16](https://github.com/nlistgarten/amt_manager/issues/16) or [#9](https://github.com/nlistgarten/amt_manager/issues/9). Use **untested**, **simulated**, **unsupported**, **hardware pass** or **hardware failure**. A timeout, insufficient privileges or missing consent does not establish lack of support.
