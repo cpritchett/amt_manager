@@ -44,7 +44,7 @@ GitHub generates release notes from merged PRs using `.github/release.yml`. Revi
 ## Before a release
 
 1. The project owner or delegated release maintainer selects a reviewed commit on `main`. Follow the [contribution guide](https://github.com/nlistgarten/amt_manager/blob/main/CONTRIBUTING.md), reconcile the version and build number in `pubspec.yaml` with native metadata, and review the [license](https://github.com/nlistgarten/amt_manager/blob/main/LICENSE), third-party notices and distribution rights.
-2. Rehearse from that commit. Check all build records, test clean installs and upgrades and rehearse a rollback with backed-up state. The Windows ZIP is portable and has no installer signing claim. Hold public versions until the owner accepts the outstanding platform checks.
+2. Rehearse from that commit. Check all build records, test clean installs and upgrades and rehearse a rollback with backed-up state. The Windows ZIP is portable. The preview installer is unsigned and stays off the release. Hold public versions until the owner accepts the outstanding platform checks.
 3. Restrict creation of `v*` tags to release maintainers and protect the workflow on the default branch. Enable immutable releases in repository settings. Only push a new version tag such as `v1.2.3` when ready to publish. CI requires a tag push, validates all packages and uses GitHub's workflow identity to attest `SHA256SUMS` before creating a public release. No signing keys are required on PRs.
 4. Verify the published manifest, source inventory and all three downloads in an empty directory. Replace `v1.2.3` with the actual tag. A GitHub attestation identifies the build workflow. Platform code signing requires a separate identity.
 
@@ -71,3 +71,19 @@ The owner must choose stable package IDs, distribution channels, signing team an
 - **Android** — Protect the upload keystore, alias and passwords in an owner-controlled release environment. Keep an independent encrypted recovery copy with a tested restore. Record the expected signing certificate fingerprint outside the build. Verify the release APK with `apksigner verify --print-certs` and check the App Bundle with `jarsigner -verify -strict` and the intended distribution service. Distinguish the upload identity from a store-managed app signing key. Rehearse key rotation or upload key reset with the chosen distributor.
 - **iOS** — Use the project owner’s team and a provisioning profile matching the bundle ID, entitlements and channel. Verify the exported app’s team, certificate chain and profile. Track profile expiration and rehearse certificate reissuance with a second authorized maintainer.
 - **Both** — Require owner approval, a trusted tag, credentials and matching identities. Fail closed on any missing value. Never expose these credentials to branch builds. Test install, upgrade, restart and removal on disposable devices and record results in [#19](https://github.com/nlistgarten/amt_manager/issues/19) before enabling a channel. Do not attach private keys, tokens or profiles to test reports.
+
+## Rehearse an upgrade before tagging
+
+Run `python3 scripts/release_identity.py` from the repository root with Python 3.11 or newer. The application, core and relay must agree on the version. A release tag must be `v` followed by that exact version. Keep the positive Flutter build number after `+` and increase it for each new distribution build.
+
+The Android job checks the APK identifier, version and build number with the Android SDK. It expects the unsigned APK diagnostic and rejects JAR signature files in either Android archive. The iOS job compares the built device plist with the expected identifier and version, then checks the absence of a profile and signature. These are development package IDs. Change the expected IDs alongside the platform projects once the owner selects distribution IDs. Passing these checks gives no permission to publish mobile packages.
+
+### Windows preview
+
+On a disposable Windows x64 machine with Inno Setup 6, build the release directory and run `ISCC /DAppVersion=0.0.1+1 packaging\windows.iss` from the repository root, substituting the version printed above. The unsigned `build/amt-manager-preview.exe` installs for the current user, adds a Start menu shortcut and registers an uninstaller. Close the client before replacing it. The hosted Windows job installs the preview twice, compares each installed file with its source and checks that the uninstaller leaves an unrelated file alone. The installer stays on the runner and out of release assets.
+
+### Linux portable bundle
+
+Extract two trusted archives into separate empty directories. Run `bash scripts/test-portable.sh old-bundle new-bundle` on Linux. The drill uses a temporary prefix, rejects a copy with the native core missing, activates the candidate, switches back and removes the copies. It leaves the original directories alone. A single argument rehearses same-build replacement.
+
+For real installations, stop the app and back up the database and matching secure store together before replacement. Keep the previous bundle available. If the new version fails, close it, restore the old bundle and its matching state, then confirm a read before resuming management. A binary rollback alone cannot undo a database migration.
