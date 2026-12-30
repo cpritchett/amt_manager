@@ -67,9 +67,15 @@ pub struct SerialSession {
 /// Initialize the AMT core library
 #[frb(sync)]
 pub fn init_amf() -> Result<(), String> {
-    env_logger::init();
-    log::info!("AMT Manager core initialized");
-    Ok(())
+    static INITIALIZED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    std::panic::catch_unwind(|| {
+        INITIALIZED.get_or_init(|| {
+            // The only try_init error means the host already owns logging.
+            // Leave its logger and level intact across reloads.
+            let _ = env_logger::try_init();
+        });
+    })
+    .map_err(|_| "Could not initialize AMT logging".to_owned())
 }
 
 /// Discover Intel AMT devices on the local network.
@@ -95,11 +101,18 @@ pub async fn test_connection(
     username: String,
     password: String,
     use_tls: bool,
-    skip_cert_check: bool,
+    certificate_pin: Option<String>,
 ) -> Result<DeviceInfo, String> {
-    amt::test_device_connection(&host, port, &username, &password, use_tls, skip_cert_check)
-        .await
-        .map_err(|e| e.to_string())
+    amt::test_device_connection(
+        &host,
+        port,
+        &username,
+        &password,
+        use_tls,
+        certificate_pin.as_deref(),
+    )
+    .await
+    .map_err(|e| e.to_string())
 }
 
 /// Save credentials for a device (encrypted at rest)
@@ -148,8 +161,18 @@ pub async fn start_kvm_session(
     username: String,
     password: String,
     use_tls: bool,
+    certificate_pin: Option<String>,
 ) -> Result<KvmSession, String> {
-    kvm::start_session(&device_id, &host, port, &username, &password, use_tls)
+    let mut client = crate::wsman::AmtWsmanClient::approved(
+        &host,
+        port,
+        &username,
+        &password,
+        use_tls,
+        certificate_pin.as_deref(),
+    )
+    .map_err(|e| e.to_string())?;
+    kvm::start_session(&device_id, &mut client)
         .await
         .map_err(|e| e.to_string())
 }
@@ -298,24 +321,47 @@ pub async fn end_kvm_session(
     port: u16,
     username: String,
     password: String,
+    use_tls: bool,
+    certificate_pin: Option<String>,
     session_id: String,
 ) -> Result<(), String> {
-    kvm::end_session(&host, port, &username, &password, &session_id)
+    let mut client = crate::wsman::AmtWsmanClient::approved(
+        &host,
+        port,
+        &username,
+        &password,
+        use_tls,
+        certificate_pin.as_deref(),
+    )
+    .map_err(|e| e.to_string())?;
+    kvm::end_session(&mut client, &session_id)
         .await
         .map_err(|e| e.to_string())
 }
 
 /// Start an IDER (media redirection) session
 #[frb]
+#[allow(clippy::too_many_arguments)]
 pub async fn start_ider_session(
     device_id: String,
     host: String,
     port: u16,
     username: String,
     password: String,
+    use_tls: bool,
+    certificate_pin: Option<String>,
     iso_path: String,
 ) -> Result<IderSession, String> {
-    ider::attach_iso(&device_id, &host, port, &username, &password, &iso_path)
+    let mut client = crate::wsman::AmtWsmanClient::approved(
+        &host,
+        port,
+        &username,
+        &password,
+        use_tls,
+        certificate_pin.as_deref(),
+    )
+    .map_err(|e| e.to_string())?;
+    ider::attach_iso(&device_id, &mut client, &iso_path)
         .await
         .map_err(|e| e.to_string())
 }
@@ -327,24 +373,47 @@ pub async fn end_ider_session(
     port: u16,
     username: String,
     password: String,
+    use_tls: bool,
+    certificate_pin: Option<String>,
     session_id: String,
 ) -> Result<(), String> {
-    ider::detach_iso(&host, port, &username, &password, &session_id)
+    let mut client = crate::wsman::AmtWsmanClient::approved(
+        &host,
+        port,
+        &username,
+        &password,
+        use_tls,
+        certificate_pin.as_deref(),
+    )
+    .map_err(|e| e.to_string())?;
+    ider::detach_with_client(&mut client, &session_id)
         .await
         .map_err(|e| e.to_string())
 }
 
 /// Start a Serial-over-LAN session
 #[frb]
+#[allow(clippy::too_many_arguments)]
 pub async fn start_serial_session(
     device_id: String,
     host: String,
     port: u16,
     username: String,
     password: String,
+    use_tls: bool,
+    certificate_pin: Option<String>,
     baud_rate: u32,
 ) -> Result<SerialSession, String> {
-    amt::start_serial(&device_id, &host, port, &username, &password, baud_rate)
+    let mut client = crate::wsman::AmtWsmanClient::approved(
+        &host,
+        port,
+        &username,
+        &password,
+        use_tls,
+        certificate_pin.as_deref(),
+    )
+    .map_err(|e| e.to_string())?;
+    amt::start_serial(&device_id, &mut client, baud_rate)
         .await
         .map_err(|e| e.to_string())
 }
@@ -356,9 +425,20 @@ pub async fn end_serial_session(
     port: u16,
     username: String,
     password: String,
+    use_tls: bool,
+    certificate_pin: Option<String>,
     session_id: String,
 ) -> Result<(), String> {
-    amt::end_serial(&host, port, &username, &password, &session_id)
+    let mut client = crate::wsman::AmtWsmanClient::approved(
+        &host,
+        port,
+        &username,
+        &password,
+        use_tls,
+        certificate_pin.as_deref(),
+    )
+    .map_err(|e| e.to_string())?;
+    amt::end_serial(&mut client, &session_id)
         .await
         .map_err(|e| e.to_string())
 }
@@ -565,19 +645,15 @@ pub async fn wsman_request(
     body_xml: Option<String>,
     selectors: Option<Vec<ListString>>,
 ) -> Result<WsmanResponse, String> {
-    let cert_policy = match certificate_pin {
-        Some(pin) => crate::wsman::CertPolicy::PinOnly(pin),
-        None if use_tls => return Err("Verify the device certificate before connecting".into()),
-        None => crate::wsman::CertPolicy::SystemTrust,
-    };
-    let mut client = crate::wsman::AmtWsmanClient::with_cert_policy(
+    let mut client = crate::wsman::AmtWsmanClient::approved(
         &host,
         port,
         &username,
         &password,
         use_tls,
-        cert_policy,
-    );
+        certificate_pin.as_deref(),
+    )
+    .map_err(|e| e.to_string())?;
     let mut soap = crate::wsman::SoapRequest::new(action.clone(), resource_uri).with_timeout(30);
     if let Some(body) = body_xml.filter(|b| !b.is_empty()) {
         soap = soap.with_body(body);
@@ -656,7 +732,8 @@ pub async fn power_command(
             CertPolicy::SystemTrust
         };
         let mut client =
-            AmtWsmanClient::with_cert_policy(&host, port, &username, &password, use_tls, policy);
+            AmtWsmanClient::with_cert_policy(&host, port, &username, &password, use_tls, policy)
+                .map_err(|e| e.to_string())?;
         power::execute(dir, Caller::Local, &mut client, request).await?
     };
     serde_json::to_string(&reply).map_err(|_| "Power result unavailable".into())

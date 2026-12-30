@@ -19,12 +19,21 @@ class ManualDeviceService {
 
   final StorageService _storage = StorageService();
 
+  static String _normalizeHost(String host) {
+    var normalized = host.trim().toLowerCase();
+    while (normalized.endsWith('.')) {
+      normalized = normalized.substring(0, normalized.length - 1);
+    }
+    return normalized;
+  }
+
   /// Derive a stable device id from a host address.
   ///
   /// Matches the Rust core's `stable_device_id` so that a manually added
   /// device shares credentials and pins with the same host discovered later.
   static String stableDeviceId(String host) {
-    final digest = sha256.convert(host.codeUnits).toString();
+    final normalized = _normalizeHost(host);
+    final digest = sha256.convert(utf8.encode(normalized)).toString();
     return 'amt-${digest.substring(0, 16)}';
   }
 
@@ -42,7 +51,11 @@ class ManualDeviceService {
     final parts = host.split('.');
     if (RegExp(r'^[0-9.]+$').hasMatch(host)) {
       if (parts.length != 4 ||
-          parts.any((p) => p.isEmpty || p.length > 3 || int.parse(p) > 255)) {
+          parts.any((p) =>
+              p.isEmpty ||
+              p.length > 3 ||
+              (p.length > 1 && p.startsWith('0')) ||
+              int.parse(p) > 255)) {
         return 'Invalid IP address';
       }
     } else {
@@ -64,15 +77,16 @@ class ManualDeviceService {
   /// [name] may be empty, in which case the host address is used as the name.
   Future<AmtDevice> addDevice({
     required String host,
+    String? registeredId,
     String? name,
     int httpsPort = 16993,
     bool useTls = true,
   }) async {
-    final trimmedHost = host.trim();
+    final normalizedHost = _normalizeHost(host);
     final device = AmtDevice(
-      id: stableDeviceId(trimmedHost),
-      name: (name?.trim().isNotEmpty ?? false) ? name!.trim() : trimmedHost,
-      ipAddress: trimmedHost,
+      id: registeredId ?? stableDeviceId(normalizedHost),
+      name: (name?.trim().isNotEmpty ?? false) ? name!.trim() : normalizedHost,
+      ipAddress: normalizedHost,
       httpPort: useTls ? 16992 : httpsPort,
       httpsPort: useTls ? httpsPort : 16993,
       useTls: useTls,

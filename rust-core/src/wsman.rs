@@ -93,11 +93,12 @@ pub enum DigestAlgorithm {
 
 impl DigestAlgorithm {
     /// Parse the value of the `algorithm=` challenge parameter.
-    fn from_challenge(value: &str) -> Self {
+    fn from_challenge(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
-            "sha-256" | "sha256" => Self::Sha256,
-            "md5-sess" => Self::Md5Sess,
-            _ => Self::Md5,
+            "sha-256" | "sha256" => Some(Self::Sha256),
+            "md5-sess" => Some(Self::Md5Sess),
+            "md5" => Some(Self::Md5),
+            _ => None,
         }
     }
 
@@ -188,7 +189,7 @@ impl DigestChallenge {
 #[must_use]
 pub fn parse_digest_challenge(header: &str) -> Option<DigestChallenge> {
     let trimmed = header.trim();
-    let (scheme, rest) = trimmed.split_once(' ')?;
+    let (scheme, rest) = trimmed.split_once(char::is_whitespace)?;
     if !scheme.eq_ignore_ascii_case("digest") {
         return None;
     }
@@ -199,7 +200,7 @@ pub fn parse_digest_challenge(header: &str) -> Option<DigestChallenge> {
             "realm" => challenge.realm = value,
             "nonce" => challenge.nonce = value,
             "opaque" => challenge.opaque = value,
-            "algorithm" => challenge.algorithm = DigestAlgorithm::from_challenge(&value),
+            "algorithm" => challenge.algorithm = DigestAlgorithm::from_challenge(&value)?,
             "qop" => {
                 challenge.qop = value
                     .split(',')
@@ -213,7 +214,7 @@ pub fn parse_digest_challenge(header: &str) -> Option<DigestChallenge> {
         }
     }
 
-    if challenge.nonce.is_empty() {
+    if challenge.nonce.is_empty() || (!challenge.qop.is_empty() && !challenge.supports_qop_auth()) {
         return None;
     }
     Some(challenge)
@@ -244,6 +245,9 @@ fn parse_digest_params(input: &str) -> Vec<(String, String)> {
             continue;
         }
         i += 1; // skip '='
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
 
         // Read the value, honouring quoted strings with backslash escapes.
         let mut value = String::new();
@@ -672,38 +676,23 @@ fn response_cert_fingerprint(response: &reqwest::Response) -> Option<String> {
 /// How strictly the TLS layer should validate the device certificate.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum CertPolicy {
-    /// Accept any certificate, including self-signed and expired ones.
-    ///
-    /// This mirrors the historical behavior of AMT clients talking to devices
-    /// with factory self-signed certificates. It provides **no** protection
-    /// against man-in-the-middle attacks and should only be used when the
-    /// caller has explicitly opted in.
-    AcceptInvalid,
     /// Validate the certificate chain against the system trust store.
     ///
-    /// Fails for the factory self-signed certificates AMT devices ship with;
-    /// pair this with [`CertPolicy::Pin`] once the device certificate is
-    /// trusted or pinned.
     #[default]
     SystemTrust,
-    /// Validate the certificate chain against the system trust store **and**
-    /// require the leaf certificate's SHA-256 fingerprint to match the pinned
-    /// value. The pin is enforced after every response — a mismatch aborts the
-    /// request with [`AmtError::CertPinMismatch`].
-    Pin(String),
     /// Accept any certificate chain, but require the leaf certificate's
     /// SHA-256 fingerprint to match the pinned value.
     ///
     /// This is the right policy for AMT devices with factory self-signed
     /// certificates that have been pinned out-of-band: the chain cannot be
     /// validated, but the pin still prevents man-in-the-middle attacks. The
-    /// pin is enforced after every response — a mismatch aborts the request
+    /// pin is enforced during each handshake and checked again on every response — a mismatch aborts the request
     /// with [`AmtError::CertPinMismatch`].
     PinOnly(String),
 }
 
 /// An authenticated WS-MAN session against a single AMT device.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AmtWsmanClient {
     host: String,
     port: u16,
@@ -735,14 +724,70 @@ pub fn is_power_action(action: &str, resource: &str, body: &str) -> bool {
                 || body.contains("powerstate")))
 }
 
+/// Normalize the host for both saved-device comparisons and URL construction.
+///
+/// # Errors
+/// Rejects invalid hostnames and ambiguous addresses.
+pub fn device_host(host: &str) -> Result<String, AmtError> {
+    crate::utils::sanitize_host(host).ok_or_else(|| AmtError::NotAmt("Invalid device host".into()))
+}
+
+#[must_use]
+pub fn management_port(port: u16, use_tls: bool) -> u16 {
+    if port != 0 {
+        port
+    } else if use_tls {
+        16993
+    } else {
+        16992
+    }
+}
+
+fn url_host(host: &str) -> String {
+    if host.contains(':') {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    }
+}
+
+/// Read the presented identity without credentials. This client is confined to
+/// this one observation and cannot be reused to send an authenticated request.
+///
+/// # Errors
+/// Rejects invalid hosts and missing peer certificates or a failed connection.
+pub async fn observe_device_certificate(host: &str, port: u16) -> Result<String, AmtError> {
+    let host = device_host(host)?;
+    let response = Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(10))
+        .tls_info(true)
+        .danger_accept_invalid_certs(true)
+        .build()?
+        .get(format!(
+            "https://{}:{}{WSMAN_PATH}",
+            url_host(&host),
+            management_port(port, true)
+        ))
+        .send()
+        .await?;
+    response_cert_fingerprint(&response)
+        .ok_or_else(|| AmtError::Auth("Device certificate unavailable".into()))
+}
+
 impl AmtWsmanClient {
-    /// Create a client for `host:port` that accepts any certificate.
+    /// Use the system trust store for TLS. Application device paths use `approved`.
     ///
-    /// AMT devices ship self-signed certificates by default, so this keeps
-    /// out-of-the-box connectivity working. Use [`Self::with_cert_policy`] to
-    /// enforce system-trust validation or certificate pinning.
-    #[must_use]
-    pub fn new(host: &str, port: u16, username: &str, password: &str, use_tls: bool) -> Self {
+    /// # Errors
+    /// Rejects invalid hosts and client initialization failures.
+    pub fn new(
+        host: &str,
+        port: u16,
+        username: &str,
+        password: &str,
+        use_tls: bool,
+    ) -> Result<Self, AmtError> {
         Self::with_cert_policy(
             host,
             port,
@@ -753,10 +798,37 @@ impl AmtWsmanClient {
         )
     }
 
+    /// The certificate observed during enrollment is not approval. Only the
+    /// previously approved fingerprint can authorize authenticated TLS traffic.
+    ///
+    /// # Errors
+    /// Rejects missing or inconsistent trust settings before device I/O.
+    pub fn approved(
+        host: &str,
+        port: u16,
+        username: &str,
+        password: &str,
+        use_tls: bool,
+        pin: Option<&str>,
+    ) -> Result<Self, AmtError> {
+        let policy = match (use_tls, pin) {
+            (true, Some(value)) => CertPolicy::PinOnly(value.to_owned()),
+            (false, None) => CertPolicy::SystemTrust,
+            _ => {
+                return Err(AmtError::Auth(
+                    "Verify the device transport and certificate first".into(),
+                ))
+            }
+        };
+        Self::with_cert_policy(host, port, username, password, use_tls, policy)
+    }
+
     /// Create a client with an explicit certificate validation policy.
     ///
     /// See [`CertPolicy`] for the available strictness levels.
-    #[must_use]
+    ///
+    /// # Errors
+    /// Returns an error if the host, certificate policy or client builder is invalid.
     pub fn with_cert_policy(
         host: &str,
         port: u16,
@@ -764,8 +836,11 @@ impl AmtWsmanClient {
         password: &str,
         use_tls: bool,
         cert_policy: CertPolicy,
-    ) -> Self {
+    ) -> Result<Self, AmtError> {
+        let host = device_host(host)?;
+        let port = management_port(port, use_tls);
         let mut builder = Client::builder()
+            .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(std::time::Duration::from_secs(65))
             // AMT firmware intermittently rejects requests that reuse a pooled
@@ -784,22 +859,20 @@ impl AmtWsmanClient {
                     .chars()
                     .filter(|c| *c != ':' && !c.is_whitespace())
                     .collect();
-                if let Ok(config) = crate::sol::build_tls_config(Some(&normalized)) {
-                    builder = builder.use_preconfigured_tls((*config).clone());
-                }
+                let config = crate::sol::build_tls_config(Some(&normalized))?;
+                builder = builder.use_preconfigured_tls((*config).clone());
                 CertPolicy::PinOnly(normalized)
             }
-            CertPolicy::AcceptInvalid => {
-                builder = builder.danger_accept_invalid_certs(true);
-                CertPolicy::AcceptInvalid
+            CertPolicy::PinOnly(_) => {
+                return Err(AmtError::Auth("A pinned device requires TLS".into()))
             }
-            policy => policy,
+            CertPolicy::SystemTrust => CertPolicy::SystemTrust,
         };
 
-        let client = builder.build().unwrap_or_default();
+        let client = builder.build()?;
 
-        Self {
-            host: host.to_string(),
+        Ok(Self {
+            host,
             port,
             use_tls,
             username: username.to_string(),
@@ -809,14 +882,14 @@ impl AmtWsmanClient {
             nonce_count: 0,
             cert_policy,
             captured_fingerprint: Arc::new(Mutex::new(None)),
-        }
+        })
     }
 
     /// Base URL of the device's WS-MAN endpoint.
     #[must_use]
     pub fn base_url(&self) -> String {
         let scheme = if self.use_tls { "https" } else { "http" };
-        format!("{scheme}://{}:{}", self.host, self.port)
+        format!("{scheme}://{}:{}", url_host(&self.host), self.port)
     }
 
     /// SHA-256 fingerprint (hex) captured from the most recent TLS response.
@@ -826,6 +899,10 @@ impl AmtWsmanClient {
             .lock()
             .ok()
             .and_then(|guard| guard.clone())
+    }
+
+    pub(crate) fn port(&self) -> u16 {
+        self.port
     }
 
     /// Username this client authenticates as.
@@ -840,7 +917,7 @@ impl AmtWsmanClient {
     /// not in use. Returns `Ok(())` if verification passes, or
     /// [`AmtError::CertPinMismatch`] describing the mismatch.
     fn verify_certificate_pin(&self) -> Result<(), AmtError> {
-        let (CertPolicy::Pin(expected) | CertPolicy::PinOnly(expected)) = &self.cert_policy else {
+        let CertPolicy::PinOnly(expected) = &self.cert_policy else {
             return Ok(());
         };
 
@@ -955,9 +1032,8 @@ impl AmtWsmanClient {
                 ));
             };
 
-            let challenge = parse_digest_challenge(&header).ok_or_else(|| {
-                AmtError::Auth(format!("Unsupported authentication challenge: {header}"))
-            })?;
+            let challenge = parse_digest_challenge(&header)
+                .ok_or_else(|| AmtError::Auth("Unsupported authentication challenge".into()))?;
 
             let auth = self.authorize("POST", WSMAN_PATH, &challenge);
             self.challenge = Some(challenge);
@@ -973,16 +1049,12 @@ impl AmtWsmanClient {
                     .map(str::to_string)
                 {
                     let challenge = parse_digest_challenge(&header).ok_or_else(|| {
-                        AmtError::Auth(format!("Unsupported authentication challenge: {header}"))
+                        AmtError::Auth("Unsupported authentication challenge".into())
                     })?;
-                    let stale = challenge.stale;
-                    let auth = self.authorize("POST", WSMAN_PATH, &challenge);
-                    self.challenge = Some(challenge);
-
-                    response = self.post_raw(&url, &envelope, Some(auth.as_str())).await?;
-
-                    if stale {
-                        log::debug!("Refreshed stale digest nonce for {}", self.host);
+                    if challenge.stale {
+                        let auth = self.authorize("POST", WSMAN_PATH, &challenge);
+                        self.challenge = Some(challenge);
+                        response = self.post_raw(&url, &envelope, Some(auth.as_str())).await?;
                     }
                 }
             }
@@ -991,13 +1063,16 @@ impl AmtWsmanClient {
         let status = response.status().as_u16();
         let body = xml::read(response).await?;
 
-        if status == 401 {
+        if matches!(status, 401 | 403) {
             return Err(AmtError::Auth(
                 "WS-MAN authentication failed — check username and password".to_string(),
             ));
         }
 
         let fault = extract_fault(&body);
+        if !(200..300).contains(&status) && fault.is_none() {
+            return Err(AmtError::NotAmt(format!("Unexpected HTTP status {status}")));
+        }
         Ok(SoapResponse {
             xml: body,
             fault,
@@ -1090,6 +1165,13 @@ impl AmtWsmanClient {
 
     /// Sign a request using the currently cached challenge.
     fn authorize(&mut self, method: &str, uri: &str, challenge: &DigestChallenge) -> String {
+        if self
+            .challenge
+            .as_ref()
+            .is_none_or(|previous| previous.nonce != challenge.nonce)
+        {
+            self.nonce_count = 0;
+        }
         self.nonce_count += 1;
         // The `Digest` scheme token is mandatory in the Authorization header.
         format!(
@@ -1123,11 +1205,16 @@ impl AmtWsmanClient {
 
         let response = builder.body(envelope.to_string()).send().await?;
 
+        self.record_certificate(&response)?;
+        Ok(response)
+    }
+
+    fn record_certificate(&self, response: &reqwest::Response) -> Result<(), AmtError> {
         // Capture the peer certificate fingerprint and enforce pinning on
         // every TLS response before any body bytes are consumed. The check is
         // driven by the policy, not by `use_tls`, so a pinned client can never
         // silently succeed over a transport without an observable certificate.
-        match response_cert_fingerprint(&response) {
+        match response_cert_fingerprint(response) {
             Some(fingerprint) => {
                 if let Ok(mut captured) = self.captured_fingerprint.lock() {
                     *captured = Some(fingerprint.clone());
@@ -1136,24 +1223,13 @@ impl AmtWsmanClient {
             }
             // Pinned policy but no observable certificate — refuse rather
             // than silently pass.
-            None if matches!(
-                self.cert_policy,
-                CertPolicy::Pin(_) | CertPolicy::PinOnly(_)
-            ) =>
-            {
-                let expected = match &self.cert_policy {
-                    CertPolicy::Pin(pin) | CertPolicy::PinOnly(pin) => pin.clone(),
-                    _ => String::new(),
-                };
-                return Err(AmtError::CertPinMismatch {
-                    expected,
-                    actual: "<no certificate observed>".to_string(),
-                });
+            None if self.use_tls => {
+                return Err(AmtError::Auth("Peer certificate unavailable".into()))
             }
             None => {}
         }
 
-        Ok(response)
+        Ok(())
     }
 }
 
@@ -1178,34 +1254,11 @@ pub async fn test_device_connection(
     username: &str,
     password: &str,
     use_tls: bool,
-    skip_cert_check: bool,
+    certificate_pin: Option<&str>,
 ) -> Result<DeviceInfo, AmtError> {
-    let resolved_port = if port == 0 {
-        if use_tls {
-            16993
-        } else {
-            16992
-        }
-    } else {
-        port
-    };
-
-    // Certificate policy: when the caller asks to skip certificate checks we
-    // accept any certificate (AMT devices ship self-signed certs by default);
-    // otherwise the chain is validated against the system trust store.
-    let cert_policy = if skip_cert_check {
-        CertPolicy::AcceptInvalid
-    } else {
-        CertPolicy::SystemTrust
-    };
-    let mut client = AmtWsmanClient::with_cert_policy(
-        host,
-        resolved_port,
-        username,
-        password,
-        use_tls,
-        cert_policy,
-    );
+    let mut client =
+        AmtWsmanClient::approved(host, port, username, password, use_tls, certificate_pin)?;
+    let resolved_port = client.port;
 
     // Step 1: confirm the endpoint presents a Digest challenge.
     let url = format!("{}{WSMAN_PATH}", client.base_url());
@@ -1216,13 +1269,7 @@ pub async fn test_device_connection(
         .await
         .map_err(AmtError::Network)?;
 
-    // Capture the device certificate fingerprint for pin/trust-on-first-use.
-    if let Some(fingerprint) = response_cert_fingerprint(&probe) {
-        if let Ok(mut captured) = client.captured_fingerprint.lock() {
-            *captured = Some(fingerprint.clone());
-        }
-        log::debug!("Device {host} certificate fingerprint: {fingerprint}");
-    }
+    client.record_certificate(&probe)?;
 
     if probe.status().as_u16() != 401 {
         return Err(AmtError::NotAmt(format!(
@@ -1239,7 +1286,7 @@ pub async fn test_device_connection(
         .ok_or_else(|| AmtError::NotAmt("No WWW-Authenticate header".to_string()))?;
 
     let _challenge = parse_digest_challenge(&challenge_header)
-        .ok_or_else(|| AmtError::NotAmt(format!("Non-Digest challenge: {challenge_header}")))?;
+        .ok_or_else(|| AmtError::NotAmt("Expected a Digest challenge".into()))?;
 
     // Step 2: gather identity fields from the resources current AMT firmware
     // actually exposes (setup service, software identity, ethernet settings).
@@ -1332,8 +1379,8 @@ async fn read_device_info(client: &mut AmtWsmanClient, host: &str) -> Result<Pro
                 info.mode = mode;
             }
         }
-        Err(err @ AmtError::Auth(_)) => return Err(err),
-        Err(err) => log::warn!("Setup service enumeration failed for {host}: {err}"),
+        Err(AmtError::Soap(_)) => log::debug!("Optional device resource unavailable on {host}"),
+        Err(err) => return Err(err),
     }
 
     // Software identity: firmware version (InstanceID "AMT").
@@ -1345,7 +1392,8 @@ async fn read_device_info(client: &mut AmtWsmanClient, host: &str) -> Result<Pro
                 info.version.clone_from(version);
             }
         }
-        Err(err) => log::warn!("Software identity enumeration failed for {host}: {err}"),
+        Err(AmtError::Soap(_)) => log::debug!("Optional device resource unavailable on {host}"),
+        Err(err) => return Err(err),
     }
 
     // Ethernet port settings: MAC address.
@@ -1355,7 +1403,8 @@ async fn read_device_info(client: &mut AmtWsmanClient, host: &str) -> Result<Pro
                 info.mac_address = mac;
             }
         }
-        Err(err) => log::warn!("Ethernet port enumeration failed for {host}: {err}"),
+        Err(AmtError::Soap(_)) => log::debug!("Optional device resource unavailable on {host}"),
+        Err(err) => return Err(err),
     }
 
     // Computer system: host GUID via OtherIdentifyingInfo (hex-encoded),
@@ -1366,7 +1415,8 @@ async fn read_device_info(client: &mut AmtWsmanClient, host: &str) -> Result<Pro
                 info.uuid = guid;
             }
         }
-        Err(err) => log::warn!("Computer system enumeration failed for {host}: {err}"),
+        Err(AmtError::Soap(_)) => log::debug!("Optional device resource unavailable on {host}"),
+        Err(err) => return Err(err),
     }
 
     Ok(info)
@@ -1410,16 +1460,10 @@ fn normalize_status(raw: &str) -> String {
 /// WS-MAN errors from the `RequestState` invocation.
 pub async fn start_serial(
     device_id: &str,
-    host: &str,
-    port: u16,
-    username: &str,
-    password: &str,
+    client: &mut AmtWsmanClient,
     baud_rate: u32,
 ) -> Result<crate::api::SerialSession, AmtError> {
     validate_baud_rate(baud_rate)?;
-
-    let use_tls = port == 16993;
-    let mut client = AmtWsmanClient::new(host, port, username, password, use_tls);
 
     // RequestState with MuxInstanceType=CIRA (SOL) and MuxTypeEnum=COM2.
     let body = serial_start_body(baud_rate);
@@ -1445,16 +1489,7 @@ pub async fn start_serial(
 /// # Errors
 ///
 /// Propagates WS-MAN errors from the `EndSession` invocation.
-pub async fn end_serial(
-    host: &str,
-    port: u16,
-    username: &str,
-    password: &str,
-    session_id: &str,
-) -> Result<(), AmtError> {
-    let use_tls = port == 16993;
-    let mut client = AmtWsmanClient::new(host, port, username, password, use_tls);
-
+pub async fn end_serial(client: &mut AmtWsmanClient, session_id: &str) -> Result<(), AmtError> {
     let body = format!(
         concat!("<e:EndSession>", "{}", "</e:EndSession>"),
         serial_selector(session_id),
@@ -1824,135 +1859,72 @@ mod tests {
     }
 
     #[test]
+    fn digest_requires_supported_parameters_and_counts_per_nonce() {
+        assert!(parse_digest_challenge(r#"Digest nonce="a", algorithm=other"#).is_none());
+        assert!(parse_digest_challenge(r#"Digest nonce="a", qop="auth-int""#).is_none());
+        let initial = parse_digest_challenge(
+            r#"Digest realm = "a,b", nonce= "a", qop="auth", algorithm="SHA-256""#,
+        )
+        .unwrap();
+        assert_eq!(initial.realm, "a,b");
+        let mut client = AmtWsmanClient::new("localhost", 0, "admin", "fixture", false).unwrap();
+        assert!(client
+            .authorize("POST", "/wsman", &initial)
+            .contains("nc=00000001"));
+        client.challenge = Some(initial.clone());
+        assert!(client
+            .authorize("POST", "/wsman", &initial)
+            .contains("nc=00000002"));
+        let changed = DigestChallenge {
+            nonce: "b".into(),
+            ..initial
+        };
+        assert!(client
+            .authorize("POST", "/wsman", &changed)
+            .contains("nc=00000001"));
+    }
+
+    #[test]
     fn base_url_respects_tls_flag() {
-        let plain = AmtWsmanClient::new("10.0.0.5", 16992, "admin", "p", false);
+        let plain = AmtWsmanClient::new("10.0.0.5", 16992, "admin", "p", false).unwrap();
         assert_eq!(plain.base_url(), "http://10.0.0.5:16992");
 
-        let tls = AmtWsmanClient::new("10.0.0.5", 16993, "admin", "p", true);
+        let tls = AmtWsmanClient::new("10.0.0.5", 16993, "admin", "p", true).unwrap();
         assert_eq!(tls.base_url(), "https://10.0.0.5:16993");
     }
 
     #[test]
     fn default_cert_policy_uses_system_trust() {
         assert_eq!(CertPolicy::default(), CertPolicy::SystemTrust);
-        let client = AmtWsmanClient::new("10.0.0.5", 16993, "admin", "p", true);
+        let client = AmtWsmanClient::new("10.0.0.5", 16993, "admin", "p", true).unwrap();
         assert_eq!(client.cert_policy, CertPolicy::SystemTrust);
         assert!(client.captured_fingerprint().is_none());
     }
 
     #[test]
-    fn pin_policy_is_preserved_on_client() {
-        let client = AmtWsmanClient::with_cert_policy(
-            "10.0.0.5",
-            16993,
-            "admin",
-            "p",
-            true,
-            CertPolicy::Pin("aa".repeat(32)),
+    fn approved_client_requires_consistent_identity_before_io() {
+        let pin = "AB:".repeat(31) + "AB";
+        for (tls, value) in [
+            (true, None),
+            (true, Some("bad")),
+            (false, Some(pin.as_str())),
+        ] {
+            assert!(AmtWsmanClient::approved("localhost", 0, "a", "b", tls, value).is_err());
+        }
+        let tls = AmtWsmanClient::approved("[::1]", 0, "a", "b", true, Some(&pin)).unwrap();
+        assert_eq!(tls.base_url(), "https://[::1]:16993");
+        assert_eq!(tls.cert_policy, CertPolicy::PinOnly("AB".repeat(32)));
+        assert_eq!(
+            AmtWsmanClient::approved("::1", 0, "a", "b", false, None)
+                .unwrap()
+                .base_url(),
+            "http://[::1]:16992"
         );
-        assert!(matches!(client.cert_policy, CertPolicy::Pin(_)));
-    }
-
-    #[test]
-    fn pin_only_policy_is_preserved_on_client() {
-        let client = AmtWsmanClient::with_cert_policy(
-            "10.0.0.5",
-            16993,
-            "admin",
-            "p",
-            true,
-            CertPolicy::PinOnly("bb".repeat(32)),
-        );
-        assert!(matches!(client.cert_policy, CertPolicy::PinOnly(_)));
+        assert!(AmtWsmanClient::approved("user@host", 0, "a", "b", true, Some(&pin)).is_err());
     }
 
     #[tokio::test]
-    async fn pin_only_mismatch_aborts_request() {
-        // PinOnly must enforce the pin just like Pin: a plain-HTTP response
-        // carries no observable certificate, so the request must fail with
-        // CertPinMismatch rather than silently succeed.
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            use tokio::io::{AsyncReadExt, AsyncWriteExt};
-            if let Ok((mut stream, _)) = listener.accept().await {
-                let mut buf = [0u8; 4096];
-                let _ = stream.read(&mut buf).await;
-                let body = "<html></html>";
-                let _ = stream
-                    .write_all(
-                        format!(
-                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                            body.len()
-                        )
-                        .as_bytes(),
-                    )
-                    .await;
-            }
-        });
-
-        let mut client = AmtWsmanClient::with_cert_policy(
-            &addr.ip().to_string(),
-            addr.port(),
-            "admin",
-            "p",
-            false,
-            CertPolicy::PinOnly("00".repeat(32)),
-        );
-        let soap = SoapRequest::new("Enumerate", REDIRECTION_SERVICE_URI);
-        let err = client.request(&soap).await.unwrap_err();
-        assert!(
-            matches!(err, AmtError::CertPinMismatch { .. }),
-            "expected CertPinMismatch, got {err:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn pin_mismatch_aborts_request() {
-        // A client configured with a pin talking to a plain-HTTP endpoint can
-        // never observe a server certificate, so the request must fail with
-        // CertPinMismatch instead of silently succeeding.
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            use tokio::io::{AsyncReadExt, AsyncWriteExt};
-            if let Ok((mut stream, _)) = listener.accept().await {
-                let mut buf = [0u8; 4096];
-                let _ = stream.read(&mut buf).await;
-                let body = "<html></html>";
-                let _ = stream
-                    .write_all(
-                        format!(
-                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                            body.len()
-                        )
-                        .as_bytes(),
-                    )
-                    .await;
-            }
-        });
-
-        // `use_tls` is false so the transport reaches the mock at all; the
-        // pin policy still requires an observable peer certificate, which a
-        // non-TLS response cannot provide.
-        let mut client = AmtWsmanClient::with_cert_policy(
-            &addr.ip().to_string(),
-            addr.port(),
-            "admin",
-            "p",
-            false,
-            CertPolicy::Pin("00".repeat(32)),
-        );
-        let soap = SoapRequest::new("Enumerate", REDIRECTION_SERVICE_URI);
-        let err = client.request(&soap).await.unwrap_err();
-        assert!(
-            matches!(err, AmtError::CertPinMismatch { .. }),
-            "expected CertPinMismatch, got {err:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn accept_invalid_policy_completes_digest_handshake() {
+    async fn plain_http_completes_digest_handshake() {
         // Sanity check that the digest handshake path still works end-to-end
         // against a local mock that challenges once and then accepts. The
         // mock reads requests until it has answered two, so connection
@@ -1996,7 +1968,7 @@ mod tests {
         });
 
         let mut client =
-            AmtWsmanClient::new(&addr.ip().to_string(), addr.port(), "admin", "p", false);
+            AmtWsmanClient::new(&addr.ip().to_string(), addr.port(), "admin", "p", false).unwrap();
         let soap = SoapRequest::new("Enumerate", REDIRECTION_SERVICE_URI);
         let response = client.request(&soap).await.expect("request should succeed");
         assert!(response.is_success(), "status {}", response.status);

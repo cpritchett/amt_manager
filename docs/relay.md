@@ -41,6 +41,12 @@ The listener uses HTTPS on port 3001. A missing or empty token prevents startup.
 2. In **Settings**, enter the reachable HTTPS URL, for example `https://relay.mgmt.home.arpa:3001`, and the token.
 3. Compare the displayed fingerprint with the server console before approving. A later mismatch blocks access. Verify any replacement independently. The relay pin and the [device pin](homelab.md) protect separate connections.
 
+### Approve a managed device
+
+Upgrade the app, native core and relay together. Direct enrollment stays local. When using the relay, first verify the relay certificate, then compare the **device** fingerprint with a trusted value from the device administrator. Cancel if you cannot verify it. A saved relay device pin cannot be overwritten by adding the device again.
+
+For API clients, send only `host` and `port` to the authenticated `POST /api/devices/certificate` endpoint. It returns the observed SHA-256 fingerprint without using device credentials or enrolling the machine. After independent verification, supply `useTls: true` and `certificatePin` with the account and endpoint to `/api/credentials/validate` or `/api/devices`. Validation leaves the device list unchanged. Forwarded ports need explicit transport selection. A failed TLS connection never falls back to HTTP.
+
 ## Configuration
 
 | Variable | Default and purpose |

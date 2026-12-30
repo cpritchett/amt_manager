@@ -12,8 +12,8 @@ The regular app tries to load the Rust core at startup. When available, it can c
 
 1. After [building](build.md), run `flutter run -d macos -t lib/main.dart`. Saved devices appear first. Network discovery requires a separate review.
 2. Choose **Add device**. Enter a reachable address such as `nuc01.mgmt.home.arpa`. Keep TLS enabled. Check routing and the configured port, typically 16993 for HTTPS.
-3. Open the device. Compare the SHA-256 certificate fingerprint with an independently verified value before approving it. If it changes, pause and confirm the replacement through your management channel.
-4. Set credentials and verify the target name and address. Check the [management profile and available controls](console.md#why-a-control-is-disabled) above KVM. Coordinate any [power action](power.md) or [console session](console.md) with the operator.
+3. Enter the device credentials. Before the app tests them, compare the SHA-256 certificate fingerprint with an independently verified value before approving it. If it changes, pause and confirm the replacement through your management channel.
+4. Open the saved device and verify the target name and address. Check the [management profile and available controls](console.md#why-a-control-is-disabled) above KVM. Coordinate any [power action](power.md) or [console session](console.md) with the operator.
 
 <br clear="right">
 
@@ -27,6 +27,8 @@ The match count updates as checks finish. **KVM unknown** includes devices whose
 
 **Online** means the controller responded. **Unverified** includes saved machines outside the most recent scan. Search by name, address, tag, model or firmware. Press **⌘ F** on macOS or **Ctrl F** on Windows and Linux to focus search and select the current query. Clear filters and search to drag a device illustration into a new position in the full inventory.
 
+Removing a manually saved device deletes its saved entry. A future scan can find it again. Removing a discovered device hides that device ID from later scans, including after a restart. You can still add its address manually.
+
 ## Check a group
 
 Choose **Check devices** to see saved machines in the current filtered view. The offline demo includes all matching samples. Select up to 32 and review their addresses, ports and transport before choosing **Check selected**. Further filter changes cannot add targets. The app skips removed or replaced records, including edits made while a read is running.
@@ -35,7 +37,7 @@ The app refreshes the management profile and KVM state one machine at a time usi
 
 ## Review discovery
 
-Use **Scan network** only on networks you administer. Review the selected address range and whether discovery runs here or from a relay. Explicit ranges skip local multicast. The automatic local option includes multicast and the subnet chosen by the operating system. A failed direct scan never switches to a relay.
+Use **Scan network** only on networks you administer. Review the selected address range and whether discovery runs here or from a relay. Explicit ranges are normalized before review (CIDR inputs are masked to their network address and leading zeros are stripped) so the confirmed range is transmitted unchanged. Explicit ranges skip local multicast. The automatic local option includes multicast and the subnet chosen by the operating system. A failed direct scan never switches to a relay.
 
 Update the relay before relying on this boundary. Earlier versions can include multicast for an explicit range, and the relay returns its entire known inventory. Independently enabled [background discovery](relay.md) runs on the relay. **Discard scan results** leaves the client list alone. A request already sent can finish and update the relay. Wait for it to drain before starting another scan.
 

@@ -135,7 +135,10 @@ impl Ipv4Range {
     /// Number of addresses in the range.
     #[must_use]
     pub fn len(self) -> u64 {
-        u64::from(self.max - self.min + 1)
+        if self.max < self.min {
+            return 0;
+        }
+        u64::from(self.max) - u64::from(self.min) + 1
     }
 
     /// Whether the range covers no addresses (never true for parsed ranges).
@@ -356,7 +359,7 @@ pub fn parse_rmcp_presence(data: &[u8], address: Ipv4Addr) -> Option<RmcpPresenc
     // Bytes 12..16 must be 00 00 01 57 for an AMT presence response, or the
     // RMCP flag bit must be set in byte 21 (as in the reference scanner).
     let amt_signature = data[12] == 0 && data[13] == 0 && data[14] == 1 && data[15] == 0x57;
-    let rmcp_flag = data[21] & 0x20 != 0;
+    let rmcp_flag = data.get(21).is_some_and(|&b| b & 0x20 != 0);
     if !amt_signature && !rmcp_flag {
         return None;
     }
@@ -507,7 +510,7 @@ pub async fn discover_ssdp(timeout: Duration) -> Result<Vec<DeviceInfo>, AmtErro
                     continue;
                 };
 
-                let host = host_from_url(&location).unwrap_or_default();
+                let host = normalize_device_host(&host_from_url(&location).unwrap_or_default());
                 if host.is_empty() || !seen.insert(host.clone()) {
                     continue;
                 }
@@ -573,13 +576,20 @@ pub fn port_from_url(url: &str) -> Option<u16> {
 
 // ============================================================================
 // Error Types
+fn normalize_device_host(host: &str) -> String {
+    let lowered = host.trim().to_lowercase();
+    lowered.trim_end_matches('.').to_owned()
+}
+
 /// Derive a stable device identifier from the host address.
 ///
 /// Discovery must not mint fresh UUIDs on every scan, otherwise stored
 /// credentials (keyed by device id) would never match a re-discovered device.
+/// Normalization matches Dart's `ManualDeviceService.stableDeviceId`.
 fn stable_device_id(host: &str) -> String {
     use sha2::{Digest as Sha2Digest, Sha256};
-    let digest = Sha256::digest(host.as_bytes());
+    let normalized = normalize_device_host(host);
+    let digest = Sha256::digest(normalized.as_bytes());
     format!("amt-{}", &hex::encode(digest)[..16])
 }
 
@@ -611,6 +621,26 @@ mod tests {
             discover_amd_devices(1, Some("invalid")).await,
             Err(AmtError::Discovery(_))
         ));
+    }
+
+    #[test]
+    fn stable_device_id_matches_dart_normalization() {
+        // Golden values shared with test/manual_device_test.dart.
+        assert_eq!(stable_device_id("192.168.1.100"), "amt-2a39f1eedcd9f986");
+        for host in [
+            "nuc01.local",
+            "Nuc01.local",
+            "nuc01.local.",
+            "  NUC01.LOCAL.. ",
+        ] {
+            assert_eq!(stable_device_id(host), "amt-aec7fd27f9830158", "{host}");
+        }
+        for host in ["büro.local", "  BÜRO.LOCAL. "] {
+            assert_eq!(stable_device_id(host), "amt-d25d5ec6b895664d", "{host}");
+        }
+        assert_eq!(normalize_device_host("..."), "");
+        assert_eq!(normalize_device_host("   "), "");
+        assert_eq!(normalize_device_host("Nuc01.local."), "nuc01.local");
     }
 
     #[test]
@@ -766,5 +796,36 @@ mod tests {
         assert_eq!(addrs.len(), 3);
         assert_eq!(addrs[0], Ipv4Addr::new(192, 168, 7, 1));
         assert_eq!(addrs[2], Ipv4Addr::new(192, 168, 7, 3));
+    }
+
+    #[test]
+    fn ipv4_range_len_widens_before_arithmetic() {
+        let full = parse_ipv4_range("0.0.0.0-255.255.255.255").expect("should parse");
+        assert_eq!(full.len(), 1u64 << 32);
+        assert!(full.len() > MAX_HOSTS);
+
+        let inverted = Ipv4Range { min: 10, max: 5 };
+        assert_eq!(inverted.len(), 0);
+        assert!(inverted.is_empty());
+    }
+
+    #[tokio::test]
+    async fn full_ipv4_range_is_rejected_by_max_hosts() {
+        let err = discover_rmcp(Some("0.0.0.0-255.255.255.255"), Duration::from_secs(1))
+            .await
+            .expect_err("full IPv4 range must be rejected");
+        assert!(matches!(err, AmtError::Discovery(_)));
+    }
+
+    #[test]
+    fn short_rmcp_datagrams_do_not_panic() {
+        for len in [20usize, 21] {
+            let mut amt = vec![0u8; len];
+            amt[12..16].copy_from_slice(&[0x00, 0x00, 0x01, 0x57]);
+            assert!(parse_rmcp_presence(&amt, Ipv4Addr::new(192, 0, 2, 10)).is_some());
+
+            let non_amt = vec![0u8; len];
+            assert!(parse_rmcp_presence(&non_amt, Ipv4Addr::new(192, 0, 2, 10)).is_none());
+        }
     }
 }

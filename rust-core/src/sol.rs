@@ -29,6 +29,9 @@ use crate::wsman::AmtError;
 /// data is dropped (protects against a stalled Flutter consumer).
 const MAX_INCOMING_BYTES: usize = 1 << 20;
 
+/// Maximum buffered pre-parse CIRA frame bytes before closing the session.
+const MAX_ACC_BYTES: usize = 128 * 1024;
+
 /// Object-safe alias for the bidirectional stream the pump tasks own.
 pub(crate) trait DuplexStream: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> DuplexStream for T {}
@@ -48,6 +51,7 @@ pub struct Session {
     tx: mpsc::UnboundedSender<Vec<u8>>,
     /// Set when the pump task noticed the socket died.
     closed: Arc<AtomicBool>,
+    worker: tokio::task::JoinHandle<()>,
 }
 
 impl Session {
@@ -120,6 +124,13 @@ pub async fn open_session(
 
     let redir = cira::handshake_with(stream.as_mut(), Protocol::Sol, username, password).await?;
 
+    start_pump(stream, redir)
+}
+
+fn start_pump(
+    stream: Box<dyn DuplexStream>,
+    redir: cira::RedirectionSession,
+) -> Result<u64, AmtError> {
     let (mut read_half, mut write_half) = tokio::io::split(stream);
     let incoming: Arc<Mutex<VecDeque<u8>>> = Arc::new(Mutex::new(VecDeque::new()));
     let closed = Arc::new(AtomicBool::new(false));
@@ -127,7 +138,7 @@ pub async fn open_session(
 
     let pump_incoming = Arc::clone(&incoming);
     let pump_closed = Arc::clone(&closed);
-    tokio::spawn(async move {
+    let worker = tokio::spawn(async move {
         pump(
             &mut read_half,
             &mut write_half,
@@ -150,6 +161,7 @@ pub async fn open_session(
                 incoming,
                 tx,
                 closed,
+                worker,
             },
         );
     Ok(id)
@@ -180,6 +192,13 @@ async fn pump<R, W>(
     let mut settings_pending = true;
     let mut keepalive: Option<tokio::time::Interval> = None;
 
+    // Reject an oversized pre-seeded handshake buffer before processing.
+    if acc.len() > MAX_ACC_BYTES {
+        log::warn!("SOL: handshake leftover buffer exceeded limit; closing");
+        closed.store(true, Ordering::Relaxed);
+        return;
+    }
+
     // Process whatever the handshake left behind before touching the socket.
     if let Err(err) = process_buffer(
         &mut acc,
@@ -208,7 +227,13 @@ async fn pump<R, W>(
                         log::warn!("SOL: read failed: {err}");
                         break;
                     }
-                    Ok(n) => acc.extend_from_slice(&buf[..n]),
+                    Ok(n) => {
+                        if acc.len().saturating_add(n) > MAX_ACC_BYTES {
+                            log::warn!("SOL: frame accumulator exceeded limit; closing");
+                            break;
+                        }
+                        acc.extend_from_slice(&buf[..n]);
+                    }
                 }
                 if let Err(err) = process_buffer(
                     &mut acc,
@@ -296,6 +321,9 @@ async fn process_buffer<W: AsyncWrite + Unpin>(
                 *keepalive = Some(interval);
                 log::debug!("SOL: settings acknowledged, serial state sent");
             }
+            Some(ServerMessage::AuthReply { .. }) => {
+                return Err("unexpected auth reply during SOL session".to_string());
+            }
             _ => {}
         }
     }
@@ -337,8 +365,9 @@ pub fn write(session_id: u64, data: Vec<u8>) -> Result<(), String> {
 pub fn close(session_id: u64) -> Result<(), String> {
     let mut sessions = SESSIONS.lock().map_err(|e| e.to_string())?;
     if let Some(session) = sessions.remove(&session_id) {
-        // Dropping the sender ends the pump task, which shuts the socket.
-        drop(session.tx);
+        // A pending socket write cannot observe a dropped channel sender.
+        // Abort at the next yield, releasing both halves of the stream.
+        session.worker.abort();
     }
     Ok(())
 }
@@ -416,8 +445,8 @@ impl rustls::client::danger::ServerCertVerifier for PinVerifier {
         if sha2::Sha256::digest(end_entity.as_ref()).as_slice() == self.pin {
             return Ok(rustls::client::danger::ServerCertVerified::assertion());
         }
-        Err(rustls::Error::General(
-            "certificate pin mismatch".to_string(),
+        Err(rustls::Error::InvalidCertificate(
+            rustls::CertificateError::ApplicationVerificationFailure,
         ))
     }
 
@@ -451,6 +480,33 @@ fn signature_algorithms() -> rustls::crypto::WebPkiSupportedAlgorithms {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn close_cancels_a_blocked_write_and_allows_reconnect() {
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            for _ in 0..2 {
+                let (local, mut peer) = tokio::io::duplex(1);
+                let id = start_pump(
+                    Box::new(local),
+                    cira::RedirectionSession {
+                        sequence: 1,
+                        buffered: vec![],
+                    },
+                )
+                .unwrap();
+                write(id, vec![1; 32]).unwrap();
+                peer.read_exact(&mut [0]).await.unwrap();
+                close(id).unwrap();
+                close(id).unwrap();
+                assert!(write(id, vec![1]).is_err());
+                let mut tail = Vec::new();
+                peer.read_to_end(&mut tail).await.unwrap();
+                assert!(tail.len() <= 1);
+            }
+        })
+        .await
+        .unwrap();
+    }
+
     use super::*;
     use tokio::time::timeout;
 
@@ -513,6 +569,63 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn sol_rejects_post_handshake_auth_reply_and_bounds_accumulator() {
+        let (_client, mut peer) = tokio::io::duplex(64);
+        let incoming = Mutex::new(VecDeque::new());
+        let mut sequence = 2;
+        let mut settings_pending = false;
+        let mut keepalive = None;
+
+        // Valid-length AuthReply must still be rejected post-handshake.
+        let mut auth = vec![0x14, 0, 0, 0, 4, 0, 0, 0, 0];
+        assert!(process_buffer(
+            &mut auth,
+            &mut peer,
+            &incoming,
+            &mut sequence,
+            &mut settings_pending,
+            &mut keepalive,
+        )
+        .await
+        .is_err());
+
+        // Oversized AuthReply (u32::MAX) must fail parse immediately.
+        let mut huge_auth = vec![0x14, 1, 0, 0, 4, 0xff, 0xff, 0xff, 0xff];
+        assert!(process_buffer(
+            &mut huge_auth,
+            &mut peer,
+            &incoming,
+            &mut sequence,
+            &mut settings_pending,
+            &mut keepalive,
+        )
+        .await
+        .is_err());
+
+        // Oversized initial accumulator must exit pump and mark closed.
+        let (client, _device) = tokio::io::duplex(4096);
+        let (mut read, mut write) = tokio::io::split(client);
+        let (_tx, mut rx) = mpsc::unbounded_channel();
+        let closed = AtomicBool::new(false);
+        let acc_seed = vec![0x2a; MAX_ACC_BYTES + 1];
+        timeout(
+            Duration::from_secs(2),
+            pump(
+                &mut read,
+                &mut write,
+                &mut rx,
+                &incoming,
+                &closed,
+                2,
+                acc_seed,
+            ),
+        )
+        .await
+        .expect("SOL pump did not exit on oversized initial accumulator");
+        assert!(closed.load(Ordering::Relaxed));
     }
 }
 
