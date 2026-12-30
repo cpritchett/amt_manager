@@ -762,8 +762,14 @@ async fn exercise_power(direct: bool) {
                 } else {
                     Caller::Local
                 };
-                let mut client =
-                    AmtWsmanClient::new("127.0.0.1", port, "admin", "synthetic", false).unwrap();
+                let mut client = AmtWsmanClient::new(
+                    "127.0.0.1",
+                    port,
+                    "admin",
+                    &uuid::Uuid::new_v4().to_string(),
+                    false,
+                )
+                .unwrap();
                 let op = serde_json::from_value(body).unwrap();
                 serde_json::to_value(power::execute(dir, caller, &mut client, op).await.unwrap())
                     .unwrap()

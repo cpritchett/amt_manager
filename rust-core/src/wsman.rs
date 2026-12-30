@@ -695,6 +695,7 @@ pub enum CertPolicy {
 #[derive(Clone)]
 pub struct AmtWsmanClient {
     host: String,
+    endpoint: reqwest::Url,
     port: u16,
     use_tls: bool,
     username: String,
@@ -751,29 +752,18 @@ fn url_host(host: &str) -> String {
     }
 }
 
-/// Read the presented identity without credentials. This client is confined to
-/// this one observation and cannot be reused to send an authenticated request.
+/// Observe the leaf certificate without completing TLS or sending HTTP.
 ///
 /// # Errors
 /// Rejects invalid hosts and missing peer certificates or a failed connection.
 pub async fn observe_device_certificate(host: &str, port: u16) -> Result<String, AmtError> {
     let host = device_host(host)?;
-    let response = Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(10))
-        .tls_info(true)
-        .danger_accept_invalid_certs(true)
-        .build()?
-        .get(format!(
-            "https://{}:{}{WSMAN_PATH}",
-            url_host(&host),
-            management_port(port, true)
-        ))
-        .send()
-        .await?;
-    response_cert_fingerprint(&response)
-        .ok_or_else(|| AmtError::Auth("Device certificate unavailable".into()))
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        crate::sol::observe_leaf(&host, management_port(port, true)),
+    )
+    .await
+    .map_err(|_| AmtError::Auth("Device certificate probe timed out".into()))?
 }
 
 impl AmtWsmanClient {
@@ -839,6 +829,13 @@ impl AmtWsmanClient {
     ) -> Result<Self, AmtError> {
         let host = device_host(host)?;
         let port = management_port(port, use_tls);
+        // Build the only permitted request URL before storing credentials.
+        let scheme = if use_tls { "https" } else { "http" };
+        let endpoint = reqwest::Url::parse(&format!(
+            "{scheme}://{}:{port}{WSMAN_PATH}",
+            url_host(&host)
+        ))
+        .map_err(|_| AmtError::NotAmt("Invalid management endpoint".into()))?;
         let mut builder = Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -873,6 +870,7 @@ impl AmtWsmanClient {
 
         Ok(Self {
             host,
+            endpoint,
             port,
             use_tls,
             username: username.to_string(),
@@ -888,7 +886,7 @@ impl AmtWsmanClient {
     /// Base URL of the device's WS-MAN endpoint.
     #[must_use]
     pub fn base_url(&self) -> String {
-        let scheme = if self.use_tls { "https" } else { "http" };
+        let scheme = self.endpoint.scheme();
         format!("{scheme}://{}:{}", url_host(&self.host), self.port)
     }
 
@@ -928,10 +926,7 @@ impl AmtWsmanClient {
             .and_then(|guard| guard.clone());
 
         match captured {
-            Some(actual) if actual.eq_ignore_ascii_case(expected) => {
-                log::debug!("Certificate pin verified for {}: {actual}", self.host);
-                Ok(())
-            }
+            Some(actual) if actual.eq_ignore_ascii_case(expected) => Ok(()),
             Some(actual) => Err(AmtError::CertPinMismatch {
                 expected: expected.clone(),
                 actual,
@@ -986,11 +981,7 @@ impl AmtWsmanClient {
                 return Ok(response);
             }
 
-            log::debug!(
-                "Transient WS-MAN fault from {} (attempt {}): {fault}",
-                self.host,
-                attempt + 1
-            );
+            log::debug!("Retrying transient WS-MAN fault (attempt {})", attempt + 1);
             last_fault = fault;
             tokio::time::sleep(std::time::Duration::from_millis(250)).await;
         }
@@ -1003,20 +994,19 @@ impl AmtWsmanClient {
         &mut self,
         soap: &SoapRequest,
     ) -> Result<SoapResponse, AmtError> {
-        let url = format!("{}{WSMAN_PATH}", self.base_url());
         let envelope = soap.checked_envelope()?;
 
         // Challenge with a read so a power write goes on the wire once.
         let power = is_power_action(&soap.action, &soap.resource_uri, &soap.body_xml);
         let mut response = if power {
             let probe = SoapRequest::new("Get", &soap.resource_uri).checked_envelope()?;
-            let challenge = self.post_raw(&url, &probe, None).await?;
+            let challenge = self.post_raw(&probe, None).await?;
             if challenge.status().as_u16() != 401 {
                 return Err(AmtError::NotAmt("Expected a Digest challenge".into()));
             }
             challenge
         } else {
-            self.post_raw(&url, &envelope, None).await?
+            self.post_raw(&envelope, None).await?
         };
 
         if response.status().as_u16() == 401 {
@@ -1038,7 +1028,7 @@ impl AmtWsmanClient {
             let auth = self.authorize("POST", WSMAN_PATH, &challenge);
             self.challenge = Some(challenge);
 
-            response = self.post_raw(&url, &envelope, Some(auth.as_str())).await?;
+            response = self.post_raw(&envelope, Some(auth.as_str())).await?;
 
             // Retry once more if the nonce went stale between attempts.
             if !power && response.status().as_u16() == 401 {
@@ -1054,7 +1044,7 @@ impl AmtWsmanClient {
                     if challenge.stale {
                         let auth = self.authorize("POST", WSMAN_PATH, &challenge);
                         self.challenge = Some(challenge);
-                        response = self.post_raw(&url, &envelope, Some(auth.as_str())).await?;
+                        response = self.post_raw(&envelope, Some(auth.as_str())).await?;
                     }
                 }
             }
@@ -1190,13 +1180,12 @@ impl AmtWsmanClient {
 
     async fn post_raw(
         &self,
-        url: &str,
         envelope: &str,
         authorization: Option<&str>,
     ) -> Result<reqwest::Response, AmtError> {
         let mut builder = self
             .client
-            .post(url)
+            .post(self.endpoint.clone())
             .header(CONTENT_TYPE, "application/soap+xml; charset=utf-8");
 
         if let Some(auth) = authorization {
@@ -1261,10 +1250,9 @@ pub async fn test_device_connection(
     let resolved_port = client.port;
 
     // Step 1: confirm the endpoint presents a Digest challenge.
-    let url = format!("{}{WSMAN_PATH}", client.base_url());
     let probe = client
         .client
-        .get(&url)
+        .get(client.endpoint.clone())
         .send()
         .await
         .map_err(AmtError::Network)?;
@@ -1858,6 +1846,10 @@ mod tests {
         );
     }
 
+    fn fixture_password() -> String {
+        Uuid::new_v4().to_string()
+    }
+
     #[test]
     fn digest_requires_supported_parameters_and_counts_per_nonce() {
         assert!(parse_digest_challenge(r#"Digest nonce="a", algorithm=other"#).is_none());
@@ -1867,7 +1859,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(initial.realm, "a,b");
-        let mut client = AmtWsmanClient::new("localhost", 0, "admin", "fixture", false).unwrap();
+        let mut client =
+            AmtWsmanClient::new("localhost", 0, "admin", &fixture_password(), false).unwrap();
         assert!(client
             .authorize("POST", "/wsman", &initial)
             .contains("nc=00000001"));
@@ -1876,7 +1869,7 @@ mod tests {
             .authorize("POST", "/wsman", &initial)
             .contains("nc=00000002"));
         let changed = DigestChallenge {
-            nonce: "b".into(),
+            nonce: Uuid::new_v4().to_string(),
             ..initial
         };
         assert!(client
@@ -1886,41 +1879,58 @@ mod tests {
 
     #[test]
     fn base_url_respects_tls_flag() {
-        let plain = AmtWsmanClient::new("10.0.0.5", 16992, "admin", "p", false).unwrap();
+        let plain =
+            AmtWsmanClient::new("10.0.0.5", 16992, "admin", &fixture_password(), false).unwrap();
         assert_eq!(plain.base_url(), "http://10.0.0.5:16992");
 
-        let tls = AmtWsmanClient::new("10.0.0.5", 16993, "admin", "p", true).unwrap();
+        let tls =
+            AmtWsmanClient::new("10.0.0.5", 16993, "admin", &fixture_password(), true).unwrap();
         assert_eq!(tls.base_url(), "https://10.0.0.5:16993");
+    }
+
+    #[test]
+    fn endpoint_is_independent_of_credentials() {
+        let password = fixture_password();
+        let client =
+            AmtWsmanClient::new("[::1]", 443, "user@example.com", &password, true).unwrap();
+        assert_eq!(client.endpoint.as_str(), "https://[::1]/wsman");
+        assert_eq!(client.base_url(), "https://[::1]:443");
+        assert_eq!(client.endpoint.username(), "");
+        assert!(client.endpoint.password().is_none());
     }
 
     #[test]
     fn default_cert_policy_uses_system_trust() {
         assert_eq!(CertPolicy::default(), CertPolicy::SystemTrust);
-        let client = AmtWsmanClient::new("10.0.0.5", 16993, "admin", "p", true).unwrap();
+        let client =
+            AmtWsmanClient::new("10.0.0.5", 16993, "admin", &fixture_password(), true).unwrap();
         assert_eq!(client.cert_policy, CertPolicy::SystemTrust);
         assert!(client.captured_fingerprint().is_none());
     }
 
     #[test]
     fn approved_client_requires_consistent_identity_before_io() {
+        let password = fixture_password();
         let pin = "AB:".repeat(31) + "AB";
         for (tls, value) in [
             (true, None),
             (true, Some("bad")),
             (false, Some(pin.as_str())),
         ] {
-            assert!(AmtWsmanClient::approved("localhost", 0, "a", "b", tls, value).is_err());
+            assert!(AmtWsmanClient::approved("localhost", 0, "a", &password, tls, value).is_err());
         }
-        let tls = AmtWsmanClient::approved("[::1]", 0, "a", "b", true, Some(&pin)).unwrap();
+        let tls = AmtWsmanClient::approved("[::1]", 0, "a", &password, true, Some(&pin)).unwrap();
         assert_eq!(tls.base_url(), "https://[::1]:16993");
         assert_eq!(tls.cert_policy, CertPolicy::PinOnly("AB".repeat(32)));
         assert_eq!(
-            AmtWsmanClient::approved("::1", 0, "a", "b", false, None)
+            AmtWsmanClient::approved("::1", 0, "a", &password, false, None)
                 .unwrap()
                 .base_url(),
             "http://[::1]:16992"
         );
-        assert!(AmtWsmanClient::approved("user@host", 0, "a", "b", true, Some(&pin)).is_err());
+        assert!(
+            AmtWsmanClient::approved("user@host", 0, "a", &password, true, Some(&pin)).is_err()
+        );
     }
 
     #[tokio::test]
@@ -1967,8 +1977,14 @@ mod tests {
             }
         });
 
-        let mut client =
-            AmtWsmanClient::new(&addr.ip().to_string(), addr.port(), "admin", "p", false).unwrap();
+        let mut client = AmtWsmanClient::new(
+            &addr.ip().to_string(),
+            addr.port(),
+            "admin",
+            &fixture_password(),
+            false,
+        )
+        .unwrap();
         let soap = SoapRequest::new("Enumerate", REDIRECTION_SERVICE_URI);
         let response = client.request(&soap).await.expect("request should succeed");
         assert!(response.is_success(), "status {}", response.status);

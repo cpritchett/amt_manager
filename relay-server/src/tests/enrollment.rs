@@ -81,20 +81,27 @@ async fn check_enrollment() {
     let pin = normalize_fingerprint(&lab.state.devices.lock().await[0].cert_fingerprint);
     lab.state.devices.lock().await.clear();
     lab.state.credentials.lock().await.clear();
-    let mut body =
-        json!({"host":HOST,"port":port,"useTls":true,"username":"admin","password":"synthetic"});
+    let mut body = json!({"host":HOST,"port":port,"useTls":true,"username":"admin","password":uuid::Uuid::new_v4().to_string()});
     for path in ["/api/devices", "/api/credentials/validate"] {
         assert_eq!(
             lab.registration_status(path, body.clone()).await,
             StatusCode::PRECONDITION_REQUIRED
         );
     }
-    let (observed, requests) = tokio::join!(
+    let (status, ()) = tokio::join!(
+        lab.registration_status("/api/devices/certificate", json!({"host":HOST,"port":port})),
+        async { drop(lab.device.accept().await.unwrap()) }
+    );
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    let (observed, ()) = tokio::join!(
         lab.post("/api/devices/certificate", json!({"host":HOST,"port":port})),
-        lab.serve_wsman(1, false)
+        async {
+            // The probe must stop at the certificate, before any HTTP request.
+            let (stream, _) = lab.device.accept().await.unwrap();
+            assert!(lab.tls.accept(stream).await.is_err());
+        }
     );
     assert_eq!(observed["fingerprint"], pin);
-    assert_eq!(requests, vec![(String::new(), false)]);
     assert!(lab.state.devices.lock().await.is_empty());
     body["certificatePin"] = json!(pin);
     // Change identity just before an authenticated POST and again
@@ -152,7 +159,7 @@ async fn check_enrollment() {
             HOST.into(),
             port,
             "admin".into(),
-            "fixture".into(),
+            uuid::Uuid::new_v4().to_string(),
             true,
             Some(pin.clone())
         ),
@@ -167,13 +174,14 @@ async fn direct_session_ffi_keeps_custom_tls_port_for_start_and_cleanup() {
         let lab = Lab::new(LIMIT, LIMIT).await;
         let port = lab.state.redirect_port;
         let pin = lab.state.devices.lock().await[0].cert_fingerprint.clone();
+        let password = uuid::Uuid::new_v4().to_string();
         let run = async {
             let session = api::start_kvm_session(
                 "d".into(),
                 HOST.into(),
                 port,
                 "a".into(),
-                "p".into(),
+                password.clone(),
                 true,
                 Some(pin.clone()),
             )
@@ -184,7 +192,7 @@ async fn direct_session_ffi_keeps_custom_tls_port_for_start_and_cleanup() {
                 HOST.into(),
                 port,
                 "a".into(),
-                "p".into(),
+                password.clone(),
                 true,
                 Some(pin.clone()),
                 session.session_id,
@@ -196,7 +204,7 @@ async fn direct_session_ffi_keeps_custom_tls_port_for_start_and_cleanup() {
                 HOST.into(),
                 port,
                 "a".into(),
-                "p".into(),
+                password.clone(),
                 true,
                 Some(pin.clone()),
                 115200,
@@ -207,7 +215,7 @@ async fn direct_session_ffi_keeps_custom_tls_port_for_start_and_cleanup() {
                 HOST.into(),
                 port,
                 "a".into(),
-                "p".into(),
+                password.clone(),
                 true,
                 Some(pin.clone()),
                 serial.session_id,
@@ -219,7 +227,7 @@ async fn direct_session_ffi_keeps_custom_tls_port_for_start_and_cleanup() {
                 HOST.into(),
                 port,
                 "a".into(),
-                "p".into(),
+                password.clone(),
                 true,
                 Some(pin.clone()),
                 "test.iso".into(),
@@ -230,7 +238,7 @@ async fn direct_session_ffi_keeps_custom_tls_port_for_start_and_cleanup() {
                 HOST.into(),
                 port,
                 "a".into(),
-                "p".into(),
+                password.clone(),
                 true,
                 Some(pin),
                 media.session_id,
@@ -252,7 +260,7 @@ async fn direct_session_ffi_keeps_custom_tls_port_for_start_and_cleanup() {
             HOST.into(),
             port,
             "a".into(),
-            "p".into(),
+            password.clone(),
             true,
             None,
             "fixture".into()
@@ -263,7 +271,7 @@ async fn direct_session_ffi_keeps_custom_tls_port_for_start_and_cleanup() {
             HOST.into(),
             port,
             "a".into(),
-            "p".into(),
+            password.clone(),
             true,
             Some("ff".repeat(32)),
             "fixture".into(),
@@ -290,13 +298,14 @@ async fn check_media_cleanup() {
     let lab = Lab::new(LIMIT, LIMIT).await;
     let port = lab.state.redirect_port;
     let pin = normalize_fingerprint(&lab.state.devices.lock().await[0].cert_fingerprint);
+    let password = uuid::Uuid::new_v4().to_string();
     let start = || {
         api::start_ider_session(
             "d".into(),
             HOST.into(),
             port,
             "a".into(),
-            "p".into(),
+            password.clone(),
             true,
             Some(pin.clone()),
             "test.iso".into(),
