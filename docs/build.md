@@ -55,6 +55,8 @@ flutter build ios --simulator --debug
 
 The script uses the same iOS 15 minimum as Runner. It creates `ios/Flutter/amt_manager_core.xcframework` with separate device and simulator variants. Xcode embeds the matching framework automatically. Rebuild it after editing the Rust core. Check for `Frameworks/amt_manager_core.framework/amt_manager_core` inside both `build/ios/iphoneos/Runner.app` and `build/ios/iphonesimulator/Runner.app`.
 
+Contributor projects leave the Apple development team unset. The simulator build uses no team. Keep team identifiers and provisioning profiles out of the shared Xcode projects. Supply the project owner’s team only through a protected distribution workflow when one is available.
+
 Both mobile release builds are unsigned. Use them for verification only. See [release requirements](releases.md) before distributing an app.
 
 ## Change the native API
