@@ -1457,7 +1457,7 @@ async fn serve_connection_closes_stalled_init_and_idle_h2_without_cutting_long_r
             .unwrap();
         assert_eq!(
             ws.next().await.unwrap().unwrap().into_data(),
-            b"still-alive"
+            b"still-alive".as_slice()
         );
         ws.close(None).await.unwrap();
         ws_server.await.unwrap();
@@ -1682,7 +1682,7 @@ async fn sol_waits_for_settings_response_and_increments_sequence_and_handles_wri
 
         // Client receives trailing "ok" payload that arrived right after 0x21.
         let msg = ws.next().await.unwrap().unwrap().into_data();
-        assert_eq!(msg, b"ok");
+        assert_eq!(msg, b"ok".as_slice());
         drop(ws);
         drop(s);
         lab.empty().await;
