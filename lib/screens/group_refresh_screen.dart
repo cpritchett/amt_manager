@@ -103,6 +103,13 @@ class _GroupRefreshScreenState extends ConsumerState<GroupRefreshScreen> {
             current.contains(d) &&
             {_Phase.unknown, _Phase.cancelled}.contains(_outcomes[d]))
         .toList();
+    int count(_Phase phase) => _outcomes.values.where((v) => v == phase).length;
+    final summary = [
+      if (_reports.isNotEmpty) '${_reports.length} verified',
+      if (count(_Phase.unknown) > 0) '${count(_Phase.unknown)} unknown',
+      if (count(_Phase.skipped) > 0) '${count(_Phase.skipped)} skipped',
+      if (count(_Phase.cancelled) > 0) '${count(_Phase.cancelled)} cancelled',
+    ].join(' · ');
     final done = _outcomes.values
         .where((e) => !{_Phase.pending, _Phase.reading}.contains(e))
         .length;
@@ -132,6 +139,17 @@ class _GroupRefreshScreenState extends ConsumerState<GroupRefreshScreen> {
                                               ?.copyWith(
                                                   fontWeight:
                                                       FontWeight.bold))),
+                                  if (!_reviewing &&
+                                      summary.isNotEmpty &&
+                                      (_busy || _reports.length != rows.length))
+                                    Padding(
+                                      padding: const EdgeInsets.only(top: 6),
+                                      child: Text(summary,
+                                          style: theme.textTheme.labelLarge
+                                              ?.copyWith(
+                                                  color: theme
+                                                      .colorScheme.primary)),
+                                    ),
                                   const SizedBox(height: 6),
                                   Text(_reviewing
                                       ? '${demo ? 'Offline sample.' : 'Saved devices in this view.'} Choose up to $_limit to refresh management profile and KVM status. No settings will change.'
