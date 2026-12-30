@@ -42,7 +42,8 @@ impl Lab {
         .with_no_client_auth()
         .with_single_cert(
             vec![identity.cert.der().clone()],
-            rustls::pki_types::PrivatePkcs8KeyDer::from(identity.key_pair.serialize_der()).into(),
+            rustls::pki_types::PrivatePkcs8KeyDer::from(identity.signing_key.serialize_der())
+                .into(),
         )
         .unwrap();
         let mut host = DeviceInfo::new("127.0.0.1", 16992);
@@ -255,7 +256,9 @@ async fn reconnect_both_streams_after_close_device_loss_and_explicit_stop() {
                 let (id, url) = lab.start(kind).await;
                 let (mut ws, _) = connect_async(&url).await.unwrap();
                 let mut device = lab.negotiate(kind).await;
-                ws.send(Frame::Binary(b"ok".to_vec())).await.unwrap();
+                ws.send(Frame::Binary(b"ok".as_slice().into()))
+                    .await
+                    .unwrap();
                 let expected = if kind == "kvm" {
                     b"ok".to_vec()
                 } else {

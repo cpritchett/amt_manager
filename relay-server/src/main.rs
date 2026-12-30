@@ -322,7 +322,7 @@ mod crypto {
     }
 
     fn getrandom_bytes(buf: &mut [u8]) -> anyhow::Result<()> {
-        use rand::RngCore;
+        use rand::Rng;
         rand::rng().fill_bytes(buf);
         Ok(())
     }
@@ -436,7 +436,7 @@ fn load_tls_identity(data_dir: Option<&std::path::Path>) -> anyhow::Result<TlsId
     // 3. No data directory: generate an ephemeral certificate.
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])?;
     let cert_pem = cert.cert.pem();
-    let key_pem = cert.key_pair.serialize_pem();
+    let key_pem = cert.signing_key.serialize_pem();
     let fingerprint = pem_fingerprint(&cert_pem)?;
     tracing::warn!(
         "No data directory available; using EPHEMERAL self-signed TLS certificate \
@@ -1555,7 +1555,7 @@ async fn handle_kvm_ws(socket: WebSocket, session: KvmSessionState, session_id: 
         // Bytes that arrived alongside the handshake replies.
         if !redir.buffered.is_empty() {
             let tail = std::mem::take(&mut redir.buffered);
-            if client_ws.send(Message::Binary(tail)).await.is_err() {
+            if client_ws.send(Message::Binary(tail.into())).await.is_err() {
                 return;
             }
         }
@@ -1565,7 +1565,7 @@ async fn handle_kvm_ws(socket: WebSocket, session: KvmSessionState, session_id: 
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
                     if client_ws
-                        .send(Message::Binary(buf[..n].to_vec()))
+                        .send(Message::Binary(buf[..n].to_vec().into()))
                         .await
                         .is_err()
                     {
@@ -1639,7 +1639,11 @@ async fn handle_serial_ws(
                     Ok((consumed, msg)) => {
                         acc.drain(..consumed);
                         if let Some(payload) = sol_payload(msg) {
-                            if client_ws.send(Message::Binary(payload)).await.is_err() {
+                            if client_ws
+                                .send(Message::Binary(payload.into()))
+                                .await
+                                .is_err()
+                            {
                                 return;
                             }
                         }
@@ -1670,7 +1674,7 @@ async fn handle_serial_ws(
                     let Some(Ok(msg)) = msg else { break };
                     let data = match msg {
                         Message::Binary(data) => data,
-                        Message::Text(text) => text.into_bytes(),
+                        Message::Text(text) => text.into(),
                         Message::Close(_) => break,
                         _ => continue,
                     };
