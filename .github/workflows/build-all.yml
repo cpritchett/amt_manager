@@ -207,7 +207,7 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Rehearse portable installation and rollback
+      - name: Test portable installation and rollback
         run: |
           mkdir "$RUNNER_TEMP/portable"
           tar -xJf build/amt_manager-linux.tar.xz -C "$RUNNER_TEMP/portable"
@@ -276,7 +276,7 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Rehearse the per-user installer
+      - name: Test the Windows installer for the current user
         if: runner.environment == 'github-hosted'
         shell: pwsh
         run: ./scripts/test-installer.ps1
