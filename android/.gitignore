@@ -12,3 +12,6 @@ GeneratedPluginRegistrant.java
 key.properties
 **/*.keystore
 **/*.jks
+
+# Output of scripts/build-android-rust.sh
+/app/src/main/jniLibs/*/libamt_manager_core.so

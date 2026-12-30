@@ -54,7 +54,7 @@ const MAX_HOSTS: u64 = 65_536;
 // Public API
 // ============================================================================
 
-/// Discover AMT devices using RMCP presence ping across `range`, then SSDP.
+/// Discover devices in the requested range. Only local discovery includes SSDP.
 ///
 /// `range` accepts the notations used by the original `MeshCommander` scanner:
 ///
@@ -76,8 +76,12 @@ pub async fn discover_amd_devices(
     let timeout = Duration::from_secs(timeout_secs.max(1));
     let mut devices = Vec::new();
 
-    // RMCP presence ping is the reliable path.
-    match discover_rmcp(range, timeout).await {
+    // Explicit ranges must never broaden into local multicast, even on
+    // parsing or transport failure.
+    if range.is_some() {
+        return discover_rmcp(range, timeout).await;
+    }
+    match discover_rmcp(None, timeout).await {
         Ok(found) => devices.extend(found),
         Err(err) => log::warn!("RMCP discovery failed: {err}"),
     }
@@ -600,6 +604,14 @@ pub enum AmtError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn invalid_explicit_scope_does_not_fall_back_to_local_discovery() {
+        assert!(matches!(
+            discover_amd_devices(1, Some("invalid")).await,
+            Err(AmtError::Discovery(_))
+        ));
+    }
 
     #[test]
     fn parses_single_host_range() {

@@ -1,4 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- The release app connects to AMT controllers and the configured relay. -->
+    <uses-permission android:name="android.permission.INTERNET"/>
     <application
         android:label="AMT Manager"
         android:name="${applicationName}"

@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../models/capabilities.dart';
 import '../models/device.dart';
 import '../providers/capability_provider.dart';
+import '../utils/theme.dart';
 import 'flow_text.dart';
 import 'hardware.dart';
 
@@ -60,20 +61,30 @@ class DeviceStatus extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final color = online
-        ? (theme.brightness == Brightness.dark
-            ? const Color(0xFF6DE3C4)
-            : const Color(0xFF087561))
-        : theme.colorScheme.onSurfaceVariant;
-    return Row(mainAxisSize: MainAxisSize.min, children: [
-      Icon(online ? Icons.circle : Icons.circle_outlined,
-          size: 10, color: color),
-      const SizedBox(width: 7),
-      Flexible(
-          child: Text(online ? 'Online' : 'Unverified',
-              style: theme.textTheme.labelMedium!
-                  .copyWith(color: color, fontWeight: FontWeight.w600))),
-    ]);
+    final color =
+        online ? AppTheme.online(context) : AppTheme.unverified(context);
+    return Align(
+      alignment: Alignment.centerLeft,
+      widthFactor: 1,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: .09),
+          borderRadius: BorderRadius.circular(7),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            Icon(online ? Icons.circle : Icons.help_outline_rounded,
+                size: online ? 8 : 14, color: color),
+            const SizedBox(width: 6),
+            Flexible(
+                child: Text(online ? 'Online' : 'Unverified',
+                    style: theme.textTheme.labelMedium!
+                        .copyWith(color: color, fontWeight: FontWeight.w600))),
+          ]),
+        ),
+      ),
+    );
   }
 }
 
@@ -98,6 +109,28 @@ class DeviceCard extends ConsumerWidget {
     final kvmLabel = caps.kvm == Availability.unknown
         ? null
         : localized(context, caps.kvm.kvmLabel);
+    final kvm = kvmLabel == null
+        ? null
+        : Row(mainAxisSize: MainAxisSize.min, children: [
+            Icon(
+                caps.kvm == Availability.enabled
+                    ? Icons.desktop_windows_outlined
+                    : Icons.desktop_access_disabled_outlined,
+                color: caps.kvm == Availability.enabled
+                    ? colors.primary
+                    : colors.onSurfaceVariant,
+                size: 14),
+            const SizedBox(width: 5),
+            Flexible(
+                child: Text(kvmLabel,
+                    style: muted.copyWith(
+                        color: caps.kvm == Availability.enabled
+                            ? colors.primary
+                            : colors.onSurfaceVariant,
+                        fontWeight: caps.kvm == Availability.enabled
+                            ? FontWeight.w600
+                            : FontWeight.w400))),
+          ]);
     final profile = Text(profileName,
         style: (wide ? theme.textTheme.bodyMedium : theme.textTheme.bodySmall)!
             .copyWith(
@@ -108,8 +141,8 @@ class DeviceCard extends ConsumerWidget {
     final name = Text(device.name,
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
-        style:
-            theme.textTheme.titleSmall!.copyWith(fontWeight: FontWeight.w700));
+        style: theme.textTheme.titleMedium!
+            .copyWith(fontWeight: FontWeight.w700, letterSpacing: -.3));
     final tags = device.tags.isEmpty ? device.model : device.tags.join(' · ');
     final address = Row(children: [
       Tooltip(
@@ -123,6 +156,8 @@ class DeviceCard extends ConsumerWidget {
           child: Text('${device.ipAddress}:${device.managementPort}',
               overflow: TextOverflow.ellipsis,
               style: theme.textTheme.bodyMedium!.copyWith(
+                  fontFamily: AppTheme.addressFont(context),
+                  fontSize: 13,
                   fontFeatures: const [FontFeature.tabularFigures()]))),
     ]);
     final version = Text(
@@ -131,7 +166,12 @@ class DeviceCard extends ConsumerWidget {
             : wide
                 ? device.amtVersion
                 : 'Firmware ${device.amtVersion}',
-        style: wide ? theme.textTheme.bodyMedium : muted);
+        style: wide
+            ? theme.textTheme.bodyMedium!
+                .copyWith(fontFeatures: const [FontFeature.tabularFigures()])
+            : muted);
+    final inlineStatus = MediaQuery.textScalerOf(context).scale(14) <= 17 &&
+        MediaQuery.sizeOf(context).width >= 360;
     final status = DeviceStatus(online: device.isOnline);
     final art =
         HardwareArt(model: device.model, online: device.isOnline, size: 44);
@@ -167,11 +207,12 @@ class DeviceCard extends ConsumerWidget {
         child: Material(
             color: colors.surface,
             child: InkWell(
+              hoverColor: colors.primary.withValues(alpha: .055),
               focusColor: colors.primary.withValues(alpha: 0.18),
               onTap: open,
               child: Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                padding: EdgeInsets.symmetric(
+                    horizontal: 16, vertical: wide ? 12 : 15),
                 decoration: BoxDecoration(
                     border:
                         Border(top: BorderSide(color: colors.outlineVariant))),
@@ -186,9 +227,9 @@ class DeviceCard extends ConsumerWidget {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               profile,
-                              if (kvmLabel != null) ...[
+                              if (kvm != null) ...[
                                 const SizedBox(height: 3),
-                                Text(kvmLabel, style: muted),
+                                kvm,
                               ],
                             ],
                           ),
@@ -196,38 +237,32 @@ class DeviceCard extends ConsumerWidget {
                         version: version,
                         status: status)
                   else
-                    Padding(
-                        padding: const EdgeInsets.only(right: 20),
-                        child: Row(children: [
-                          grip,
-                          const SizedBox(width: 12),
-                          Expanded(
-                              child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                identity,
-                                const SizedBox(height: 5),
-                                address,
-                                const SizedBox(height: 6),
-                                Wrap(spacing: 10, runSpacing: 3, children: [
-                                  profile,
-                                  if (kvmLabel != null)
-                                    Text(kvmLabel, style: muted),
-                                ]),
-                                const SizedBox(height: 6),
-                                Wrap(
-                                    spacing: 14,
-                                    runSpacing: 5,
-                                    crossAxisAlignment:
-                                        WrapCrossAlignment.center,
-                                    children: [
-                                      status,
-                                      if (device.amtVersion.isNotEmpty) version
-                                    ]),
-                              ]))
-                        ])),
-                  Icon(Icons.chevron_right,
-                      size: 20, color: colors.onSurfaceVariant),
+                    Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(children: [
+                            grip,
+                            const SizedBox(width: 12),
+                            Expanded(child: identity),
+                            if (inlineStatus) status,
+                          ]),
+                          const SizedBox(height: 9),
+                          address,
+                          const SizedBox(height: 8),
+                          Wrap(
+                              spacing: 12,
+                              runSpacing: 6,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                if (!inlineStatus) status,
+                                profile,
+                                if (kvm != null) kvm,
+                                if (device.amtVersion.isNotEmpty) version
+                              ]),
+                        ]),
+                  if (wide)
+                    Icon(Icons.chevron_right,
+                        size: 20, color: colors.onSurfaceVariant),
                 ]),
               ),
             )));

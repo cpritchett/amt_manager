@@ -1,14 +1,17 @@
 import 'dart:convert';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'group_refresh_screen.dart';
 import '../models/capabilities.dart';
 import '../models/credential.dart';
 import '../models/device.dart';
 import '../models/inventory_view.dart';
 import '../providers/capability_provider.dart';
 import '../providers/device_provider.dart';
+import '../providers/storage_provider.dart';
 import '../services/amt_service.dart';
 import '../services/discovery_service.dart';
 import '../services/manual_device_service.dart';
@@ -16,6 +19,7 @@ import '../services/relay_trust.dart';
 import '../services/storage_service.dart';
 import '../widgets/capability_filter.dart';
 import '../widgets/certificate_dialog.dart';
+import '../widgets/circuit_board.dart';
 import '../widgets/device_card.dart';
 import '../widgets/empty_state.dart';
 import '../widgets/flow_text.dart';
@@ -32,9 +36,20 @@ class DeviceListScreen extends ConsumerStatefulWidget {
 
 class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
   final _searchController = TextEditingController();
+  final _scroll = ScrollController();
+  final _searchFocus = FocusNode(debugLabel: 'Inventory search');
+
+  void _findDevice() {
+    if (_scroll.hasClients) _scroll.jumpTo(0);
+    _searchFocus.requestFocus();
+    _searchController.selection = TextSelection(
+        baseOffset: 0, extentOffset: _searchController.text.length);
+  }
 
   @override
   void dispose() {
+    _scroll.dispose();
+    _searchFocus.dispose();
     _searchController.dispose();
     super.dispose();
   }
@@ -161,29 +176,32 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
     final width = MediaQuery.sizeOf(context).width;
     final scale =
         (MediaQuery.textScalerOf(context).scale(14) / 14).clamp(1.0, 4.0);
-    final wide = width >= 900 * scale;
+    final wide = width.clamp(0, 1220) >= 900 * scale;
     final gutter = width < 600 ? 16.0 : 36.0;
 
-    final views = Wrap(spacing: 6, runSpacing: 4, children: [
-      for (final view in DeviceScope.values)
-        TextButton(
-          style: TextButton.styleFrom(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            minimumSize: const Size(44, 40),
-            foregroundColor:
-                view == _view ? colors.primary : colors.onSurfaceVariant,
-            backgroundColor:
-                view == _view ? colors.primary.withValues(alpha: 0.10) : null,
-            shape:
-                RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-          ),
-          onPressed: () => setState(() => _view = view),
-          child: Semantics(
-              selected: _view == view,
-              child: Text(
-                  '${view.label}  ${state.devices.where(view.matches).length}')),
-        ),
-    ]);
+    final views = DecoratedBox(
+        decoration: BoxDecoration(
+            color: colors.surfaceContainerLow,
+            borderRadius: BorderRadius.circular(12)),
+        child: Wrap(spacing: 2, runSpacing: 4, children: [
+          for (final view in DeviceScope.values)
+            TextButton(
+              style: TextButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                minimumSize: const Size(44, 40),
+                foregroundColor:
+                    view == _view ? colors.onPrimary : colors.onSurfaceVariant,
+                backgroundColor: view == _view ? colors.primary : null,
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10)),
+              ),
+              onPressed: () => setState(() => _view = view),
+              child: Semantics(
+                  selected: _view == view,
+                  child: Text(
+                      '${view.label}  ${state.devices.where(view.matches).length}')),
+            ),
+        ]));
     final filters = Wrap(
       spacing: 20,
       runSpacing: 6,
@@ -214,6 +232,8 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
     );
     final search = TextField(
       controller: _searchController,
+      focusNode: _searchFocus,
+      style: theme.textTheme.bodyMedium,
       decoration: InputDecoration(
         hintText: FlowText.search.of(context),
         prefixIcon: const Icon(Icons.search_rounded, size: 21),
@@ -225,11 +245,24 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
                   _searchController.clear();
                   ref.read(searchQueryProvider.notifier).setQuery('');
                 })
-            : null,
+            : wide && scale <= 1.1
+                ? ExcludeSemantics(
+                    child: Center(
+                        widthFactor: 1,
+                        child: Padding(
+                            padding: const EdgeInsets.only(right: 14),
+                            child: Text(
+                                theme.platform == TargetPlatform.macOS
+                                    ? '⌘ F'
+                                    : 'Ctrl F',
+                                style: theme.textTheme.labelMedium!.copyWith(
+                                    color: colors.onSurfaceVariant)))))
+                : null,
         isDense: true,
       ),
       onChanged: ref.read(searchQueryProvider.notifier).setQuery,
     );
+    final saved = devices.where((d) => demo || d.isManual).toList();
     final actions = Wrap(
         alignment: WrapAlignment.center,
         spacing: 10,
@@ -248,7 +281,7 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
         ]);
 
     final toolbar = SliverPadding(
-        padding: EdgeInsets.fromLTRB(gutter, wide ? 36 : 20, gutter, 16),
+        padding: EdgeInsets.fromLTRB(gutter, wide ? 24 : 16, gutter, 14),
         sliver: SliverToBoxAdapter(
           child:
               Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -264,7 +297,7 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
                     children: [
                       Text('Devices',
                           style: theme.textTheme.headlineMedium!.copyWith(
-                              fontWeight: FontWeight.w700,
+                              fontWeight: FontWeight.w800,
                               letterSpacing: -1.1)),
                       SavedViewsButton(
                         filters: (
@@ -278,10 +311,24 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
                       ),
                     ],
                   ),
-                  if (!demo && state.devices.isNotEmpty) actions,
+                  if (state.devices.isNotEmpty)
+                    Wrap(spacing: 10, runSpacing: 6, children: [
+                      if (saved.isNotEmpty)
+                        OutlinedButton.icon(
+                            onPressed: state.isLoading
+                                ? null
+                                : () => Navigator.push(
+                                    context,
+                                    MaterialPageRoute<void>(
+                                        builder: (_) => GroupRefreshScreen(
+                                            devices: saved))),
+                            icon: const Icon(Icons.checklist_rounded, size: 19),
+                            label: const Text('Check devices')),
+                      if (!demo) actions,
+                    ]),
                 ]),
             if (state.devices.isNotEmpty || filtered) ...[
-              SizedBox(height: wide ? 24 : 14),
+              SizedBox(height: wide ? 18 : 12),
               if (wide)
                 Row(children: [
                   Expanded(child: filters),
@@ -314,7 +361,12 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
             if (state.isLoading) ...[
               const SizedBox(height: 12),
               const LinearProgressIndicator(
-                  semanticsLabel: 'Discovering AMT devices')
+                  semanticsLabel: 'Discovering AMT devices'),
+              Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton(
+                      onPressed: ref.read(devicesProvider.notifier).discardScan,
+                      child: const Text('Discard scan results')))
             ],
             if (state.error != null) ...[
               const SizedBox(height: 12),
@@ -343,12 +395,8 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
                               TextButton.icon(
                                   style: TextButton.styleFrom(
                                       foregroundColor: colors.onErrorContainer),
-                                  onPressed: () => ref
-                                      .read(devicesProvider.notifier)
-                                      .refresh(
-                                          range: state.failedScan!.isEmpty
-                                              ? null
-                                              : state.failedScan),
+                                  onPressed: () =>
+                                      _reviewScope(state.failedScan!),
                                   icon: const Icon(Icons.refresh),
                                   label: Text(FlowText.retry.of(context))),
                           ]))),
@@ -356,83 +404,110 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
           ]),
         ));
 
-    return Scaffold(
-      appBar: AppBar(
-        toolbarHeight: 68,
-        titleSpacing: gutter,
-        title: const Row(children: [
-          RackMark(),
-          SizedBox(width: 11),
-          Flexible(
-              child: Text('AMT Manager',
-                  maxLines: 1, overflow: TextOverflow.ellipsis)),
-        ]),
-        actions: [
-          if (demo)
-            const Padding(
-                padding: EdgeInsets.only(right: 16),
-                child: Text('Offline demo'))
-          else ...[
-            IconButton(
-                tooltip: 'Refresh',
-                icon: const Icon(Icons.refresh_rounded),
-                onPressed: state.isLoading
-                    ? null
-                    : () => ref.read(devicesProvider.notifier).refresh()),
-            IconButton(
-                tooltip: 'Settings',
-                icon: const Icon(Icons.settings_outlined),
-                onPressed: () => Navigator.pushNamed(context, '/settings')),
-            SizedBox(width: gutter - 8),
-          ],
-        ],
-      ),
-      body: SafeArea(
-          top: false,
-          child: Align(
-              alignment: Alignment.topCenter,
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 1220),
-                child: CustomScrollView(
-                  keyboardDismissBehavior:
-                      ScrollViewKeyboardDismissBehavior.onDrag,
-                  slivers: [
-                    toolbar,
-                    if (devices.isNotEmpty)
-                      _inventory(devices,
-                          wide: wide, reorder: reorder, gutter: gutter)
-                    else if (!filtered)
-                      SliverFillRemaining(
-                          hasScrollBody: false,
-                          child: EmptyState(
-                              illustration: const LabIllustration(),
-                              action: demo
-                                  ? null
-                                  : Wrap(
-                                      alignment: WrapAlignment.center,
-                                      children: [actions]),
-                              title: state.isLoading
-                                  ? 'Looking for devices'
-                                  : state.failedScan != null
-                                      ? 'Scan incomplete'
-                                      : FlowText.empty.of(context),
-                              subtitle: state.isLoading
-                                  ? 'Checking the local network for Intel AMT.'
-                                  : 'Scan your management network or add a device by hostname or IP address.'))
-                    else if (pending == 0)
-                      SliverToBoxAdapter(
-                          child: EmptyState(
-                              illustration: Icon(Icons.search_off_rounded,
-                                  size: 44, color: colors.primary),
-                              title: FlowText.noMatches.of(context),
-                              subtitle: 'Try a different search or filter.',
-                              action: TextButton(
-                                  onPressed: _reset,
-                                  child: Text(FlowText.clear.of(context))))),
+    return CallbackShortcuts(
+        bindings: {
+          if (state.devices.isNotEmpty || filtered) ...{
+            const SingleActivator(LogicalKeyboardKey.keyF, control: true):
+                _findDevice,
+            const SingleActivator(LogicalKeyboardKey.keyF, meta: true):
+                _findDevice,
+          },
+        },
+        child: FocusScope(
+            autofocus: true,
+            child: Scaffold(
+              appBar: AppBar(
+                toolbarHeight: wide ? 76 : (36 * scale).clamp(64.0, 144.0),
+                flexibleSpace: width >= 560 ? const CircuitBoard() : null,
+                titleSpacing: gutter,
+                title: width < 310 * scale
+                    ? Semantics(label: 'AMT Manager', child: const RackMark())
+                    : const Row(children: [
+                        RackMark(),
+                        SizedBox(width: 11),
+                        Flexible(
+                            child: Text('AMT Manager',
+                                maxLines: 1, overflow: TextOverflow.ellipsis)),
+                      ]),
+                actions: [
+                  if (demo)
+                    Padding(
+                      padding: EdgeInsets.only(right: gutter),
+                      child: Row(mainAxisSize: MainAxisSize.min, children: [
+                        if (width > 360 * scale) ...[
+                          const Icon(Icons.cloud_off_outlined, size: 18),
+                          const SizedBox(width: 8),
+                        ],
+                        const OfflineLabel(),
+                      ]),
+                    )
+                  else ...[
+                    IconButton(
+                        tooltip: 'Refresh',
+                        icon: const Icon(Icons.refresh_rounded),
+                        onPressed: state.isLoading
+                            ? null
+                            : () => _showAdvancedScanDialog(context)),
+                    IconButton(
+                        tooltip: 'Settings',
+                        icon: const Icon(Icons.settings_outlined),
+                        onPressed: () =>
+                            Navigator.pushNamed(context, '/settings')),
+                    SizedBox(width: gutter - 8),
                   ],
-                ),
-              ))),
-    );
+                ],
+              ),
+              body: SafeArea(
+                  top: false,
+                  child: Align(
+                      alignment: Alignment.topCenter,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 1220),
+                        child: CustomScrollView(
+                          controller: _scroll,
+                          keyboardDismissBehavior:
+                              ScrollViewKeyboardDismissBehavior.onDrag,
+                          slivers: [
+                            toolbar,
+                            if (devices.isNotEmpty)
+                              _inventory(devices,
+                                  wide: wide, reorder: reorder, gutter: gutter)
+                            else if (!filtered)
+                              SliverFillRemaining(
+                                  hasScrollBody: false,
+                                  child: EmptyState(
+                                      illustration: const LabIllustration(),
+                                      action: demo
+                                          ? null
+                                          : Wrap(
+                                              alignment: WrapAlignment.center,
+                                              children: [actions]),
+                                      title: state.isLoading
+                                          ? 'Looking for devices'
+                                          : state.failedScan != null
+                                              ? 'Scan incomplete'
+                                              : FlowText.empty.of(context),
+                                      subtitle: state.isLoading
+                                          ? 'Waiting for the reviewed scan to finish.'
+                                          : 'Scan your management network or add a device by hostname or IP address.'))
+                            else if (pending == 0)
+                              SliverToBoxAdapter(
+                                  child: EmptyState(
+                                      illustration: Icon(
+                                          Icons.search_off_rounded,
+                                          size: 44,
+                                          color: colors.primary),
+                                      title: FlowText.noMatches.of(context),
+                                      subtitle:
+                                          'Try a different search or filter.',
+                                      action: TextButton(
+                                          onPressed: _reset,
+                                          child: Text(
+                                              FlowText.clear.of(context))))),
+                          ],
+                        ),
+                      ))),
+            )));
   }
 
   Widget _inventory(List<AmtDevice> devices,
@@ -486,6 +561,63 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
             ])));
   }
 
+  Future<void> _reviewScope(String range) async {
+    final direct = DiscoveryService.direct;
+    String? relay;
+    try {
+      if (!direct) relay = await ref.read(storageProvider).getRelayServerUrl();
+    } catch (_) {
+      relay = null;
+    }
+    if (!mounted) return;
+    final endpoint = Uri.tryParse(relay ?? '');
+    final configured = direct ||
+        (endpoint != null &&
+            endpoint.scheme == 'https' &&
+            endpoint.host.isNotEmpty);
+    final proceed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+                title: const Text('Review network scope'),
+                scrollable: true,
+                content: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                          direct
+                              ? 'From this device'
+                              : configured
+                                  ? 'From relay ${endpoint!.host}:${endpoint.port}'
+                                  : 'Configure an HTTPS relay in Settings first.',
+                          style: Theme.of(ctx).textTheme.titleMedium),
+                      const SizedBox(height: 12),
+                      Text(range.isEmpty
+                          ? 'Automatic local subnet and local multicast'
+                          : range),
+                      if (!direct)
+                        const Text(
+                            'Use a current relay. Older versions may also send local multicast. The relay returns its full inventory.'),
+                      const SizedBox(height: 12),
+                      const Text(
+                          'Only scan networks you administer. Discarding results keeps the current list. Requests already sent may finish.'),
+                    ]),
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.pop(ctx, false),
+                      child: const Text('Cancel')),
+                  FilledButton(
+                      onPressed:
+                          configured ? () => Navigator.pop(ctx, true) : null,
+                      child: const Text('Start scan')),
+                ]));
+    if (mounted && proceed == true) {
+      await ref
+          .read(devicesProvider.notifier)
+          .refresh(range: range.isEmpty ? null : range, relay: relay);
+    }
+  }
+
   void _showAdvancedScanDialog(BuildContext context) {
     final rangeController = TextEditingController();
     String? errorText;
@@ -504,9 +636,7 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
               }
             }
             Navigator.pop(ctx);
-            await ref.read(devicesProvider.notifier).refresh(
-                  range: range.isEmpty ? null : range,
-                );
+            await _reviewScope(range);
           }
 
           return AlertDialog(

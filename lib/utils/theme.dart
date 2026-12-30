@@ -1,23 +1,43 @@
 import 'package:material_ui/material_ui.dart';
 
 class AppTheme {
+  static const navy = Color(0xFF0B1A32);
+  static const mint = Color(0xFF78ECD0);
+  static const ice = Color(0xFFC4D6ED);
+
+  static String addressFont(BuildContext context) =>
+      switch (Theme.of(context).platform) {
+        TargetPlatform.iOS || TargetPlatform.macOS => 'Menlo',
+        TargetPlatform.windows => 'Consolas',
+        _ => 'monospace',
+      };
+
+  static Color online(BuildContext context) =>
+      Theme.of(context).brightness == Brightness.dark
+          ? mint
+          : const Color(0xFF00745A);
+  static Color unverified(BuildContext context) =>
+      Theme.of(context).brightness == Brightness.dark
+          ? const Color(0xFFFFCF86)
+          : const Color(0xFF875008);
+
   static ThemeData get lightTheme => _create(Brightness.light);
   static ThemeData get darkTheme => _create(Brightness.dark);
 
   static ThemeData _create(Brightness brightness) {
     final dark = brightness == Brightness.dark;
     final colors = ColorScheme.fromSeed(
-      seedColor: const Color(0xFF2255B5),
+      seedColor: const Color(0xFF2052C4),
       brightness: brightness,
     ).copyWith(
-      primary: dark ? const Color(0xFFA5C7FF) : const Color(0xFF2255B5),
-      surface: dark ? const Color(0xFF192739) : Colors.white,
-      onSurface: dark ? const Color(0xFFE9F0F9) : const Color(0xFF162639),
+      primary: dark ? const Color(0xFFA5C7FF) : const Color(0xFF2052C4),
+      surface: dark ? const Color(0xFF16243A) : Colors.white,
+      onSurface: dark ? const Color(0xFFE9F0F9) : const Color(0xFF112442),
       onSurfaceVariant:
-          dark ? const Color(0xFFB4C4D7) : const Color(0xFF50627B),
+          dark ? const Color(0xFFB4C4D7) : const Color(0xFF465C77),
       outlineVariant: dark ? const Color(0xFF36485E) : const Color(0xFFD9E1EB),
       surfaceContainerLow:
-          dark ? const Color(0xFF203147) : const Color(0xFFF5F8FC),
+          dark ? const Color(0xFF213450) : const Color(0xFFE9EFF7),
     );
     final shape =
         RoundedRectangleBorder(borderRadius: BorderRadius.circular(10));
@@ -30,20 +50,21 @@ class AppTheme {
       brightness: brightness,
       colorScheme: colors,
       scaffoldBackgroundColor:
-          dark ? const Color(0xFF101A28) : const Color(0xFFF3F6FA),
+          dark ? const Color(0xFF0D1727) : const Color(0xFFF4F7FB),
       dividerTheme: DividerThemeData(color: colors.outlineVariant, space: 1),
       appBarTheme: AppBarTheme(
         centerTitle: false,
         elevation: 0,
         scrolledUnderElevation: 0,
-        backgroundColor: colors.surface,
-        foregroundColor: colors.onSurface,
+        backgroundColor: navy,
+        foregroundColor: Colors.white,
+        iconTheme: const IconThemeData(color: Colors.white),
+        actionsIconTheme: const IconThemeData(color: Colors.white),
         titleTextStyle: Typography.material2021().black.titleLarge!.copyWith(
             fontSize: 19,
             fontWeight: FontWeight.w700,
-            color: colors.onSurface,
+            color: Colors.white,
             letterSpacing: -0.4),
-        shape: Border(bottom: BorderSide(color: colors.outlineVariant)),
       ),
       menuTheme: MenuThemeData(
           style: MenuStyle(
