@@ -21,8 +21,10 @@ class KvmService {
   final RelayTrust _relay;
   final StorageService _storage;
 
-  KvmService({RelayTrust? relay, StorageService? storage})
-      : _relay = relay ?? RelayTrust.instance,
+  KvmService(
+      {RelayTrust? relay, StorageService? storage, H264DecoderService? decoder})
+      : _decoder = decoder ?? H264DecoderService(),
+        _relay = relay ?? RelayTrust.instance,
         _storage = storage ?? StorageService();
   final RudParser _parser = RudParser();
   StreamSubscription<dynamic>? _subscription;
@@ -41,7 +43,7 @@ class KvmService {
 
   /// H.264 decoder backed by the Rust core (openh264). Used by the relay
   /// path only; the direct path decodes RFB tiles inside the Rust core.
-  final H264DecoderService _decoder = H264DecoderService();
+  final H264DecoderService _decoder;
 
   /// Unified stream of rendered pictures for [KvmVideoView]. Direct (RFB)
   /// sessions push decoded snapshots here from the poll timer; relay
@@ -175,6 +177,11 @@ class KvmService {
       if (!_pictureController.isClosed) {
         _pictureController.add(picture);
       }
+    }, onDone: () {
+      // A failed decoder ends the picture stream. Keep receiving relay
+      // statistics until the operator disconnects.
+      _decoderSubscription = null;
+      if (statsOnly) unawaited(_pictureController.close());
     });
 
     // Listen for incoming video data and parse AMT RUD framing so the UI

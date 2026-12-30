@@ -7,7 +7,7 @@ import 'db/secrets.dart';
 import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `feed`, `latest_sequence`, `next_frame`
+// These functions are ignored because they are not marked as `pub`: `feed`, `next_frame`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `H264Session`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`
 
@@ -94,7 +94,8 @@ BigInt h264OpenSession() => RustLib.instance.api.crateApiH264OpenSession();
 
 /// Feed one chunk of H.264 stream data (a RUD video payload) to a session.
 ///
-/// Returns true when a new picture became available.
+/// Returns true when the latest picture changed during this feed. This
+/// compares sequence numbers only. Fetch pixels with `h264_session_next_frame`.
 ///
 /// # Errors
 ///
@@ -104,7 +105,8 @@ bool h264SessionFeed({required BigInt sessionId, required List<int> data}) =>
     RustLib.instance.api
         .crateApiH264SessionFeed(sessionId: sessionId, data: data);
 
-/// Pull the most recently decoded picture from a session, if any.
+/// Copy the latest picture, including its RGBA buffer, without consuming it.
+/// Call once after one or more feeds report a new picture.
 ///
 /// # Errors
 ///

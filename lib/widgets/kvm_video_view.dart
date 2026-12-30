@@ -25,7 +25,14 @@ class _KvmVideoViewState extends State<KvmVideoView> {
   @override
   void initState() {
     super.initState();
-    _sub = widget.service.decodedFrames.listen(_onFrame);
+    _sub = widget.service.decodedFrames.listen(_onFrame, onDone: () {
+      if (!mounted || !widget.service.statsOnly) return;
+      // Discard an outstanding conversion too. A stale desktop must not
+      // appear interactive while only stream statistics remain available.
+      _shown = _received;
+      _image?.dispose();
+      setState(() => _image = null);
+    });
   }
 
   @override
