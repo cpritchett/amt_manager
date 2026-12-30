@@ -338,7 +338,7 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
                         FilledButton.icon(
                           onPressed: openPreview,
                           icon: const Icon(Icons.tune_rounded, size: 19),
-                          label: const Text('Rehearse boot'),
+                          label: const Text('Boot options'),
                         ),
                       if (!demo) actions,
                     ]),
@@ -452,7 +452,7 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
                       child: Row(mainAxisSize: MainAxisSize.min, children: [
                         if (openPreview != null && compactPreview)
                           IconButton(
-                              tooltip: 'Rehearse boot',
+                              tooltip: 'Boot options',
                               onPressed: openPreview,
                               icon: const Icon(Icons.tune_rounded)),
                         if (width > 360 * scale) ...[

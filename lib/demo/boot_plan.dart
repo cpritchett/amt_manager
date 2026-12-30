@@ -11,7 +11,7 @@ enum NextBoot {
 
 enum Outcome {
   queued('Queued'),
-  staging('Staging…'),
+  staging('Applying…'),
   verified('Verified'),
   unknown('Check state'),
   unchanged('Unchanged'),
