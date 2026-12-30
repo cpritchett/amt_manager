@@ -7,6 +7,8 @@ use tokio::{
 };
 use tokio_tungstenite::{connect_async, tungstenite::Message as Frame};
 
+mod enrollment;
+
 const TOKEN: &str = "fixture-only";
 const LIMIT: Duration = Duration::from_secs(10);
 
@@ -195,6 +197,7 @@ async fn protected_routes_require_token_and_upgrades_require_matching_single_use
             "/api/discover",
             "/api/credentials",
             "/api/credentials/validate",
+            "/api/devices/certificate",
             "/api/wsman/proxy",
             "/api/ider/start",
             "/api/ider/stop",
@@ -738,7 +741,7 @@ async fn exercise_power(direct: bool) {
         async move {
             if direct {
                 let mut client =
-                    AmtWsmanClient::new("127.0.0.1", port, "admin", "synthetic", false);
+                    AmtWsmanClient::new("127.0.0.1", port, "admin", "synthetic", false).unwrap();
                 let op = serde_json::from_value(body).unwrap();
                 serde_json::to_value(
                     power::execute(dir, Caller::Local, &mut client, op)
