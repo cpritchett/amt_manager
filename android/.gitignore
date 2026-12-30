@@ -15,3 +15,4 @@ key.properties
 
 # Output of scripts/build-android-rust.sh
 /app/src/main/jniLibs/*/libamt_manager_core.so
+/app/src/main/jniLibs/*/libc++_shared.so

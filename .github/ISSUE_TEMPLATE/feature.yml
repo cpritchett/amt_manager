@@ -1,0 +1,22 @@
+name: Suggest a feature
+description: Describe a workflow that AMT Manager could improve.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check the [roadmap](https://github.com/nlistgarten/amt_manager/issues/27) for related work. Use fictional examples and keep real host details private.
+  - type: textarea
+    id: task
+    attributes:
+      label: What are you trying to do?
+      description: Describe the task, where you get stuck and any workaround.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: What would a successful result look like?
+      description: For device changes, describe the safeguards, confirmation and recovery you expect.
+    validations:
+      required: true
