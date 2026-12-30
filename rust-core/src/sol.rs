@@ -390,12 +390,7 @@ pub fn is_closed(session_id: u64) -> Result<bool, String> {
 // TLS (port 16995)
 // ============================================================================
 
-/// Construct a TLS client for a previously approved AMT leaf certificate.
-/// Both direct streams and the relay use this verifier.
-///
-/// # Errors
-/// Rejects missing or malformed SHA-256 pins and unsupported TLS settings.
-pub fn build_tls_config(pin: Option<&str>) -> Result<Arc<rustls::ClientConfig>, AmtError> {
+pub(crate) fn pin_bytes(pin: Option<&str>) -> Result<[u8; 32], AmtError> {
     let normalized: String = pin
         .unwrap_or_default()
         .chars()
@@ -404,7 +399,41 @@ pub fn build_tls_config(pin: Option<&str>) -> Result<Arc<rustls::ClientConfig>, 
     let mut digest = [0u8; 32];
     hex::decode_to_slice(normalized, &mut digest)
         .map_err(|_| AmtError::Auth("A verified SHA-256 certificate pin is required".into()))?;
-    let verifier = Arc::new(PinVerifier { pin: digest });
+    Ok(digest)
+}
+
+/// Construct a TLS client for a previously approved AMT leaf certificate.
+/// Both direct streams and the relay use this verifier.
+///
+/// # Errors
+/// Rejects missing or malformed SHA-256 pins and unsupported TLS settings.
+pub fn build_tls_config(pin: Option<&str>) -> Result<Arc<rustls::ClientConfig>, AmtError> {
+    let digest = pin_bytes(pin)?;
+    tls_config(PeerVerifier::Pinned(digest))
+}
+
+/// Read a peer's leaf certificate, then abort before the handshake can
+/// complete. This connection can never carry application data.
+pub(crate) async fn observe_leaf(host: &str, port: u16) -> Result<String, AmtError> {
+    let name = rustls::pki_types::ServerName::try_from(host.to_owned())
+        .map_err(|_| AmtError::NotAmt("Invalid TLS server name".into()))?;
+    let leaf = Arc::new(std::sync::OnceLock::new());
+    let config = tls_config(PeerVerifier::Observe(leaf.clone()))?;
+    let tcp = tokio::net::TcpStream::connect((host, port))
+        .await
+        .map_err(|_| AmtError::Auth("Device connection failed".into()))?;
+    let connector = tokio_rustls::TlsConnector::from(config);
+    if connector.connect(name, tcp).await.is_ok() {
+        return Err(AmtError::Auth(
+            "Unexpected certificate probe success".into(),
+        ));
+    }
+    leaf.get()
+        .cloned()
+        .ok_or_else(|| AmtError::Auth("Device certificate unavailable".into()))
+}
+
+fn tls_config(verifier: PeerVerifier) -> Result<Arc<rustls::ClientConfig>, AmtError> {
     let config = rustls::ClientConfig::builder_with_provider(Arc::new(
         // The ring provider is deprecated upstream (no post-quantum support),
         // but it is the provider already linked into this crate via reqwest;
@@ -415,19 +444,19 @@ pub fn build_tls_config(pin: Option<&str>) -> Result<Arc<rustls::ClientConfig>, 
     .with_safe_default_protocol_versions()
     .map_err(|e| AmtError::Auth(format!("TLS config error: {e}")))?
     .dangerous()
-    .with_custom_certificate_verifier(verifier)
+    .with_custom_certificate_verifier(Arc::new(verifier))
     .with_no_client_auth();
     Ok(Arc::new(config))
 }
 
-/// Certificate verifier that skips chain validation but enforces an exact
-/// SHA-256 match against a presented certificate.
+/// Only a matching, previously approved pin may complete the handshake.
 #[derive(Debug)]
-struct PinVerifier {
-    pin: [u8; 32],
+enum PeerVerifier {
+    Pinned([u8; 32]),
+    Observe(Arc<std::sync::OnceLock<String>>),
 }
 
-impl rustls::client::danger::ServerCertVerifier for PinVerifier {
+impl rustls::client::danger::ServerCertVerifier for PeerVerifier {
     fn verify_server_cert(
         &self,
         end_entity: &rustls::pki_types::CertificateDer<'_>,
@@ -437,8 +466,14 @@ impl rustls::client::danger::ServerCertVerifier for PinVerifier {
         _now: rustls::pki_types::UnixTime,
     ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
         use sha2::Digest;
-        if sha2::Sha256::digest(end_entity.as_ref()).as_slice() == self.pin {
-            return Ok(rustls::client::danger::ServerCertVerified::assertion());
+        match self {
+            Self::Pinned(pin) if sha2::Sha256::digest(end_entity.as_ref()).as_slice() == pin => {
+                return Ok(rustls::client::danger::ServerCertVerified::assertion());
+            }
+            Self::Observe(leaf) => {
+                let _ = leaf.set(crate::wsman::der_fingerprint(end_entity.as_ref()));
+            }
+            Self::Pinned(_) => {}
         }
         Err(rustls::Error::InvalidCertificate(
             rustls::CertificateError::ApplicationVerificationFailure,
@@ -621,5 +656,17 @@ mod tests {
         .await
         .expect("SOL pump did not exit on oversized initial accumulator");
         assert!(closed.load(Ordering::Relaxed));
+    }
+}
+
+#[cfg(test)]
+mod pin_tests {
+    #[test]
+    fn power_and_serial_accept_the_same_fingerprint_forms() {
+        let pin = "aB: ".repeat(31) + "Ab";
+        assert_eq!(super::pin_bytes(Some(&pin)).unwrap(), [0xab; 32]);
+        for bad in [None, Some("ab"), Some("zz".repeat(32).as_str())] {
+            assert!(super::pin_bytes(bad).is_err());
+        }
     }
 }

@@ -21,7 +21,7 @@ Wait for the listener. The message about the device being unprovisioned
 is expected. In another terminal at the AMT Manager repository root, run
 
 ```sh
-cargo test --locked --manifest-path rust-core/Cargo.toml --test amtsim -- --ignored
+AMTSIM_TEST_PASSWORD=password cargo test --locked --manifest-path rust-core/Cargo.toml --test amtsim -- --ignored
 ```
 
 The test uses the Rust client and the same connection probe as the Flutter

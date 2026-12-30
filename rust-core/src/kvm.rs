@@ -106,7 +106,14 @@ mod tests {
     #[test]
     fn session_urls_preserve_transport_and_validate_the_path() {
         for (tls, scheme) in [(true, "wss"), (false, "ws")] {
-            let client = AmtWsmanClient::new("::1", 12345, "admin", "fixture", tls).unwrap();
+            let client = AmtWsmanClient::new(
+                "::1",
+                12345,
+                "admin",
+                &uuid::Uuid::new_v4().to_string(),
+                tls,
+            )
+            .unwrap();
             assert_eq!(
                 session_url(&client, "safe-id").unwrap(),
                 format!("{scheme}://[::1]:12345/kvm/safe-id")

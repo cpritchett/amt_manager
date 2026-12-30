@@ -373,10 +373,10 @@ async fn exercise_api() {
         }
         log.lock().await.push(body.clone());
         if body.contains("urn:uncertain") {
-            return (StatusCode::INTERNAL_SERVER_ERROR,"<s:Envelope><s:Body><s:Fault><s:Reason><s:Text>Timeout</s:Text></s:Reason></s:Fault></s:Body></s:Envelope>").into_response();
+            return (StatusCode::INTERNAL_SERVER_ERROR,"<s:Envelope xmlns:s='http://www.w3.org/2003/05/soap-envelope'><s:Body><s:Fault><s:Reason><s:Text>Timeout</s:Text></s:Reason></s:Fault></s:Body></s:Envelope>").into_response();
         }
         if body.contains("BrokenRead") {
-            return (StatusCode::INTERNAL_SERVER_ERROR,"<s:Envelope><s:Body><s:Fault><s:Reason><s:Text>Access Denied</s:Text></s:Reason></s:Fault></s:Body></s:Envelope>").into_response();
+            return (StatusCode::INTERNAL_SERVER_ERROR,"<s:Envelope xmlns:s='http://www.w3.org/2003/05/soap-envelope'><s:Body><s:Fault><s:Reason><s:Text>Access Denied</s:Text></s:Reason></s:Fault></s:Body></s:Envelope>").into_response();
         }
         "<s:Envelope xmlns:s='http://www.w3.org/2003/05/soap-envelope'><s:Body><SystemName>Desk</SystemName><InstanceID>AMT</InstanceID><VersionString>16.1</VersionString><SessionID>fixture-media</SessionID><ReturnValue>0</ReturnValue></s:Body></s:Envelope>".into_response()
     }
@@ -671,6 +671,7 @@ async fn exercise_trust() {
 
 #[derive(Clone, Default)]
 struct PowerFixture {
+    reads: Arc<std::sync::atomic::AtomicUsize>,
     writes: Arc<std::sync::atomic::AtomicUsize>,
     started: Arc<tokio::sync::Notify>,
     release: Arc<tokio::sync::Notify>,
@@ -694,10 +695,23 @@ async fn power_device(
             .into_response();
     }
     if body.contains("CIM_AssociatedPowerManagementService") {
-        return "<s:Envelope><s:Body><PowerState>2</PowerState></s:Body></s:Envelope>"
-            .into_response();
+        let reply = match fake.reads.fetch_add(1, SeqCst) {
+            0 => "<EnumerationContext>first</EnumerationContext>",
+            1 => {
+                assert!(body.contains(">first</e:EnumerationContext>"));
+                "<Items><Name>page</Name></Items><EnumerationContext>next&amp;last</EnumerationContext>"
+            }
+            _ => {
+                assert!(body.contains(">next&amp;last</e:EnumerationContext>"));
+                "<Items><PowerState>2</PowerState></Items><EndOfSequence />"
+            }
+        };
+        return format!("<s:Envelope xmlns:s='http://www.w3.org/2003/05/soap-envelope'><s:Body>{reply}</s:Body></s:Envelope>").into_response();
     }
     assert!(body.contains("RequestState"));
+    assert!(
+        body.contains("xmlns:e=\"http://intel.com/wbem/wscim/1/amt-schema/1/AMT_PowerService\"")
+    );
     match fake.writes.fetch_add(1, SeqCst) {
         0 => {
             fake.started.notify_one();
@@ -709,10 +723,13 @@ async fn power_device(
             axum::body::Body::from_stream(broken).into_response()
         }
         1 => {
-            "<s:Envelope><s:Body><ReturnValue>0</ReturnValue></s:Body></s:Envelope>".into_response()
+            "<s:Envelope xmlns:s='http://www.w3.org/2003/05/soap-envelope'><s:Body><ReturnValue>0</ReturnValue></s:Body></s:Envelope>".into_response()
         }
+        3 => "<s:Envelope xmlns:s='http://www.w3.org/2003/05/soap-envelope'><s:Body><s:Fault><s:Reason><s:Text>Denied</s:Text></s:Reason></s:Fault></s:Body></s:Envelope>".into_response(),
+        4 => "<s:Envelope xmlns:s='http://www.w3.org/2003/05/soap-envelope'><s:Body><Name>Fault indicator</Name><ReturnValue>0</ReturnValue></s:Body></s:Envelope>".into_response(),
+        5 => "<s:Envelope><ReturnValue>0</ReturnValue>".into_response(),
         _ => {
-            "<s:Envelope><s:Body><ReturnValue>2</ReturnValue></s:Body></s:Envelope>".into_response()
+            "<s:Envelope xmlns:s='http://www.w3.org/2003/05/soap-envelope'><s:Body><ReturnValue>2</ReturnValue></s:Body></s:Envelope>".into_response()
         }
     }
 }
@@ -740,21 +757,34 @@ async fn exercise_power(direct: bool) {
         let lab = &lab;
         async move {
             if direct {
-                let mut client =
-                    AmtWsmanClient::new("127.0.0.1", port, "admin", "synthetic", false).unwrap();
-                let op = serde_json::from_value(body).unwrap();
-                serde_json::to_value(
-                    power::execute(dir, Caller::Local, &mut client, op)
-                        .await
-                        .unwrap(),
+                let caller = if body["denied"] == true {
+                    Caller::Unauthenticated
+                } else {
+                    Caller::Local
+                };
+                let mut client = AmtWsmanClient::new(
+                    "127.0.0.1",
+                    port,
+                    "admin",
+                    &uuid::Uuid::new_v4().to_string(),
+                    false,
                 )
-                .unwrap()
+                .unwrap();
+                let op = serde_json::from_value(body).unwrap();
+                serde_json::to_value(power::execute(dir, caller, &mut client, op).await.unwrap())
+                    .unwrap()
             } else {
                 lab.post("/api/power", body).await
             }
         }
     };
     let input = |command: &str| json!({"requestId":uuid::Uuid::new_v4().to_string(),"deviceId":"test","command":command});
+    if direct {
+        let mut denied = input("On");
+        denied["denied"] = json!(true);
+        assert_eq!(call(denied).await["outcome"], "denied");
+        assert_eq!(fake.writes.load(SeqCst), 0);
+    }
     let first = input("ForceRestart");
     let (lost, ()) = tokio::join!(call(first.clone()), async {
         fake.started.notified().await;
@@ -779,6 +809,7 @@ async fn exercise_power(direct: bool) {
     assert_eq!(call(retry()).await["outcome"], "conflict");
     let status = call(input("Status")).await;
     assert_eq!(status["powerState"], 2);
+    assert_eq!(fake.reads.load(SeqCst), 3);
     assert_eq!(status["retryOf"], first["requestId"]);
     assert_eq!(fake.writes.load(SeqCst), 1);
     let second = retry();
@@ -810,6 +841,17 @@ async fn exercise_power(direct: bool) {
         );
     }
     assert_eq!(fake.writes.load(SeqCst), 3);
+    for (index, (command, outcome)) in [
+        ("Off", "rejected"),
+        ("On", "accepted"),
+        ("ForceOff", "unknown"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert_eq!(call(input(command)).await["outcome"], *outcome);
+        assert_eq!(fake.writes.load(SeqCst), index + 4);
+    }
     let path = dir.join("power-audit.sqlite3");
     let db = rusqlite::Connection::open(&path).unwrap();
     let mut query = db
@@ -834,9 +876,12 @@ async fn exercise_power(direct: bool) {
         "rejected",
         "invalid",
     ];
-    if !direct {
+    if direct {
+        expected.insert(0, "denied");
+    } else {
         expected.extend(["denied", "denied"]);
     }
+    expected.extend(["rejected", "accepted", "unknown"]);
     assert_eq!(rows, expected);
     let bytes = std::fs::read(path).unwrap();
     for secret in [TOKEN, "synthetic", "secret xml", "127.0.0.1", "Envelope"] {
