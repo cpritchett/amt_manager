@@ -35,7 +35,7 @@ The app refreshes the management profile and KVM state one machine at a time usi
 
 ## Review discovery
 
-Use **Scan network** only on networks you administer. Review the selected address range and whether discovery runs here or from a relay. Explicit ranges skip local multicast. The automatic local option includes multicast and the subnet chosen by the operating system. A failed direct scan never switches to a relay.
+Use **Scan network** only on networks you administer. Review the selected address range and whether discovery runs here or from a relay. The confirmation shows exactly what the client sends. For example, `192.0.2.77/24` becomes `192.0.2.0/24`, and `192.0.2.001 - 192.0.2.009` becomes `192.0.2.1-192.0.2.9`. Cancel if the displayed scope is unexpected. Explicit ranges skip local multicast. The automatic local option includes multicast and the subnet chosen by the operating system. A failed direct scan never switches to a relay.
 
 Update the relay before relying on this boundary. Earlier versions can include multicast for an explicit range, and the relay returns its entire known inventory. Independently enabled [background discovery](relay.md) runs on the relay. **Discard scan results** leaves the client list alone. A request already sent can finish and update the relay. Wait for it to drain before starting another scan.
 
