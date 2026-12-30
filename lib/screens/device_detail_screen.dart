@@ -17,6 +17,7 @@ import '../widgets/credential_dialog.dart';
 import '../widgets/flow_text.dart';
 import '../widgets/hardware.dart';
 import '../widgets/power_dialog.dart';
+import 'script_preview_screen.dart';
 
 /// Device detail screen — shows device info and action buttons
 class DeviceDetailScreen extends ConsumerStatefulWidget {
@@ -186,6 +187,22 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
           demo || checking || caps.media.blocked
               ? null
               : () => _showIderDialog(context)),
+      if (demo)
+        _action(
+            Icons.code_rounded,
+            'Script preview',
+            'Rehearse a read-only workflow',
+            () => Navigator.push(
+                context,
+                MaterialPageRoute<void>(
+                    builder: (_) =>
+                        ScriptPreviewScreen(name: device.name, sample: (
+                          online: device.isOnline,
+                          hasKvm: caps.kvm == Availability.unknown
+                              ? null
+                              : caps.kvm == Availability.enabled,
+                          events: 3,
+                        ))))),
     ]));
 
     return Scaffold(
