@@ -177,6 +177,9 @@ void main() {
     await start(t);
     await tap(t, find.text('Atlas'));
     await console(t);
+    final label = find.byTooltip('Atlas · 192.0.2.10:16993');
+    expect(find.descendant(of: label, matching: find.text('KVM connected')),
+        findsOneWidget);
     await tap(t, find.text('Power'));
     await tap(t, find.text('Force off'));
     await chord(t, LogicalKeyboardKey.tab);
@@ -187,7 +190,11 @@ void main() {
     expect(find.text('Disconnect Atlas?'), findsOneWidget);
     await tap(t, find.text('Disconnect'));
     expect(find.text('Overview'), findsOneWidget);
-    expect(find.text('KVM connected'), findsNothing);
+    expect(find.descendant(of: label, matching: find.text('192.0.2.10:16993')),
+        findsOneWidget);
+    await tap(t, find.byTooltip('Close Atlas'));
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.byType(DeviceCard), findsWidgets);
   }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
 
   testWidgets(
