@@ -7,12 +7,14 @@ A release can build successfully while the installed client cannot reopen its da
 | Target | Artifact and architecture | What ran | Still untested |
 | --- | --- | --- | --- |
 | macOS | Local release app, Apple silicon | Swift Package Manager build from a fresh checkout, ad hoc signature, native framework and loopback client test | Clean OS account, real keychain upgrade, notarized download |
-| Windows | [x64 ZIP and preview installer](https://github.com/nlistgarten/amt_manager/actions/runs/52850694347/job/163607354120) | Hosted runner installed, replaced and removed the preview. Separate checks launched the unpacked app, reopened SQLite and tested native credential storage across processes. | Signed installer, real user upgrade and locked credentials |
+| Windows | [x64 ZIP and preview installer](https://github.com/nlistgarten/amt_manager/actions/runs/52850694347/job/163607354120) | Hosted runner installed, replaced and removed the preview. Separate checks launched the unpacked app, reopened SQLite and tested native credential storage across processes. | Signed installer, upgrades with existing user credentials and locked credentials |
 | Linux | [x64 tar.xz](https://github.com/nlistgarten/amt_manager/actions/runs/52850694347/job/163607354299) | Portable replacement and rollback, desktop launch, missing-core fallback, SQLite and a temporary Secret Service outage | Interactive keyring unlock and distribution-specific upgrades |
-| Android | [Unsigned APK and App Bundle](https://github.com/nlistgarten/amt_manager/actions/runs/52850694347/job/163607354132), ARM64, ARMv7, x64 | CI inspected packaged libraries. A separate ARM64 emulator ran the debug upgrade below. | Distribution signatures, physical device and hardware-backed key prompts |
+| Android | [Unsigned APK and App Bundle](https://github.com/nlistgarten/amt_manager/actions/runs/52850694347/job/163607354132), ARM64, ARMv7, x64 | CI inspected packaged libraries. A separate ARM64 emulator ran the debug upgrade below. | Distribution signatures and hardware-backed key prompts |
 | iOS | [Unsigned device and simulator builds](https://github.com/nlistgarten/amt_manager/actions/runs/52850694347/job/163607354117), ARM64 | CI checked the framework platform. A separate ARM64 simulator ran the debug upgrade below. | Owner-signed device install, entitlements and upgrade |
 
 The linked jobs ran on upstream commit `c3b14db`. The mobile upgrade checks used disposable profiles on Android 36.1 and iOS 26.5. Both passed first launch, cold restart, replacement, credential key rotation and a second cold restart from `d828f16` to `c3b14db`. Both revisions use schema version 1.
+
+A [contributor tested two CI builds](https://github.com/nlistgarten/amt_manager/issues/18#issuecomment-8261806487) from `7083ad4` to `fe9c819`. On Windows Server 2025, the portable app preserved a database marker across the upgrade and cold restart. On a Pixel 11 Pro with Android 17, both APKs used the same disposable test key. The app upgraded in place. On the new build, a saved device reconnected after a cold restart without a password prompt.
 
 ### Test upgrades across revisions
 
@@ -92,7 +94,9 @@ Record each result in [#18](https://github.com/nlistgarten/amt_manager/issues/18
 | --- | --- | --- |
 | amtsim 14.0.45, direct loopback | Simulated | [Identity, power and capability reads](simulator.md). No physical generation or KVM claim. |
 | Synthetic peers, direct and relay | Simulated | [TLS, streams and relay lifecycle](simulator.md#relay-lifecycle-on-loopback) |
-| Physical AMT and Standard Manageability, direct and relay | Untested | Awaiting [firmware reports](https://github.com/nlistgarten/amt_manager/issues/16) and [KVM reports](https://github.com/nlistgarten/amt_manager/issues/9) |
+| AMT 16.0.15.1662, Android 17 and Linux relay API | Hardware pass for the reported reads | [Device report](https://github.com/nlistgarten/amt_manager/issues/16#issuecomment-8261807267) on `fe9c819`. Direct inventory, profile refresh, single-address discovery and certificate replacement worked. The tester also checked relay authentication and power status. The overview omitted device details and the capability refresh gave no warning on a certificate mismatch. |
+| Same controller, direct KVM over TLS in Client Control Mode | Hardware pass for video, reconnect and stop after external consent | [KVM report](https://github.com/nlistgarten/amt_manager/issues/9#issuecomment-8261807660) on `fe9c819`. The app reported a lost connection before consent. The tester submitted the code outside the app. Video worked with the display attached and went black when unplugged. |
+| Standard Manageability, KVM input delivery and relay video, serial, virtual media and power changes | Untested on physical hardware | Record new results in [#16](https://github.com/nlistgarten/amt_manager/issues/16) or [#9](https://github.com/nlistgarten/amt_manager/issues/9). |
 
 The [firmware qualification test sheet](firmware-qualification.md) holds the reusable read-only, console/media and disruptive checklists, with the record fields each result needs. Link simulator results from [#5](https://github.com/nlistgarten/amt_manager/issues/5) and KVM results from [#9](https://github.com/nlistgarten/amt_manager/issues/9) separately.
 

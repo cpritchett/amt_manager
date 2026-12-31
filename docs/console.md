@@ -38,4 +38,4 @@ Direct serial and KVM connections have 15 seconds to connect and complete the in
 
 Eject the ISO through the same connection. If you change the relay address after mounting, restore the original address before you eject the ISO. If the native core handled the mount, it must be available to eject the ISO. If a request times out, inspect the host before you try again.
 
-Video, input, serial and media behavior still need hardware testing. Screen sharing and file transfer remain on the [KVM roadmap](https://github.com/nlistgarten/amt_manager/issues/9).
+One [physical test](qualification.md#firmware-evidence) confirmed direct KVM video after external consent. Input delivery, relay video, serial and virtual media still need physical tests. Screen sharing and file transfer remain on the [KVM roadmap](https://github.com/nlistgarten/amt_manager/issues/9).
