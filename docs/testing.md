@@ -29,6 +29,8 @@ flutter test --no-pub --coverage
 python3 scripts/flutter_coverage.py
 ```
 
+To update the [Nightingale consent screenshot](demo.md#try-a-consent-code), run `flutter test --no-pub --update-goldens tool/visual/kvm_consent_test.dart`. Inspect `docs/images/kvm-consent.png` and run the test again without `--update-goldens`.
+
 The summary compares measured Dart lines in `lib/` against the Linux reference at `2fb9736` (2,872 of 4,063 lines, 70.69%). It excludes generated bridge files and counts each line once. Files missing from LCOV are outside the denominator. A drop greater than one percentage point is a warning. Inspect uncovered lines before updating the reference with a reviewed test run. Empty coverage fails the job.
 
 Only successful quality runs on `main` after pushes or on the weekly schedule save public Pub packages and Cargo archives under a key derived from all three lockfiles. PRs only restore. Keep credentials, binaries, build outputs and signing material out of the cache. Bump the key prefix in `quality.yml` to discard a bad cache. Release packaging never consumes this cache.

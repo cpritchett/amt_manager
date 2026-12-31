@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../models/device.dart';
 import '../providers/kvm_provider.dart';
 import '../services/kvm_input.dart';
+import '../services/kvm_consent.dart';
 import 'power_dialog.dart';
 
 part 'kvm_preview/desktop.dart';
@@ -44,7 +45,11 @@ typedef _Stroke = ({Color ink, List<Offset> points});
 
 /// A throwaway desktop per connection. Every interaction comes back through
 /// the KVM encoder, including clicks on the dock and window controls.
-class KvmPreview extends ChangeNotifier implements SimulatedKvm {
+class KvmPreview extends ChangeNotifier implements SimulatedKvm, ConsentSource {
+  @override
+  Future<KvmConsent?> consentFor(AmtDevice target) async =>
+      target.id == 'Nightingale' ? _DemoConsent() : null;
+
   final _windows = [_App.notes];
   final _bounds = {for (final app in _App.values) app: app.initial};
   final _notes = _Editor();
@@ -239,4 +244,29 @@ class KvmPreview extends ChangeNotifier implements SimulatedKvm {
       if (mask & KvmInputEncoder.wheelUp != 0) editor.scroll(-42);
     }
   }
+}
+
+/// One sample host requires consent so Atlas still opens immediately.
+class _DemoConsent implements KvmConsent {
+  var state = ConsentState.required;
+
+  @override
+  Future<ConsentStatus> status() async =>
+      (state: state, timeout: const Duration(minutes: 2));
+
+  @override
+  Future<void> request() async => state = ConsentState.displayed;
+
+  @override
+  Future<bool> submit(String code) async {
+    if (code != '042681') return false;
+    state = ConsentState.ready;
+    return true;
+  }
+
+  @override
+  Future<void> cancel() async => state = ConsentState.required;
+
+  @override
+  void close() {}
 }

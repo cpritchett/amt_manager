@@ -557,6 +557,18 @@ async fn exercise_api() {
         1,
         "uncertain write was replayed"
     );
+    for method in ["StartOptIn", "SendOptInCode", "CancelOptIn"] {
+        let denied = lab.client.post(lab.url("/api/wsman/proxy"))
+            .header("X-Relay-Token", TOKEN)
+            .json(&json!({"deviceId": id, "action": format!("{OPT_IN_SERVICE}/{method}@{OPT_IN_SERVICE}"), "body": "<Fixture/>"}))
+            .send().await.unwrap();
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    }
+    assert!(!actions
+        .lock()
+        .await
+        .iter()
+        .any(|body| body.contains(OPT_IN_SERVICE)));
     let media = lab
         .post(
             "/api/ider/start",
@@ -757,6 +769,12 @@ async fn exercise_trust() {
     assert!(result.unwrap().xml.contains("ready"));
     let (result, ()) = tokio::join!(proxy(), serve());
     assert_eq!(result["status"], "ok", "{result}");
+    let request = lab.post(
+        "/api/wsman/proxy",
+        json!({"deviceId":"test","action":format!("Get@{OPT_IN_SERVICE}"), "body":""}),
+    );
+    let (result, ()) = tokio::join!(request, serve());
+    assert_eq!(result["consentTls"], true);
     let (_, url) = lab.start("serial").await;
     let (ws, _) = connect_async(url).await.unwrap();
     let _peer = lab.negotiate("serial").await;

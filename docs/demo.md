@@ -20,6 +20,14 @@ Open **Atlas → KVM → Start KVM**. Enable **Keyboard** and **Mouse** and clic
 
 **Reconnect** starts a fresh session in view-only mode. Reconnecting, stopping or leaving discards the desktop. For a protocol test, run the separate [AMT simulator](simulator.md).
 
+## Try a consent code
+
+Choose **Nightingale → KVM → Start KVM → Request code**. Enter `042681` and choose **Connect**. The console starts in view-only mode. Try a wrong code, cancel a request or let the two-minute timer expire. Atlas still opens without a code.
+
+![Nightingale shows the demo code above the six-digit input](images/kvm-consent.png)
+
+On a [real device](console.md#request-local-consent), only the person at the remote computer sees the code. The app never shows a sample code for a live connection.
+
 ## Compare machine profiles
 
 In **Devices**, choose **Profile → Intel AMT** and **KVM → KVM enabled**. You’ll see **Atlas**, **Nightingale** and **Orion**. Choose **Online** to narrow the list to Atlas and Nightingale. Switch to **KVM disabled** to find **Juniper**.

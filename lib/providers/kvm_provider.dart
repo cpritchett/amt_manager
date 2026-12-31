@@ -5,6 +5,9 @@ import '../bridge/frb_generated.dart';
 import '../models/device.dart';
 import '../services/amt_service.dart';
 import '../services/kvm_service.dart';
+import '../services/device_reads.dart';
+import '../services/kvm_consent.dart';
+import '../services/relay_trust.dart';
 import '../services/storage_service.dart';
 import '../widgets/kvm_video_view.dart';
 import '../widgets/power_dialog.dart';
@@ -27,7 +30,24 @@ abstract interface class SimulatedKvm implements KvmConnection {
   void simulatePower(PowerChoice choice);
 }
 
-class _LiveKvm implements KvmConnection {
+abstract interface class ConsentSource {
+  Future<KvmConsent?> consentFor(AmtDevice target);
+}
+
+class _LiveKvm implements KvmConnection, ConsentSource {
+  @override
+  Future<KvmConsent?> consentFor(AmtDevice target) async {
+    final reads = DeviceReads(target, StorageService(), RelayTrust.instance);
+    try {
+      final consent = await reads.openConsent();
+      if (consent == null) reads.close();
+      return consent;
+    } catch (_) {
+      reads.close();
+      rethrow;
+    }
+  }
+
   final _service = KvmService();
 
   @override
