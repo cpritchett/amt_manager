@@ -97,34 +97,80 @@ pub async fn open_session(
     use_tls: bool,
     cert_fingerprint: Option<String>,
 ) -> Result<u64, AmtError> {
-    let redirect_port = if use_tls {
+    let _ = port; // SOL uses the redirection port, not the management port.
+    let (stream, redir) = crate::sol::connect_console(
+        host,
+        username,
+        password,
+        use_tls,
+        cert_fingerprint.as_deref(),
+        Protocol::Sol,
+    )
+    .await?;
+    start_pump(stream, redir)
+}
+
+// Finish before the UI gives up. Dropping the future also drops the socket,
+// and neither console registers a session until the handshake succeeds.
+pub(crate) async fn connect_console(
+    host: &str,
+    username: &str,
+    password: &str,
+    use_tls: bool,
+    cert_fingerprint: Option<&str>,
+    protocol: Protocol,
+) -> Result<(Box<dyn DuplexStream>, cira::RedirectionSession), AmtError> {
+    let port = if use_tls {
         REDIRECT_TLS_PORT
     } else {
         REDIRECT_PORT
     };
-    let _ = port; // management port is unused; SOL always rides the redirection port
+    connect_with_deadline(
+        (host, port),
+        username,
+        password,
+        use_tls,
+        cert_fingerprint,
+        protocol,
+        Duration::from_secs(15),
+    )
+    .await
+}
 
-    let tcp = tokio::net::TcpStream::connect((host, redirect_port))
-        .await
-        .map_err(|e| AmtError::Auth(format!("redirection connect failed: {e}")))?;
-
-    let mut stream: Box<dyn DuplexStream> = if use_tls {
-        let config = build_tls_config(cert_fingerprint.as_deref())?;
-        let server_name = rustls::pki_types::ServerName::try_from(host.to_string())
-            .map_err(|_| AmtError::Auth(format!("invalid server name {host}")))?;
-        let connector = tokio_rustls::TlsConnector::from(config);
-        let tls = connector
-            .connect(server_name, tcp)
+async fn connect_with_deadline(
+    (host, redirect_port): (&str, u16),
+    username: &str,
+    password: &str,
+    use_tls: bool,
+    cert_fingerprint: Option<&str>,
+    protocol: Protocol,
+    deadline: Duration,
+) -> Result<(Box<dyn DuplexStream>, cira::RedirectionSession), AmtError> {
+    tokio::time::timeout(deadline, async {
+        let tcp = tokio::net::TcpStream::connect((host, redirect_port))
             .await
-            .map_err(|e| AmtError::Auth(format!("TLS handshake failed: {e}")))?;
-        Box::new(tls)
-    } else {
-        Box::new(tcp)
-    };
+            .map_err(|e| AmtError::Auth(format!("redirection connect failed: {e}")))?;
 
-    let redir = cira::handshake_with(stream.as_mut(), Protocol::Sol, username, password).await?;
+        let mut stream: Box<dyn DuplexStream> = if use_tls {
+            let config = build_tls_config(cert_fingerprint)?;
+            let server_name = rustls::pki_types::ServerName::try_from(host.to_string())
+                .map_err(|_| AmtError::Auth(format!("invalid server name {host}")))?;
+            let connector = tokio_rustls::TlsConnector::from(config);
+            let tls = connector
+                .connect(server_name, tcp)
+                .await
+                .map_err(|e| AmtError::Auth(format!("TLS handshake failed: {e}")))?;
+            Box::new(tls)
+        } else {
+            Box::new(tcp)
+        };
 
-    start_pump(stream, redir)
+        let redir = cira::handshake_with(stream.as_mut(), protocol, username, password).await?;
+
+        Ok((stream, redir))
+    })
+    .await
+    .map_err(|_| AmtError::ConsoleTimeout)?
 }
 
 fn start_pump(
@@ -511,6 +557,45 @@ fn signature_algorithms() -> rustls::crypto::WebPkiSupportedAlgorithms {
 #[cfg(test)]
 mod tests {
     #[tokio::test]
+    async fn stalled_console_drops_socket_and_retry_reaches_device() {
+        for protocol in [Protocol::Sol, Protocol::Kvm] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = tokio::spawn(async move {
+                for reply in [
+                    &[][..],
+                    &[cira::OP_START_REPLY, 0],
+                    &[cira::OP_START_REPLY, cira::STATUS_BUSY, 0, 0],
+                ] {
+                    let (mut peer, _) = listener.accept().await.unwrap();
+                    peer.read_exact(&mut [0; 8]).await.unwrap();
+                    peer.write_all(reply).await.unwrap();
+                    assert_eq!(peer.read(&mut [0]).await.unwrap(), 0);
+                }
+            });
+            let password = uuid::Uuid::new_v4().to_string();
+            let open = |duration| {
+                connect_with_deadline(
+                    ("127.0.0.1", port),
+                    "admin",
+                    &password,
+                    false,
+                    None,
+                    protocol,
+                    duration,
+                )
+            };
+            timeout(Duration::from_secs(5), async {
+                for _ in 0..2 {
+                    assert!(matches!(open(Duration::from_millis(250)).await, Err(AmtError::ConsoleTimeout)));
+                }
+                assert!(matches!(open(Duration::from_secs(2)).await, Err(AmtError::NotAmt(msg)) if msg.contains("busy")));
+                server.await.unwrap();
+            }).await.expect("socket did not close or retry stalled");
+        }
+    }
+
+    #[tokio::test]
     async fn close_cancels_a_blocked_write_and_allows_reconnect() {
         tokio::time::timeout(std::time::Duration::from_secs(3), async {
             for _ in 0..2 {
@@ -644,13 +729,7 @@ mod tests {
         timeout(
             Duration::from_secs(2),
             pump(
-                &mut read,
-                &mut write,
-                &mut rx,
-                &incoming,
-                &closed,
-                2,
-                acc_seed,
+                &mut read, &mut write, &mut rx, &incoming, &closed, 2, acc_seed,
             ),
         )
         .await

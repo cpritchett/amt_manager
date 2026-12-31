@@ -1545,6 +1545,10 @@ fn validate_baud_rate(baud: u32) -> Result<(), AmtError> {
 /// Errors produced by the WS-MAN layer.
 #[derive(Debug, thiserror::Error)]
 pub enum AmtError {
+    /// Direct SOL or KVM setup exceeded the connection deadline.
+    #[error("Console connection timed out")]
+    ConsoleTimeout,
+
     /// Malformed or incomplete XML, or a response outside the supported limits.
     #[error("Invalid or incomplete WS-MAN XML, or response limit exceeded")]
     InvalidXml,

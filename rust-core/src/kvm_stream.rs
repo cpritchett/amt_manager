@@ -23,7 +23,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
 
-use crate::cira::{self, Protocol, REDIRECT_PORT, REDIRECT_TLS_PORT};
+use crate::cira::{self, Protocol};
 use crate::rfb::{RfbClient, RfbFrame};
 use crate::sol::DuplexStream;
 use crate::wsman::AmtError;
@@ -96,32 +96,15 @@ pub async fn open_session(
     use_tls: bool,
     cert_fingerprint: Option<String>,
 ) -> Result<u64, AmtError> {
-    let redirect_port = if use_tls {
-        REDIRECT_TLS_PORT
-    } else {
-        REDIRECT_PORT
-    };
-
-    let tcp = tokio::net::TcpStream::connect((host, redirect_port))
-        .await
-        .map_err(|e| AmtError::Auth(format!("redirection connect failed: {e}")))?;
-
-    let mut stream: Box<dyn DuplexStream> = if use_tls {
-        let config = crate::sol::build_tls_config(cert_fingerprint.as_deref())?;
-        let server_name = rustls::pki_types::ServerName::try_from(host.to_string())
-            .map_err(|_| AmtError::Auth(format!("invalid server name {host}")))?;
-        let connector = tokio_rustls::TlsConnector::from(config);
-        let tls = connector
-            .connect(server_name, tcp)
-            .await
-            .map_err(|e| AmtError::Auth(format!("TLS handshake failed: {e}")))?;
-        Box::new(tls)
-    } else {
-        Box::new(tcp)
-    };
-
-    let redir = cira::handshake_with(stream.as_mut(), Protocol::Kvm, username, password).await?;
-
+    let (stream, redir) = crate::sol::connect_console(
+        host,
+        username,
+        password,
+        use_tls,
+        cert_fingerprint.as_deref(),
+        Protocol::Kvm,
+    )
+    .await?;
     start_pump(stream, redir)
 }
 
