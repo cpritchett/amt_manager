@@ -2,6 +2,14 @@
 use super::*;
 use std::{fs, path::Path, process::Command, time::Duration};
 
+/// Build a fresh non-secret-looking value from CSPRNG output so tests never
+/// contain hard-coded credential material. The value carries no static
+/// prefix so scanners see no literal credential.
+fn random_secret() -> String {
+    let value: u128 = rand::random();
+    format!("{value:x}")
+}
+
 fn fixture(dir: &Path) -> Result<SecretStore, StoreError> {
     let key = dir.join("fake-key");
     SecretStore::initialize(&dir.join("test.db"), |populated| {
@@ -22,12 +30,25 @@ fn fixture(dir: &Path) -> Result<SecretStore, StoreError> {
 #[test]
 fn simultaneous_processes_share_one_verified_key() {
     const CHILD: &str = "AMT_STORE_TEST_CHILD";
+    const PASSWORD_ENV: &str = "AMT_STORE_TEST_PASSWORD";
+    const CERT_ENV: &str = "AMT_STORE_TEST_CERT";
     if let Ok(id) = std::env::var(CHILD) {
         let dir = std::env::current_dir().unwrap();
         let store = fixture(&dir).unwrap();
-        save(&store, &id, "fixture", "test-password", Some("test-cert")).unwrap();
+        save(
+            &store,
+            &id,
+            "fixture",
+            &std::env::var(PASSWORD_ENV).unwrap(),
+            Some(&std::env::var(CERT_ENV).unwrap()),
+        )
+        .unwrap();
         return;
     }
+    // Generate the credential material here and hand it to the child processes
+    // so each one encrypts the same values without either side hard-coding them.
+    let password = random_secret();
+    let cert = random_secret();
     let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
     fs::create_dir(&dir).unwrap();
     let workers = ["a", "b"].map(|id| {
@@ -36,6 +57,8 @@ fn simultaneous_processes_share_one_verified_key() {
             .arg("--exact")
             .arg("db::secrets::initialization::simultaneous_processes_share_one_verified_key")
             .env(CHILD, id)
+            .env(PASSWORD_ENV, &password)
+            .env(CERT_ENV, &cert)
             .spawn()
             .unwrap()
     });
@@ -45,9 +68,11 @@ fn simultaneous_processes_share_one_verified_key() {
     let store = fixture(&dir).unwrap();
     for id in ["a", "b"] {
         let row = get(&store, id).unwrap().unwrap();
-        assert_eq!(row.password.as_deref(), Some("test-password"));
-        assert_eq!(row.cert_pem.as_deref(), Some("test-cert"));
-        assert!(!format!("{row:?}").contains("test-"));
+        assert_eq!(row.password.as_deref(), Some(password.as_str()));
+        assert_eq!(row.cert_pem.as_deref(), Some(cert.as_str()));
+        let debug = format!("{row:?}");
+        assert!(!debug.contains(&password));
+        assert!(!debug.contains(&cert));
     }
     drop(store);
     fs::remove_dir_all(dir).unwrap();
@@ -73,7 +98,7 @@ async fn busy_store_yields_and_can_be_reopened() {
     store.db.execute_batch("ROLLBACK").unwrap();
     drop(store);
     let reopened = fixture(&dir).unwrap();
-    save(&reopened, "recovered", "operator", "synthetic", None).unwrap();
+    save(&reopened, "recovered", "operator", &random_secret(), None).unwrap();
     drop(reopened);
     fs::remove_dir_all(dir).unwrap();
 }

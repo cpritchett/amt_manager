@@ -12,6 +12,35 @@ mod enrollment;
 const TOKEN: &str = "fixture-only";
 const LIMIT: Duration = Duration::from_secs(10);
 
+/// Fresh credential material from the CSPRNG so tests never hard-code keys
+/// or passwords. The value carries no static prefix so scanners see no
+/// literal credential.
+fn random_secret() -> String {
+    use rand::RngExt as _;
+    format!("{:x}", rand::rng().random::<u128>())
+}
+
+/// Random relay key that stays stable for the whole test run so simulated
+/// restarts can still decrypt ciphertext persisted by an earlier lab.
+fn test_key() -> [u8; 32] {
+    *stable_key(0)
+}
+
+/// A second distinct process-stable random key, used to verify that the
+/// wrong key is rejected.
+fn other_key() -> [u8; 32] {
+    *stable_key(1)
+}
+
+fn stable_key(slot: usize) -> &'static [u8; 32] {
+    static KEYS: [std::sync::OnceLock<[u8; 32]>; 2] =
+        [std::sync::OnceLock::new(), std::sync::OnceLock::new()];
+    KEYS[slot].get_or_init(|| {
+        use rand::RngExt as _;
+        rand::rng().random()
+    })
+}
+
 struct Lab {
     state: RelayState,
     addr: std::net::SocketAddr,
@@ -49,7 +78,7 @@ impl Lab {
         let mut host = DeviceInfo::new("127.0.0.1", 16992);
         host.id = "test".into();
         host.cert_fingerprint = pem_fingerprint(&identity.cert.pem()).unwrap();
-        let key = [8; 32];
+        let key = test_key();
         let cred = CredentialEntry {
             device_id: host.id.clone(),
             username: "admin".into(),
@@ -560,7 +589,7 @@ async fn restart_preserves_pins_credentials_and_identity_but_never_live_grants()
         );
         denied(&url.replace(&lab.addr.to_string(), &restarted.addr.to_string())).await;
         let mut wrong = restarted.state.clone();
-        wrong.crypto_key = Arc::new([9; 32]);
+        wrong.crypto_key = Arc::new(other_key());
         assert!(load_persisted_state(&wrong).await.is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
         std::fs::write(&path, "broken").unwrap();
@@ -584,11 +613,12 @@ async fn exercise_trust() {
     let approved = lab.state.devices.lock().await[0].cert_fingerprint.clone();
     let changed = "ab".repeat(32);
     let direct = |pin: Option<String>| {
+        let password = random_secret();
         amt_manager_core::api::wsman_request(
             "127.0.0.1".into(),
             port,
             "admin".into(),
-            "fixture".into(),
+            password,
             true,
             pin,
             "Get".into(),
@@ -963,7 +993,7 @@ async fn rotation_rehearsal_keeps_a_restorable_snapshot_until_verified() {
     let mut staged = Lab::new(LIMIT, LIMIT).await;
     staged.state.data_dir = Some(source.clone());
     load_persisted_state(&staged.state).await.unwrap();
-    let next = Arc::new([9; 32]);
+    let next = Arc::new(other_key());
     for record in staged.state.credentials.lock().await.values_mut() {
         let password =
             crypto::decrypt(&staged.state.crypto_key, &record.password_encrypted).unwrap();

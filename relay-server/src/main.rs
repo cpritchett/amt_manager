@@ -426,8 +426,7 @@ mod crypto {
     /// Seal `plaintext` with a 32-byte key. Output: base64(nonce || ct || tag).
     pub fn encrypt(key: &[u8; 32], plaintext: &str) -> anyhow::Result<String> {
         let cipher = Aes256Gcm::new_from_slice(key)?;
-        let mut nonce_bytes = [0u8; 12];
-        getrandom_bytes(&mut nonce_bytes)?;
+        let nonce_bytes = random_nonce();
         let nonce = Nonce::from_slice(&nonce_bytes);
         let ciphertext = cipher
             .encrypt(nonce, plaintext.as_bytes())
@@ -453,10 +452,10 @@ mod crypto {
         String::from_utf8(plaintext).map_err(Into::into)
     }
 
-    fn getrandom_bytes(buf: &mut [u8]) -> anyhow::Result<()> {
-        use rand::Rng;
-        rand::rng().fill_bytes(buf);
-        Ok(())
+    /// Generate a fresh random AES-GCM nonce directly from the CSPRNG.
+    fn random_nonce() -> [u8; 12] {
+        use rand::RngExt as _;
+        rand::rng().random()
     }
 }
 
