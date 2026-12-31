@@ -102,6 +102,99 @@ void main() {
     expect(damaged.failed, isTrue);
     expect(await file.readAsString(), 'invalid');
   });
+  test('policy and consent gate one-shot alarms and safe removal', () {
+    final d = lab('Juniper');
+    expect(() => d.apply(Change.schedule), throwsStateError);
+    d.apply(Change.consent);
+    expect(() => d.apply(Change.schedule), throwsStateError);
+    d.apply(Change.provision);
+    d.apply(Change.schedule);
+    expect(d.alarm, 'Wake set for 07:00');
+    expect(() => d.apply(Change.undo), throwsStateError);
+    d.apply(Change.cancelAlarm);
+    expect(() => d.apply(Change.advance), throwsStateError);
+    d.apply(Change.schedule);
+    d.apply(Change.advance);
+    expect(d.alarm, 'Woke at 07:00');
+    expect(() => d.apply(Change.advance), throwsStateError);
+    d.apply(Change.undo);
+    expect(d.alarm, 'No wake scheduled');
+  });
+
+  for (final change in [
+    Change.move,
+    Change.backup,
+    Change.trust,
+    Change.provision,
+    Change.schedule,
+    Change.consent
+  ]) {
+    test(
+        'denied and interrupted changes require a check before retrying ${change.name}',
+        () {
+      final d = change == Change.consent ? lab('Juniper') : lab();
+      if (change == Change.schedule) d.apply(Change.provision);
+      d.next = Scenario.denied;
+      expect(d.apply(change), 'Access denied');
+      expect(d.next, Scenario.normal);
+      expect(d.reason(change), isNull);
+      d.next = Scenario.before;
+      expect(d.apply(change), 'Result unknown');
+      expect(d.unconfirmed, change);
+      for (final other in Change.values) {
+        expect(() => d.apply(other), throwsStateError);
+      }
+      expect(d.checkSettings(), 'Settings unchanged');
+      expect(d.reason(change), isNull);
+      d.next = Scenario.after;
+      expect(d.apply(change), 'Result unknown');
+      expect(() => d.apply(change), throwsStateError);
+      expect(d.checkSettings(), 'Change confirmed');
+      expect(d.reason(change), isNotNull);
+      expect(() => d.checkSettings(), throwsStateError);
+      if (change == Change.move) expect(d.reason(Change.restore), isNull);
+    });
+  }
+
+  testWidgets(
+      'cancel preserves the scenario and checking a lost reply never repeats a change',
+      (t) async {
+    final history = LabHistory();
+    await t.pumpWidget(OfflineDemo(history: history));
+    await t.pumpAndSettle();
+    Future<void> press(String label) async {
+      final f = find.text(label).first;
+      await t.ensureVisible(f);
+      await t.pumpAndSettle();
+      await t.tap(f);
+      await t.pumpAndSettle();
+    }
+
+    if (find.text('Boot options').evaluate().isEmpty) {
+      await t.tap(find.byTooltip('Boot options'));
+      await t.pumpAndSettle();
+    } else {
+      await press('Boot options');
+    }
+    await press('Device lab');
+    await press('Normal');
+    await press('Disconnect after change');
+    await press('Apply lab policy');
+    await press('Cancel');
+    expect(history.rows, isEmpty);
+    await press('Apply lab policy');
+    await press('Apply in demo');
+    expect(find.text('Schedule wake'), findsNothing);
+    expect(history.rows.single['result'], 'Result unknown');
+    await press('Juniper');
+    expect(find.text('Check settings'), findsNothing);
+    await press('Atlas');
+    await press('Check settings');
+    expect(find.text('Schedule wake'), findsOneWidget);
+    expect(history.rows.first['result'], 'Change confirmed');
+    expect(history.rows, hasLength(2));
+    expect(find.text('Normal'), findsOneWidget);
+  });
   for (final width in [340, 1160]) {
     testWidgets('lab review, cancel, recovery and report at $width', (t) async {
       t.view.physicalSize = Size(width.toDouble(), 850);
