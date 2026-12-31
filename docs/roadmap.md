@@ -1,19 +1,21 @@
 # Roadmap
 
-[Issue #27](https://github.com/nlistgarten/amt_manager/issues/27) tracks priorities, dependencies and review status. Use the linked issues for acceptance checks and current progress.
+[Issue #27](https://github.com/nlistgarten/amt_manager/issues/27) tracks the open work and links each proposed change to its pull request. The sections below describe what remains to test or decide.
 
-## Before relying on real machines
+## Connections and device information
 
-- [Relay access and sessions](https://github.com/nlistgarten/amt_manager/issues/10), [deployment boundaries](https://github.com/nlistgarten/amt_manager/issues/11) and [recovery tests](https://github.com/nlistgarten/amt_manager/issues/14)
-- [Credential recovery](https://github.com/nlistgarten/amt_manager/issues/12), [safe power changes](https://github.com/nlistgarten/amt_manager/issues/13) and [build integrity](https://github.com/nlistgarten/amt_manager/issues/15)
-- [Hardware validation](https://github.com/nlistgarten/amt_manager/issues/16) and [KVM](https://github.com/nlistgarten/amt_manager/issues/9). Screen sharing and file transfer are deferred.
+- [Direct console timeouts](https://github.com/nlistgarten/amt_manager/issues/110) and [relay video](https://github.com/nlistgarten/amt_manager/issues/108) cover stalled connections, the first picture, input and reconnects. A simulated peer can test the protocol. [KVM hardware testing](https://github.com/nlistgarten/amt_manager/issues/9) covers real firmware, consent prompts, wake behavior and performance.
+- [Virtual media](https://github.com/nlistgarten/amt_manager/issues/109) must use the connection that mounted the ISO. [Device identity](https://github.com/nlistgarten/amt_manager/issues/111) keeps the firmware UUID, network address and saved device ID separate.
+- [Hardware and events](inventory.md) are read-only. [Issue #105](https://github.com/nlistgarten/amt_manager/issues/105) covers the last reading during a refresh. The [desktop proposal](https://github.com/nlistgarten/amt_manager/issues/106#issuecomment-8243342649) asks whether switching tabs is enough or two consoles need to stay visible side by side.
 
-For screen sharing, define who can invite viewers, how read-only access works and how to revoke it. For file transfer, decide whether mounting an ISO through IDER meets the need or whether a running guest needs a separate copy mechanism.
+Screen sharing and file transfer remain deferred. Before adding either, decide who can grant access, how to revoke it and whether mounting an ISO meets the file transfer need.
 
-## Platform and release work
+## Installation and releases
 
-Follow the builds for [Windows](https://github.com/nlistgarten/amt_manager/issues/1), [Linux](https://github.com/nlistgarten/amt_manager/issues/2), [iOS](https://github.com/nlistgarten/amt_manager/issues/3) and [Android](https://github.com/nlistgarten/amt_manager/issues/4). The next checks cover [stream tests](https://github.com/nlistgarten/amt_manager/issues/17), [clean installs](https://github.com/nlistgarten/amt_manager/issues/18), [accessibility](https://github.com/nlistgarten/amt_manager/issues/21), [signing](https://github.com/nlistgarten/amt_manager/issues/19) and [packaging](https://github.com/nlistgarten/amt_manager/issues/20).
+[Build checks](https://github.com/nlistgarten/amt_manager/issues/97) cover formatting, dependency licenses, withdrawn packages and release notes. The repository owner controls [branch and tag protections](https://github.com/nlistgarten/amt_manager/issues/41).
 
-## Later work
+Before publishing, record [clean installation and upgrade results](https://github.com/nlistgarten/amt_manager/issues/18), choose [mobile distribution and signing](https://github.com/nlistgarten/amt_manager/issues/19) and test [desktop packages and signed manifests](https://github.com/nlistgarten/amt_manager/issues/20). Follow the [installation guide](qualification.md) and [release instructions](releases.md).
 
-Start with [inventory and events](https://github.com/nlistgarten/amt_manager/issues/22) before [configuration](https://github.com/nlistgarten/amt_manager/issues/23), [bulk operations](https://github.com/nlistgarten/amt_manager/issues/24) or [scripting](https://github.com/nlistgarten/amt_manager/issues/25). Track restore drills and privacy-preserving diagnostics in [issue #26](https://github.com/nlistgarten/amt_manager/issues/26).
+## Device administration
+
+The [offline demo](demo.md) covers boot options, recovery and mixed results across a fleet. [Device configuration](https://github.com/nlistgarten/amt_manager/issues/23) and [multi-device actions](https://github.com/nlistgarten/amt_manager/issues/24) still need tests on authorized machines. Start with one device and confirm the result before expanding the scope. Record the firmware, client and connection path in the [hardware results](firmware-qualification.md).
