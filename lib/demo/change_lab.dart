@@ -30,6 +30,11 @@ enum Change {
   consent('Grant local consent',
       'Simulate approval at the console for this session only.'),
   provision('Apply lab policy', 'Enable auditing on this sample device.'),
+  schedule('Schedule wake',
+      'Wake the sample device once at 07:00 on the demo clock.'),
+  cancelAlarm('Cancel wake', 'Remove the scheduled wake before it fires.'),
+  advance('Advance to 07:00',
+      'Move the demo clock to the scheduled time and check that the alarm fires once.'),
   undo('Remove lab policy', 'Restore the previous audit policy.');
 
   const Change(this.label, this.effect);
@@ -37,9 +42,31 @@ enum Change {
   final String effect;
 }
 
+enum Scenario {
+  normal('Normal'),
+  denied('Access denied'),
+  before('Disconnect before change'),
+  after('Disconnect after change');
+
+  const Scenario(this.label);
+  final String label;
+}
+
 class LabDevice {
   LabDevice(this.host);
   final SampleHost host;
+  Scenario next = Scenario.normal;
+  Change? _unconfirmed;
+  bool _applied = false;
+  Change? get unconfirmed => _unconfirmed;
+  bool _scheduled = false;
+  bool _fired = false;
+  String get alarm => _scheduled
+      ? 'Wake set for 07:00'
+      : _fired
+          ? 'Woke at 07:00'
+          : 'No wake scheduled';
+  bool get hasPolicy => _policy;
   bool _moved = false,
       _pending = false,
       _backup = false,
@@ -83,6 +110,7 @@ class LabDevice {
           : 'No lab policy applied';
   String? reason(Change action) {
     if (excluded != null) return excluded;
+    if (_unconfirmed != null) return 'Check settings first';
     if (needsConsent) {
       return action == Change.consent ? null : 'Grant local consent first';
     }
@@ -103,14 +131,33 @@ class LabDevice {
       Change.renew when !_renewed => null,
       Change.revert when _root => null,
       Change.provision when !_policy => null,
+      Change.schedule when _policy && !_scheduled => null,
+      Change.cancelAlarm || Change.advance when _scheduled => null,
+      Change.undo when _scheduled => 'Cancel the wake alarm first',
       Change.undo when _policy => null,
       _ => 'No change needed',
     };
   }
 
-  void apply(Change action) {
+  // A lost reply leaves the operator unable to tell which side of the write
+  // the disconnect occurred on. Never replay the operation on read-back.
+  String checkSettings() {
+    if (_unconfirmed == null) throw StateError('No pending change');
+    _unconfirmed = null;
+    return _applied ? 'Change confirmed' : 'Settings unchanged';
+  }
+
+  String apply(Change action) {
     final error = reason(action);
     if (error != null) throw StateError(error);
+    final scenario = next;
+    next = Scenario.normal;
+    if (scenario == Scenario.denied) return 'Access denied';
+    if (scenario == Scenario.before || scenario == Scenario.after) {
+      _unconfirmed = action;
+      _applied = scenario == Scenario.after;
+      if (!_applied) return 'Result unknown';
+    }
     switch (action) {
       case Change.move:
         _pending = _moved = true;
@@ -136,9 +183,19 @@ class LabDevice {
         _consent = true;
       case Change.provision:
         _policy = true;
+      case Change.schedule:
+        _scheduled = true;
+        _fired = false;
+      case Change.cancelAlarm:
+        _scheduled = false;
+      case Change.advance:
+        _scheduled = false;
+        _fired = true;
       case Change.undo:
-        _policy = false;
+        _policy = _fired = false;
     }
+    if (_unconfirmed != null) return 'Result unknown';
+    return pending ? 'Route lost' : 'Verified';
   }
 }
 

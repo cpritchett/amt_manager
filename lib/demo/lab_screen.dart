@@ -34,17 +34,82 @@ class _LabScreenState extends State<LabScreen> {
               ],
             ));
     if (!mounted || ok != true || d.reason(action) != null) return;
-    setState(() => d.apply(action));
-    await widget.history.record(d.host.device.name, action.label,
-        d.pending ? 'Route lost' : 'Verified');
-    if (mounted) {
-      ScaffoldMessenger.of(context)
-        ..clearSnackBars()
-        ..showSnackBar(SnackBar(
-            content: Text(d.pending
-                ? 'Connection lost. Reconnect or restore the network settings.'
-                : '${d.host.device.name} · ${action.label} · Done')));
+    final result = d.apply(action);
+    setState(() {});
+    await widget.history.record(d.host.device.name, action.label, result);
+    if (mounted && target == d && d.unconfirmed == null) {
+      notify(
+          d,
+          switch (result) {
+            'Route lost' =>
+              'Connection lost. Reconnect or restore the network settings.',
+            'Access denied' => 'Access denied. No settings changed.',
+            _ => '${action.label} · Done',
+          });
     }
+  }
+
+  void notify(LabDevice d, String message) {
+    ScaffoldMessenger.of(context)
+      ..clearSnackBars()
+      ..showSnackBar(
+          SnackBar(content: Text('${d.host.device.name} · $message')));
+  }
+
+  Widget scenario(LabDevice d) {
+    final action = d.unconfirmed;
+    if (action != null) {
+      return Card(
+          child: Padding(
+              padding: const EdgeInsets.all(18),
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('${action.label} · Result unknown',
+                        style: Theme.of(context).textTheme.titleLarge),
+                    const SizedBox(height: 8),
+                    const Text(
+                        'The connection dropped. Check the device settings before trying again.'),
+                    const SizedBox(height: 12),
+                    FilledButton.icon(
+                        icon: const Icon(Icons.refresh_rounded),
+                        label: const Text('Check settings'),
+                        onPressed: () async {
+                          final result = d.checkSettings();
+                          setState(() {});
+                          notify(d, result);
+                          await widget.history.record(d.host.device.name,
+                              'Check · ${action.label}', result);
+                        })
+                  ])));
+    }
+    return Wrap(
+        spacing: 12,
+        runSpacing: 6,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Text('Next result', style: Theme.of(context).textTheme.titleSmall),
+          PopupMenuButton<Scenario>(
+              tooltip: 'Choose what happens on the next confirmed action',
+              initialValue: d.next,
+              onSelected: (value) => setState(() => d.next = value),
+              itemBuilder: (_) => [
+                    for (final option in Scenario.values)
+                      PopupMenuItem(value: option, child: Text(option.label))
+                  ],
+              child: Container(
+                  constraints: const BoxConstraints(minHeight: 48),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                          color: Theme.of(context).colorScheme.outlineVariant)),
+                  child: Row(mainAxisSize: MainAxisSize.min, children: [
+                    Flexible(child: Text(d.next.label)),
+                    const Icon(Icons.expand_more_rounded)
+                  ]))),
+        ]);
   }
 
   Widget section(IconData icon, String name, String value, String note,
@@ -119,6 +184,13 @@ class _LabScreenState extends State<LabScreen> {
           d.chain,
           'Trust the new root certificate first. Saved fingerprints won’t change.',
           [Change.trust, Change.renew, Change.revert]),
+      if (d.hasPolicy)
+        section(
+            Icons.alarm_rounded,
+            'Wake alarm',
+            d.alarm,
+            'The demo clock only moves when you advance it. Cancel a pending wake before removing the policy.',
+            [Change.schedule, Change.cancelAlarm, Change.advance]),
       section(
           Icons.tune_rounded,
           'Provisioning',
@@ -188,23 +260,27 @@ class _LabScreenState extends State<LabScreen> {
                                                                         .bold)),
                                                     Text(
                                                         locked ??
-                                                            (d.pending
-                                                                ? 'Disconnected'
-                                                                : d.needsConsent
-                                                                    ? 'Consent required'
-                                                                    : 'Online · ${d.host.profile.label}'),
-                                                        style: theme.textTheme
-                                                            .bodyMedium
-                                                            ?.copyWith(
-                                                                color: d.pending ||
-                                                                        locked !=
-                                                                            null ||
-                                                                        d
+                                                            (d.unconfirmed !=
+                                                                    null
+                                                                ? 'Result unknown'
+                                                                : d.pending
+                                                                    ? 'Disconnected'
+                                                                    : d
                                                                             .needsConsent
-                                                                    ? const Color(
-                                                                        0xffffd385)
-                                                                    : AppTheme
-                                                                        .mint)),
+                                                                        ? 'Consent required'
+                                                                        : 'Online · ${d.host.profile.label}'),
+                                                        style: theme.textTheme.bodyMedium?.copyWith(
+                                                            color: d.unconfirmed !=
+                                                                        null ||
+                                                                    d.pending ||
+                                                                    locked !=
+                                                                        null ||
+                                                                    d
+                                                                        .needsConsent
+                                                                ? const Color(
+                                                                    0xffffd385)
+                                                                : AppTheme
+                                                                    .mint)),
                                                   ]))
                                             ]),
                                             const SizedBox(height: 12),
@@ -224,9 +300,15 @@ class _LabScreenState extends State<LabScreen> {
                                                 ]),
                                           ]))),
                               const SizedBox(height: 16),
+                              if (locked == null) ...[
+                                scenario(d),
+                                const SizedBox(height: 16),
+                              ],
                               if (locked != null)
                                 Text(
                                     '$locked. Choose another sample device to try these settings.')
+                              else if (d.unconfirmed != null)
+                                const SizedBox.shrink()
                               else if (d.needsConsent)
                                 sections.last
                               else if (d.pending)

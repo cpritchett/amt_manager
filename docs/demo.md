@@ -54,6 +54,16 @@ Open **Boot options → Device lab** with filters cleared. These exercises are i
 - Trust a second root certificate, replace the device certificate and restore the original chain. The app keeps its saved fingerprints.
 - Choose Juniper to grant simulated console consent before applying the audit policy. Compare the unavailable controls on Beacon and Orion. Real devices may have different requirements.
 
+### Test a lost connection or denied change
+
+On Atlas, open **Next result** and choose **Disconnect after change**. Apply the lab policy. While the outcome is unknown, the demo blocks further actions on Atlas. Choose **Check settings** to find out whether the change took effect. This check never repeats the action. Try **Disconnect before change** or **Access denied** when removing the policy. Compare the results in **Activity**.
+
+Each selection applies to the next confirmed action on that device. Cancelling a confirmation leaves the scenario in place. Switching devices keeps their results separate.
+
+### Try a wake alarm
+
+Apply the lab policy, then choose **Schedule wake**. The demo uses a fixed clock. Cancel the alarm to keep the device asleep or choose **Advance to 07:00** to fire it once. Clear any pending alarm before removing the policy. Nothing runs on your computer’s clock or changes a real machine.
+
 ## Review a larger fleet
 
 Choose **Add 24 sample devices** under **Boot options**. You can change the next boot on 17 of them. Review the selected devices, start the changes, then choose **Cancel remaining**. Check each result before retrying. The sample fleet is separate from discovery.
