@@ -157,6 +157,14 @@ enum Stage {
 }
 
 impl RfbClient {
+    /// Do not send synthetic keyboard events on behalf of a relay viewer.
+    #[must_use]
+    pub fn without_wake_key() -> Self {
+        let mut client = Self::new();
+        client.wake_sent = true;
+        client
+    }
+
     /// Create a fresh client in the initial version-exchange stage.
     #[must_use]
     pub fn new() -> Self {

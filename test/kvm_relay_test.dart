@@ -2,9 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:amt_manager/services/h264_decoder_service.dart';
-import 'package:amt_manager/widgets/kvm_video_view.dart';
 import 'package:amt_manager/services/kvm_service.dart';
+import 'package:amt_manager/widgets/kvm_video_view.dart';
 import 'package:amt_manager/screens/terminal_screen.dart';
 import 'package:amt_manager/providers/device_provider.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -15,18 +14,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
-
-class _FailedDecoder implements H264Backend {
-  int closes = 0;
-  @override
-  BigInt open() => BigInt.one;
-  @override
-  bool feed(BigInt id, Uint8List payload) => true;
-  @override
-  DecodedPicture? nextFrame(BigInt id) => throw StateError('decoder closed');
-  @override
-  void close(BigInt id) => closes++;
-}
 
 class _Devices extends DevicesNotifier {
   @override
@@ -80,6 +67,7 @@ class _Relay extends Fake implements RelayTrust {
   final String protocol;
   var socket = _Channel();
   bool failUpgrade = false;
+  bool legacy = false;
   bool hangStart = false;
   bool recordOnly = false;
   Uri? lastWsUri;
@@ -101,6 +89,7 @@ class _Relay extends Fake implements RelayTrust {
           return http.Response(
               jsonEncode({
                 'sessionId': 's1',
+                if (protocol == 'kvm' && !legacy) 'videoFormat': 'rgba-v1',
                 'wsUrl': '/ws/$protocol?session=s1&ticket=once',
               }),
               200);
@@ -185,33 +174,64 @@ void main() {
     ]);
   });
 
-  testWidgets('polling failure moves the relay display to statistics only',
+  // The same two pixels as the TLS device in relay-server/src/tests.rs.
+  final snapshot = Uint8List.fromList(
+      [65, 77, 84, 49, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 224, 255, 224, 0, 0, 255]);
+  test('a legacy relay is stopped before opening its raw socket', () async {
+    final relay = _Relay()..legacy = true;
+    final service = KvmService(relay: relay, storage: _Storage());
+    await expectLater(
+        service.startSession('d1', 'https://relay.example'), throwsStateError);
+    expect(relay.lastWsUri, isNull);
+    expect(relay.requests, ['/api/kvm/start', '/api/kvm/stop']);
+  });
+  test('invalid relay pictures disconnect without enabling input', () async {
+    for (final bad in [
+      snapshot.sublist(1),
+      [...snapshot]..[7] = 0,
+      [...snapshot]..[4] = 1,
+      [...snapshot]..[0] = 0,
+      snapshot.sublist(0, 16)
+    ]) {
+      final relay = _Relay();
+      final service = KvmService(relay: relay, storage: _Storage());
+      final ended = Completer<void>();
+      service.onDisconnected = () => ended.complete();
+      await service.startSession('d1', 'https://relay.example');
+      relay.socket.incoming.add(bad);
+      await ended.future;
+      expect(service.latest, isNull);
+      expect(service.frameCount, 0);
+      await service.stopSession();
+    }
+  });
+
+  testWidgets('a picture received before the view opens is rendered',
       (tester) async {
     final relay = _Relay();
-    final backend = _FailedDecoder();
-    final service = KvmService(
-        relay: relay,
-        storage: _Storage(),
-        decoder: H264DecoderService(backend: backend));
+    final service = KvmService(relay: relay, storage: _Storage());
     await service.startSession('d1', 'https://relay.example');
+    final first = service.decodedFrames.first;
+    relay.socket.incoming.add(snapshot);
+    await first;
+    Size? desktopSize;
     await tester.pumpWidget(MaterialApp(
-        home: KvmVideoView(service: service, desktop: (_, image) => image)));
-    expect(service.decodingActive, isTrue);
-    expect(find.text('Waiting for video…'), findsOneWidget);
-    relay.socket.incoming.add([0x81, 0, 0, 1, 0]);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 33));
-    await tester.pump();
-    expect(service.statsOnly, isTrue);
-    expect(service.decoder, isNull);
-    expect(find.text('Video decoding is unavailable on this client.'),
-        findsOneWidget);
-    relay.socket.incoming.add([0x81, 0, 0, 1, 0]);
-    await tester.pump();
-    expect(service.frameCount, 2);
-    await tester.pumpWidget(const SizedBox());
+        home: KvmVideoView(
+            service: service,
+            desktop: (size, image) {
+              desktopSize = size;
+              return image;
+            })));
+    for (var i = 0; i < 50 && desktopSize == null; i++) {
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)));
+      await tester.pump();
+    }
+    expect(desktopSize, const Size(2, 1));
+    expect(find.byType(RawImage), findsOneWidget);
     await service.stopSession();
-    expect(backend.closes, 1);
+    await tester.pump();
+    expect(find.byType(RawImage), findsNothing);
   });
 
   test('relay input and remote close use the same session', () async {
@@ -221,6 +241,14 @@ void main() {
     service.onDisconnected = () => disconnects++;
     await service.startSession('d1', 'https://relay.example');
     const event = [5, 1, 0, 1, 0, 2];
+    service.sendInput(event);
+    expect(relay.socket.sink.packets, isEmpty);
+    final first = service.decodedFrames.first;
+    relay.socket.incoming.add(snapshot);
+    final picture = await first;
+    expect([picture.width, picture.height], [2, 1]);
+    expect(picture.rgba, [0, 0, 224, 255, 224, 0, 0, 255]);
+    expect(service.latest, same(picture));
     service.sendInput(event);
     expect(relay.socket.sink.packets, [event]);
     relay.socket.incoming.addError(StateError('connection lost'));
@@ -272,7 +300,7 @@ void main() {
     await expectLater(service.stopSession(), throwsStateError);
     expect(throwingChannel.sink.closed, isTrue);
     expect(relay.requests, ['/api/kvm/start', '/api/kvm/stop']);
-    // Late RUD frame after _frameController is closed must not throw.
+    // Late data after the session is closed must not throw.
     throwingChannel.lastOnData?.call([0x80, 0x00, 0x00, 0x01, 0x42]);
   });
 
@@ -284,7 +312,8 @@ void main() {
     final service = KvmService(relay: relay, storage: _Storage());
     Object? caught;
     var done = false;
-    final future = service.startSession('d1', 'https://relay.example').then<void>(
+    final future =
+        service.startSession('d1', 'https://relay.example').then<void>(
       (_) => done = true,
       onError: (Object e) {
         caught = e;

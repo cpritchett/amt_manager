@@ -1456,11 +1456,14 @@ async fn start_session(
     else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    Json(serde_json::json!({
+    let mut response = serde_json::json!({
         "sessionId": session_id,
         "wsUrl": format!("/ws/{route}?session={session_id}&ticket={ticket}"),
-    }))
-    .into_response()
+    });
+    if protocol == Protocol::Kvm {
+        response["videoFormat"] = serde_json::json!("rgba-v1");
+    }
+    Json(response).into_response()
 }
 
 async fn handler_stop_kvm(
@@ -1820,8 +1823,7 @@ fn attach(
 }
 
 async fn handle_kvm_ws(socket: WebSocket, session: KvmSessionState, session_id: &str, port: u16) {
-    // Open the CIRA redirection connection and run the handshake. After the
-    // 0x41 data-transfer-start reply, KVM traffic is raw in both directions.
+    // After CIRA authentication the relay owns RFB negotiation and refreshes.
     // Pinned devices use TLS on port 16995 with strict fingerprint
     // enforcement; unpinned devices are rejected.
     let conn = match open_redirection(&session, port, "KVM", session_id).await {
@@ -1831,54 +1833,59 @@ async fn handle_kvm_ws(socket: WebSocket, session: KvmSessionState, session_id: 
             return;
         }
     };
-    let mut redir = conn.session;
-
-    let (mut device_read, mut device_write) = tokio::io::split(conn.stream);
-    let (mut client_ws, mut client_rx) = socket.split();
-
-    // Device → client: forward everything after the 0x41 opener as-is. The
-    // Dart client parses AMT RUD framing itself, so chunk boundaries do not
-    // matter.
+    let (mut reader, mut writer) = tokio::io::split(conn.stream);
+    let (mut sender, mut receiver) = socket.split();
+    let (input, mut events) = tokio::sync::mpsc::channel(64);
+    // A full snapshot supersedes earlier updates. Never queue pictures behind
+    // a slow WebSocket or hold a watch lock across a network write.
+    let (pictures, mut latest) = tokio::sync::watch::channel(None);
+    let device = amt_manager_core::kvm_stream::pump(
+        &mut reader,
+        &mut writer,
+        &mut events,
+        amt_manager_core::rfb::RfbClient::without_wake_key(),
+        |frame| {
+            let mut bytes = Vec::with_capacity(12 + frame.rgba.len());
+            bytes.extend_from_slice(b"AMT1");
+            bytes.extend_from_slice(&frame.width.to_be_bytes());
+            bytes.extend_from_slice(&frame.height.to_be_bytes());
+            bytes.extend_from_slice(&frame.rgba);
+            pictures.send_replace(Some(Message::Binary(bytes.into())));
+        },
+        conn.session.buffered,
+    );
     let downlink = async {
-        // Bytes that arrived alongside the handshake replies.
-        if !redir.buffered.is_empty() {
-            let tail = std::mem::take(&mut redir.buffered);
-            if client_ws.send(Message::Binary(tail.into())).await.is_err() {
+        while latest.changed().await.is_ok() {
+            let Some(message) = latest.borrow_and_update().clone() else {
+                continue;
+            };
+            if sender.send(message).await.is_err() {
                 return;
             }
         }
-        let mut buf = [0u8; 4096];
-        loop {
-            match device_read.read(&mut buf).await {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    if client_ws
-                        .send(Message::Binary(buf[..n].to_vec().into()))
-                        .await
-                        .is_err()
+    };
+    let uplink = async {
+        while let Some(Ok(msg)) = receiver.next().await {
+            match msg {
+                Message::Binary(data) => {
+                    // Only accept complete RFB key and pointer events after
+                    // negotiation. The relay owns all other RFB messages.
+                    if pictures.borrow().is_none()
+                        || !matches!(&data[..], [4, 0..=1, 0, 0, _, _, _, _] | [5, _, _, _, _, _])
+                        || input.send(data.to_vec()).await.is_err()
                     {
-                        break;
+                        return;
                     }
                 }
-            }
-        }
-    };
-
-    // Client → device: KVM input events are forwarded raw (matching the
-    // original client, which only frames SOL traffic with 0x28).
-    let uplink = async {
-        while let Some(Ok(msg)) = client_rx.next().await {
-            match msg {
-                Message::Binary(data) if device_write.write_all(&data).await.is_err() => break,
-                Message::Close(_) => break,
+                Message::Close(_) | Message::Text(_) => return,
                 _ => {}
             }
         }
     };
-
     tokio::select! {
-        _ = downlink => {},
-        _ = uplink => {},
+        () = Box::pin(device) => {},
+        () = downlink => {},
+        () = uplink => {},
     }
 
     tracing::info!("KVM WebSocket disconnected for session {session_id}");
