@@ -140,6 +140,9 @@ impl Lab {
         let reply = self
             .post(&format!("/api/{kind}/start"), json!({"deviceId":"test"}))
             .await;
+        if kind == "kvm" {
+            assert_eq!(reply["videoFormat"], "rgba-v1");
+        }
         let url = reply["wsUrl"].as_str().unwrap();
         assert!(url.starts_with(&format!("/ws/{kind}?session=")));
         assert!(!url.contains(TOKEN));
@@ -282,6 +285,50 @@ async fn protected_routes_require_token_and_upgrades_require_matching_single_use
     .unwrap();
 }
 
+// One two-pixel RGB332 update through the real TLS, CIRA, RFB and WebSocket paths.
+async fn send_desktop(device: &mut tokio_rustls::server::TlsStream<TcpStream>) {
+    device
+        .write_all(&[0x2b, 0, 0, 0, 0, 0, 0, 0, 0x41, 0])
+        .await
+        .unwrap();
+    device
+        .write_all(b"\0\0\0\0\0\0RFB 003.008\n")
+        .await
+        .unwrap();
+    let mut version = [0; 12];
+    device.read_exact(&mut version).await.unwrap();
+    assert_eq!(&version, b"RFB 003.008\n");
+    device.write_all(&[1, 1]).await.unwrap();
+    let mut flag = [0];
+    device.read_exact(&mut flag).await.unwrap();
+    assert_eq!(flag, [1]);
+    device.write_all(&[0; 4]).await.unwrap();
+    device.read_exact(&mut flag).await.unwrap();
+    assert_eq!(flag, [1]);
+    device
+        .write_all(&[
+            0, 2, 0, 1, 8, 8, 0, 1, 0, 7, 0, 7, 0, 3, 5, 2, 0, 0, 0, 0, 0, 0, 0, 0,
+        ])
+        .await
+        .unwrap();
+    let mut header = [0; 4];
+    device.read_exact(&mut header).await.unwrap();
+    assert_eq!(header[0], 2);
+    let encodings = usize::from(u16::from_be_bytes([header[2], header[3]]));
+    device
+        .read_exact(&mut vec![0; 4 * encodings])
+        .await
+        .unwrap();
+    let mut setup = [0; 30];
+    device.read_exact(&mut setup).await.unwrap();
+    assert_eq!(setup[0], 0);
+    assert_eq!(&setup[20..], &[3, 1, 0, 0, 0, 0, 0, 2, 0, 1]);
+    device
+        .write_all(&[0, 0, 0, 1, 0, 0, 0, 0, 0, 2, 0, 1, 0, 0, 0, 0, 3, 0xe0])
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn reconnect_both_streams_after_close_device_loss_and_explicit_stop() {
     timeout(Duration::from_secs(20), async {
@@ -291,18 +338,14 @@ async fn reconnect_both_streams_after_close_device_loss_and_explicit_stop() {
                 let (id, url) = lab.start(kind).await;
                 let (mut ws, _) = connect_async(&url).await.unwrap();
                 let mut device = lab.negotiate(kind).await;
-                ws.send(Frame::Binary(b"ok".as_slice().into()))
-                    .await
-                    .unwrap();
-                let expected = if kind == "kvm" {
-                    b"ok".to_vec()
-                } else {
-                    cira::build_sol_data(3, b"ok")
-                };
-                let mut buf = vec![0; expected.len()];
-                device.read_exact(&mut buf).await.unwrap();
-                assert_eq!(buf, expected);
                 if kind == "serial" {
+                    ws.send(Frame::Binary(b"ok".as_slice().into()))
+                        .await
+                        .unwrap();
+                    let expected = cira::build_sol_data(3, b"ok");
+                    let mut buf = vec![0; expected.len()];
+                    device.read_exact(&mut buf).await.unwrap();
+                    assert_eq!(buf, expected);
                     device.write_all(&[0x2a, 0, 0, 0, 0]).await.unwrap();
                     device
                         .write_all(&[
@@ -316,15 +359,34 @@ async fn reconnect_both_streams_after_close_device_loss_and_explicit_stop() {
                         device.read_exact(&mut heartbeat).await.unwrap();
                         assert_eq!(heartbeat.to_vec(), cira::build_keepalive(4));
                     }
+                    let mut data = Vec::new();
+                    while data.len() < 3 {
+                        data.extend(ws.next().await.unwrap().unwrap().into_data());
+                    }
+                    assert_eq!(data, b"ABC");
                 } else {
-                    device.write_all(b"A").await.unwrap();
-                    device.write_all(b"BC").await.unwrap();
+                    send_desktop(&mut device).await;
+                    let frame = ws.next().await.unwrap().unwrap().into_data();
+                    assert_eq!(
+                        &frame[..],
+                        b"AMT1\0\0\0\x02\0\0\0\x01\0\0\xe0\xff\xe0\0\0\xff"
+                    );
+                    for event in [vec![5, 1, 0, 1, 0, 0], vec![4, 1, 0, 0, 0, 0, 255, 13]] {
+                        ws.send(Frame::Binary(event.clone().into())).await.unwrap();
+                        loop {
+                            let opcode = device.read_u8().await.unwrap();
+                            if opcode == 3 {
+                                device.read_exact(&mut [0; 9]).await.unwrap();
+                                continue;
+                            }
+                            assert_eq!(opcode, event[0]);
+                            let mut tail = vec![0; event.len() - 1];
+                            device.read_exact(&mut tail).await.unwrap();
+                            assert_eq!(tail, event[1..]);
+                            break;
+                        }
+                    }
                 }
-                let mut data = Vec::new();
-                while data.len() < 3 {
-                    data.extend(ws.next().await.unwrap().unwrap().into_data());
-                }
-                assert_eq!(data, b"ABC");
                 match end {
                     "client" => ws.close(None).await.unwrap(),
                     "device" => drop(device),

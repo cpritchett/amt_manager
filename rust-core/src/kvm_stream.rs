@@ -44,7 +44,7 @@ pub struct Session {
     /// Decoded desktop snapshots produced by the pump's RFB client.
     frames: Arc<Mutex<VecDeque<RfbFrame>>>,
     /// Command channel feeding input-event payloads to the pump task.
-    tx: mpsc::UnboundedSender<Vec<u8>>,
+    tx: mpsc::Sender<Vec<u8>>,
     /// Set when the pump task noticed the socket died or RFB failed.
     closed: Arc<AtomicBool>,
     worker: tokio::task::JoinHandle<()>,
@@ -67,8 +67,8 @@ impl Session {
     /// Returns a string description when the pump task is gone.
     fn write(&self, data: Vec<u8>) -> Result<(), String> {
         self.tx
-            .send(data)
-            .map_err(|_| "KVM session is closed".to_string())
+            .try_send(data)
+            .map_err(|e| format!("Cannot queue KVM input: {e}"))
     }
 
     /// Whether the background pump observed a disconnect.
@@ -115,7 +115,7 @@ fn start_pump(
     let (mut read_half, mut write_half) = tokio::io::split(stream);
     let frames: Arc<Mutex<VecDeque<RfbFrame>>> = Arc::new(Mutex::new(VecDeque::new()));
     let closed = Arc::new(AtomicBool::new(false));
-    let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    let (tx, mut rx) = mpsc::channel::<Vec<u8>>(256);
 
     let pump_frames = Arc::clone(&frames);
     let pump_closed = Arc::clone(&closed);
@@ -125,7 +125,13 @@ fn start_pump(
             &mut read_half,
             &mut write_half,
             &mut rx,
-            &pump_frames,
+            RfbClient::new(),
+            |frame| {
+                let mut queue = pump_frames.lock().expect("KVM frames lock poisoned");
+                if queue.len() < 4 {
+                    queue.push_back(frame);
+                }
+            },
             redir.buffered,
         ))
         .await;
@@ -154,23 +160,23 @@ fn start_pump(
 /// Device bytes go into [`RfbClient`]; every message the client produces
 /// (version reply, security selection, share flag, `SetEncodings` /
 /// `SetPixelFormat`, refresh requests) is written back verbatim. Decoded
-/// desktop snapshots land in `frames` for Dart to pull. Input payloads
+/// desktop snapshots go to `emit` on either connection path. Input payloads
 /// arriving on `rx` are RFB key/pointer messages and go to the device as-is.
 ///
 /// `initial` seeds the accumulator with bytes that arrived alongside the
 /// handshake replies — frequently the `0x41` data-transfer-start opener and
 /// the first RFB version string.
-async fn pump<R, W>(
+pub async fn pump<R, W>(
     read_half: &mut R,
     write_half: &mut W,
-    rx: &mut mpsc::UnboundedReceiver<Vec<u8>>,
-    frames: &Mutex<VecDeque<RfbFrame>>,
+    rx: &mut mpsc::Receiver<Vec<u8>>,
+    mut rfb: RfbClient,
+    mut emit: impl FnMut(RfbFrame),
     mut initial: Vec<u8>,
 ) where
     R: tokio::io::AsyncRead + Unpin,
     W: tokio::io::AsyncWrite + Unpin,
 {
-    let mut rfb = RfbClient::new();
     // Bytes that arrived alongside the handshake may still carry CIRA frames
     // (e.g. the `0x41` data-transfer-start opener whose trailing bytes are
     // the first RFB data). Strip only leading CIRA frames until RFB starts;
@@ -189,7 +195,9 @@ async fn pump<R, W>(
                 return;
             }
         }
-        collect_frames(&mut rfb, frames);
+        while let Some(frame) = rfb.next_frame() {
+            emit(frame);
+        }
     }
     if rfb.is_dead() {
         log::info!("KVM: RFB session ended");
@@ -226,7 +234,7 @@ async fn pump<R, W>(
                                         return;
                                     }
                                 }
-                                collect_frames(&mut rfb, frames);
+                                while let Some(frame) = rfb.next_frame() { emit(frame); }
                             }
                         } else {
                             if acc.len().saturating_add(n) > MAX_INCOMING_BYTES {
@@ -246,7 +254,7 @@ async fn pump<R, W>(
                                         return;
                                     }
                                 }
-                                collect_frames(&mut rfb, frames);
+                                while let Some(frame) = rfb.next_frame() { emit(frame); }
                             }
                         }
                         if rfb.is_dead() {
@@ -273,16 +281,6 @@ async fn pump<R, W>(
                     }
                 }
             }
-        }
-    }
-}
-
-/// Move any completed frame snapshot from the RFB client into the queue.
-fn collect_frames(rfb: &mut RfbClient, frames: &Mutex<VecDeque<RfbFrame>>) {
-    while let Some(frame) = rfb.next_frame() {
-        let mut queue = frames.lock().expect("KVM frames lock poisoned");
-        if queue.len() < 4 {
-            queue.push_back(frame);
         }
     }
 }
@@ -412,6 +410,31 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn direct_and_relay_decode_the_same_two_pixels() {
+        let mut initial = vec![0x41, 0, 0, 0, 0, 0, 0, 0];
+        initial.extend_from_slice(b"RFB 003.008\n");
+        initial.extend_from_slice(&[1, 1, 0, 0, 0, 0]);
+        initial.extend_from_slice(&[
+            0, 2, 0, 1, 8, 8, 0, 1, 0, 7, 0, 7, 0, 3, 5, 2, 0, 0, 0, 0, 0, 0, 0, 0,
+        ]);
+        initial.extend_from_slice(&[0, 0, 0, 1, 0, 0, 0, 0, 0, 2, 0, 1, 0, 0, 0, 0, 3, 0xe0]);
+        let (_tx, mut rx) = mpsc::channel(1);
+        let mut seen = Vec::new();
+        Box::pin(pump(
+            &mut tokio::io::empty(),
+            &mut tokio::io::sink(),
+            &mut rx,
+            RfbClient::new(),
+            |frame| seen.push(frame),
+            initial,
+        ))
+        .await;
+        assert_eq!(seen.len(), 1);
+        assert_eq!((seen[0].width, seen[0].height), (2, 1));
+        assert_eq!(seen[0].rgba, [0, 0, 224, 255, 224, 0, 0, 255]);
+    }
+
+    #[tokio::test]
     async fn direct_pump_delivers_consecutive_input_messages_before_close() {
         // Simulate a 640x360 server after the CIRA opener. Keep the peer open
         // while draining the channel, as happens on Stop or Reconnect.
@@ -424,18 +447,24 @@ mod tests {
         let (client, _peer) = tokio::io::duplex(1024);
         let (mut reader, _) = tokio::io::split(client);
         let mut wire = Vec::new();
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = mpsc::channel(4);
         let click = vec![5, 1, 1, 64, 0, 180];
         let release = vec![5, 0, 1, 64, 0, 180];
         let enter = vec![4, 1, 0, 0, 0, 0, 255, 13];
         for message in [&click, &release, &enter] {
-            tx.send(message.clone()).unwrap();
+            tx.try_send(message.clone()).unwrap();
         }
         drop(tx);
-        let frames = Mutex::new(VecDeque::new());
         tokio::time::timeout(
             std::time::Duration::from_secs(2),
-            Box::pin(pump(&mut reader, &mut wire, &mut rx, &frames, initial)),
+            Box::pin(pump(
+                &mut reader,
+                &mut wire,
+                &mut rx,
+                RfbClient::new(),
+                |_| {},
+                initial,
+            )),
         )
         .await
         .expect("pump did not exit after the session was closed");

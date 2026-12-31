@@ -4,7 +4,6 @@ import 'package:material_ui/material_ui.dart';
 
 import '../services/h264_decoder_service.dart';
 import '../services/kvm_service.dart';
-import '../services/rud_parser.dart';
 
 /// Use the dimensions of the displayed frame on both direct and relay paths.
 class KvmVideoView extends StatefulWidget {
@@ -25,10 +24,12 @@ class _KvmVideoViewState extends State<KvmVideoView> {
   @override
   void initState() {
     super.initState();
+    final first = widget.service.latest;
+    if (first != null) _onFrame(first);
     _sub = widget.service.decodedFrames.listen(_onFrame, onDone: () {
-      if (!mounted || !widget.service.statsOnly) return;
+      if (!mounted) return;
       // Discard an outstanding conversion too. A stale desktop must not
-      // appear interactive while only stream statistics remain available.
+      // appear interactive after the stream closes.
       _shown = _received;
       _image?.dispose();
       setState(() => _image = null);
@@ -60,43 +61,13 @@ class _KvmVideoViewState extends State<KvmVideoView> {
   @override
   Widget build(BuildContext context) {
     final image = _image;
-    final service = widget.service;
-    return Stack(fit: StackFit.expand, children: [
-      if (image != null)
-        widget.desktop(Size(image.width.toDouble(), image.height.toDouble()),
-            RawImage(image: image, filterQuality: FilterQuality.low))
-      else
-        Center(
-            child: Text(
-                service.statsOnly
-                    ? 'Video decoding is unavailable on this client.'
-                    : 'Waiting for video…',
-                textAlign: TextAlign.center,
-                style: const TextStyle(color: Colors.white70))),
-      Positioned(
-          left: 8,
-          bottom: 8,
-          right: 8,
-          child: IgnorePointer(
-              child: StreamBuilder<RudFrame>(
-            stream: service.videoFrames,
-            builder: (context, snapshot) {
-              final frame = snapshot.data;
-              if (frame == null) return const SizedBox.shrink();
-              return Align(
-                  alignment: Alignment.bottomLeft,
-                  child: ColoredBox(
-                      color: Colors.black54,
-                      child: Padding(
-                          padding: const EdgeInsets.all(5),
-                          child: Text(
-                              'Frame ${service.frameCount} · ${frame.payload.length} bytes · '
-                              '${service.keyframeCount} keyframes · ${service.resyncCount} resyncs',
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                  color: Colors.white70, fontSize: 12)))));
-            },
-          ))),
-    ]);
+    if (image == null) {
+      return const Center(
+          child: Text('Waiting for video…',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: Colors.white70)));
+    }
+    return widget.desktop(Size(image.width.toDouble(), image.height.toDouble()),
+        RawImage(image: image, filterQuality: FilterQuality.low));
   }
 }

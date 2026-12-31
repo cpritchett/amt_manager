@@ -26,7 +26,7 @@ Open **KVM → Start KVM**. Sessions begin in **View only** with local input for
 - **Fullscreen** fills the app window. Escape, Back or the exit icon restores the controls.
 - **Reconnect** closes the session and requests a new one for the same target. **Stop** ends it and leaves the viewer open. A [power action](power.md) may interrupt video.
 
-If the relay shows statistics without a picture, check that the native H.264 decoder loaded. For input practice, use the [offline desktop](demo.md).
+Update the relay and app together. Both use the Rust RFB client to negotiate video with the device. The relay sends full desktop images to Flutter, so phones can show video without a native decoder. Full images can use substantial bandwidth. The relay keeps only the latest pending frame for slow viewers. A relay connection never sends a synthetic wake key. For input practice, use the [offline desktop](demo.md).
 
 ## Serial and virtual media
 

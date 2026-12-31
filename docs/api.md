@@ -33,3 +33,11 @@ Match the response `requestId`. Check `outcome` and `replayed` before interpreti
 1. POST `deviceId` to `/api/kvm/start` or `/api/serial/start`. Save `sessionId` and the returned `wsUrl`.
 2. Open that path on the same WSS origin. The `/ws/kvm` or `/ws/serial` URL carries a session ID and a one-use ticket valid for 60 seconds. Keep query strings out of logs. Never put the shared token in the URL.
 3. POST `sessionId` to `/api/kvm/stop` or `/api/serial/stop` to end a session. Disconnect, device removal, relay shutdown or the eight-hour limit also ends a bridge. Request a fresh grant after a failed upgrade or disconnect.
+
+## KVM video
+
+A successful `POST /api/kvm/start` returns `videoFormat: "rgba-v1"` alongside the one-use WebSocket URL. Clients must stop the session if the format is absent or unknown. Serial sessions are unchanged.
+
+The relay consumes the CIRA opener and negotiates RFB 3.8 with the device. Each binary WebSocket message contains one complete image. The first four bytes are ASCII `AMT1`. Width and height follow as unsigned 32-bit big-endian integers, then exactly four bytes per pixel in RGBA row order. Each dimension must be between 1 and 8192 pixels. The image can contain at most 33,554,432 pixels.
+
+After the first picture, send one RFB key (8 bytes) or pointer (6 bytes) event per binary message. The relay handles refresh requests. An invalid frame or event ends the session.
