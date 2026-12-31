@@ -28,7 +28,8 @@ import '../widgets/saved_views.dart';
 
 /// Main device list screen — shows discovered AMT devices
 class DeviceListScreen extends ConsumerStatefulWidget {
-  const DeviceListScreen({super.key});
+  const DeviceListScreen({super.key, this.onOpen});
+  final ValueChanged<AmtDevice>? onOpen;
 
   @override
   ConsumerState<DeviceListScreen> createState() => _DeviceListScreenState();
@@ -575,6 +576,7 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
                             ? const Radius.circular(16)
                             : Radius.zero),
                     child: DeviceCard(
+                        onOpen: widget.onOpen,
                         device: device,
                         wide: wide,
                         dragIndex: reorder ? index : null),

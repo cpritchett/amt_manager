@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../models/device.dart';
+import '../models/tab_session.dart';
 import '../providers/device_provider.dart';
 import '../providers/kvm_provider.dart';
 import '../services/amt_service.dart';
@@ -17,7 +18,8 @@ import '../widgets/power_dialog.dart';
 
 class KvmScreen extends ConsumerStatefulWidget {
   final AmtDevice device;
-  const KvmScreen({super.key, required this.device});
+  final TabSession? session;
+  const KvmScreen({super.key, required this.device, this.session});
 
   @override
   ConsumerState<KvmScreen> createState() => _KvmScreenState();
@@ -37,6 +39,13 @@ class _KvmScreenState extends ConsumerState<KvmScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    widget.session?.releaseInput = _disarm;
+  }
+
+  bool get _active => widget.session?.active ?? true;
+
+  void _disarm() {
+    if (!_leaving) setState(_input.reset);
   }
 
   @override
@@ -49,6 +58,7 @@ class _KvmScreenState extends ConsumerState<KvmScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    widget.session?.releaseInput = null;
     _leave();
     _focus.dispose();
     super.dispose();
@@ -74,7 +84,7 @@ class _KvmScreenState extends ConsumerState<KvmScreen>
 
   void _send(List<int> bytes) {
     final connection = _connection;
-    if (connection == null) return;
+    if (connection == null || !_active) return;
     try {
       connection.send(bytes);
     } catch (_) {
@@ -93,6 +103,8 @@ class _KvmScreenState extends ConsumerState<KvmScreen>
 
   Future<void> _switch({required bool connect, String? failure}) async {
     if (_busy || _leaving) return;
+    widget.session?.value =
+        connect ? SessionStatus.opening : SessionStatus.idle;
     final old = _connection;
     setState(() {
       _busy = true;
@@ -133,7 +145,12 @@ class _KvmScreenState extends ConsumerState<KvmScreen>
     }
     if (!_leaving) {
       setState(() => _busy = false);
-      if (_connection != null) _focus.requestFocus();
+      widget.session?.value = _connection != null
+          ? SessionStatus.kvm
+          : _failure != null
+              ? SessionStatus.lost
+              : SessionStatus.idle;
+      if (_connection != null && _active) _focus.requestFocus();
     }
   }
 
@@ -151,7 +168,7 @@ class _KvmScreenState extends ConsumerState<KvmScreen>
 
   Future<void> _power() async {
     final current = _connection;
-    if (current == null || _powerPending || _busy) return;
+    if (!_active || current == null || _powerPending || _busy) return;
     final demo = ref.read(demoModeProvider);
     setState(() {
       _powerPending = true;
@@ -180,14 +197,37 @@ class _KvmScreenState extends ConsumerState<KvmScreen>
           widget.device,
           choice,
           ref.read(kvmPowerProvider),
-          () => !_leaving && current == _connection && !_busy);
+          () => _active && !_leaving && current == _connection && !_busy);
       if (!_leaving) _message(result);
     } finally {
       if (!_leaving) {
         setState(() => _powerPending = false);
-        if (current == _connection) _focus.requestFocus();
+        if (_active && current == _connection) _focus.requestFocus();
       }
     }
+  }
+
+  Future<void> _confirmBack() async {
+    _disarm();
+    final d = widget.device;
+    final leave = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+              scrollable: true,
+              title: Text('Disconnect ${d.name}?'),
+              content: Text(
+                  'Returning to the overview ends the KVM session with ${d.ipAddress}:${d.managementPort}.'),
+              actions: [
+                TextButton(
+                    autofocus: true,
+                    onPressed: () => Navigator.pop(ctx, false),
+                    child: const Text('Cancel')),
+                FilledButton(
+                    onPressed: () => Navigator.pop(ctx, true),
+                    child: const Text('Disconnect')),
+              ],
+            ));
+    if (mounted && leave == true) Navigator.of(context).pop();
   }
 
   void _message(String text) =>
@@ -202,7 +242,7 @@ class _KvmScreenState extends ConsumerState<KvmScreen>
   }
 
   KeyEventResult _handleKey(FocusNode node, KeyEvent event) {
-    if (_busy || _powerPending || _connection == null) {
+    if (!_active || _busy || _powerPending || _connection == null) {
       return KeyEventResult.ignored;
     }
     if (_fullscreen && event.logicalKey == LogicalKeyboardKey.escape) {
@@ -224,12 +264,14 @@ class _KvmScreenState extends ConsumerState<KvmScreen>
                 ? 'Keyboard'
                 : 'Mouse';
     return PopScope(
-      canPop: !_fullscreen,
+      canPop: !_fullscreen && widget.session?.value.needsConfirmation != true,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) {
           _leave();
         } else if (_fullscreen) {
           _expand(false);
+        } else if (widget.session?.value.needsConfirmation == true) {
+          _confirmBack();
         }
       },
       child: Scaffold(

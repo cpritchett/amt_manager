@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:amt_manager/services/kvm_service.dart';
+import 'package:amt_manager/models/tab_session.dart';
+import 'package:xterm/xterm.dart';
 import 'package:amt_manager/widgets/kvm_video_view.dart';
 import 'package:amt_manager/screens/terminal_screen.dart';
 import 'package:amt_manager/providers/device_provider.dart';
@@ -135,6 +137,44 @@ class _ThrowingCancelSubscription extends Fake
 }
 
 void main() {
+  testWidgets(
+      'serial keeps reading but blocks output until input is enabled again',
+      (tester) async {
+    final relay = _Relay(protocol: 'serial');
+    final tab = TabSession()..active = true;
+    await tester.pumpWidget(ProviderScope(
+        overrides: [devicesProvider.overrideWith(_Devices.new)],
+        child: MaterialApp(
+            home: TerminalScreen(
+                deviceId: 'd1',
+                storage: _Storage(),
+                relay: relay,
+                session: tab))));
+    await tester.tap(find.text('Connect'));
+    await tester.pump(const Duration(milliseconds: 250));
+    await tester.pump();
+    expect(tab.value, SessionStatus.serial);
+    final terminal =
+        tester.widget<TerminalView>(find.byType(TerminalView)).terminal;
+    terminal.onOutput!('a');
+    tab.hide();
+    terminal.onOutput!('b');
+    relay.socket.incoming.add('still connected');
+    await tester.pump();
+    expect(terminal.buffer.getText(), contains('still connected'));
+    tab.active = true;
+    terminal.onOutput!('c');
+    expect(relay.socket.sink.packets, [utf8.encode('a')]);
+    await tester.tap(find.text('Enable input'));
+    await tester.pump();
+    terminal.onOutput!('d');
+    expect(relay.socket.sink.packets.last, utf8.encode('d'));
+    relay.socket.incoming.addError(StateError('offline'));
+    await tester.pump();
+    expect(tab.value, SessionStatus.lost);
+    expect(relay.socket.sink.closed, isTrue);
+  });
+
   testWidgets(
       'serial drops its listener, closes its socket and reconnects with a fresh grant',
       (tester) async {

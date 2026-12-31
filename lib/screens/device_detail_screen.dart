@@ -5,6 +5,7 @@ import '../providers/inventory_cache.dart';
 import '../widgets/device_inventory_section.dart';
 import '../models/capabilities.dart';
 import '../models/device.dart';
+import '../models/tab_session.dart';
 import '../providers/capability_provider.dart';
 import '../providers/device_provider.dart';
 import '../providers/kvm_provider.dart';
@@ -25,7 +26,15 @@ import 'script_preview_screen.dart';
 class DeviceDetailScreen extends ConsumerStatefulWidget {
   final AmtDevice device;
 
-  const DeviceDetailScreen({super.key, required this.device});
+  const DeviceDetailScreen(
+      {super.key,
+      required this.device,
+      this.onUpdated,
+      this.onRemoved,
+      this.session});
+  final TabSession? session;
+  final ValueChanged<AmtDevice>? onUpdated;
+  final VoidCallback? onRemoved;
 
   @override
   ConsumerState<DeviceDetailScreen> createState() => _DeviceDetailScreenState();
@@ -215,7 +224,8 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
       appBar: AppBar(
           toolbarHeight:
               MediaQuery.textScalerOf(context).scale(36).clamp(68.0, 144.0),
-          title: const Text('Devices', overflow: TextOverflow.ellipsis),
+          title: Text(widget.session == null ? 'Devices' : 'Overview',
+              overflow: TextOverflow.ellipsis),
           actions: [
             if (demo)
               const Padding(
@@ -388,8 +398,15 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
     }
     setState(() => _sending = true);
     try {
-      _showMessage(await sendPower(context, target, choice,
-          ref.read(kvmPowerProvider), () => mounted && target.id == device.id));
+      _showMessage(await sendPower(
+          context,
+          target,
+          choice,
+          ref.read(kvmPowerProvider),
+          () =>
+              mounted &&
+              widget.session?.active != false &&
+              target.id == device.id));
     } finally {
       if (mounted) setState(() => _sending = false);
     }
@@ -554,6 +571,7 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
             Navigator.pop(ctx);
             if (!mounted) return;
             setState(() => _device = saved);
+            widget.onUpdated?.call(saved);
             _showMessage('${saved.name} updated');
           }
 
@@ -638,7 +656,12 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
                 await ref
                     .read(devicesProvider.notifier)
                     .removeDevice(target.id);
-                if (context.mounted) Navigator.pop(context);
+                if (!context.mounted) return;
+                if (widget.onRemoved case final removed?) {
+                  removed();
+                } else {
+                  Navigator.pop(context);
+                }
                 _showMessage(relayRemoved
                     ? '${target.name} removed'
                     : 'Removed ${target.name} from this app. Check whether it’s still on the relay.');
