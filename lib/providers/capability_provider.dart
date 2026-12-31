@@ -5,13 +5,19 @@ import 'package:pool/pool.dart';
 
 import '../models/capabilities.dart';
 import '../models/device.dart';
+import '../services/amt_service.dart';
 import '../services/capability_probe.dart';
 import '../services/device_reads.dart';
 import '../services/relay_trust.dart';
+import '../services/storage_service.dart';
 import 'device_provider.dart';
 import 'storage_provider.dart';
 
 final capabilityRelayProvider = Provider((ref) => RelayTrust.instance);
+final capabilityReadsProvider =
+    Provider<DeviceReads Function(AmtDevice, StorageService, RelayTrust)>(
+  (ref) => DeviceReads.new,
+);
 
 // Cards and details share a request. Keep the result across row recycling
 // without retaining removed records or reusing it for a new scan or edit.
@@ -49,7 +55,7 @@ final capabilitiesProvider = FutureProvider.autoDispose
     cancelled.complete(probe?.observed ?? const DeviceCapabilities());
   });
   var active = true;
-  final session = DeviceReads(target, store, trust);
+  final session = ref.watch(capabilityReadsProvider)(target, store, trust);
   void stop() {
     if (!active) return;
     active = false;
@@ -84,6 +90,9 @@ final capabilitiesProvider = FutureProvider.autoDispose
   DeviceCapabilities result;
   try {
     result = await Future.any([check(), cancelled.future]);
+  } on CertificatePinRequiredException {
+    // Never cache a certificate mismatch so refreshing after re-pinning re-probes.
+    result = const DeviceCapabilities(certificateReviewRequired: true);
   } catch (_) {
     // Never display a raw transport error or treat it as proof of absence.
     result = probe?.observed ?? const DeviceCapabilities();

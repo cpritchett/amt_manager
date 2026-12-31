@@ -1409,7 +1409,7 @@ async fn read_device_info(client: &mut AmtWsmanClient, host: &str) -> Result<Pro
     match client.enumerate_all(COMPUTER_SYSTEM_URI).await {
         Ok(resp) => {
             if let Some(guid) = resp.find_text("OtherIdentifyingInfo") {
-                info.uuid = guid;
+                info.uuid = normalize_amt_uuid(&guid);
             }
         }
         Err(AmtError::Soap(_)) => log::debug!("Optional device resource unavailable on {host}"),
@@ -1417,6 +1417,46 @@ async fn read_device_info(client: &mut AmtWsmanClient, host: &str) -> Result<Pro
     }
 
     Ok(info)
+}
+
+/// Format an AMT SMBIOS/WS-MAN host GUID into canonical lowercase RFC 4122.
+///
+/// Intel AMT firmware serves `CIM_ComputerSystem.OtherIdentifyingInfo` as
+/// 32 unhyphenated hex characters with the first three fields in little-endian
+/// SMBIOS byte order. Already-hyphenated RFC 4122 UUIDs are only lowercased.
+fn normalize_amt_uuid(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if trimmed.len() == 32 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let h = trimmed.to_ascii_lowercase();
+        let bytes = h.as_bytes();
+        let mut out = String::with_capacity(36);
+        for &pair in &[6, 4, 2, 0] {
+            out.push(bytes[pair] as char);
+            out.push(bytes[pair + 1] as char);
+        }
+        out.push('-');
+        for &pair in &[10, 8] {
+            out.push(bytes[pair] as char);
+            out.push(bytes[pair + 1] as char);
+        }
+        out.push('-');
+        for &pair in &[14, 12] {
+            out.push(bytes[pair] as char);
+            out.push(bytes[pair + 1] as char);
+        }
+        out.push('-');
+        out.push_str(&h[16..20]);
+        out.push('-');
+        out.push_str(&h[20..32]);
+        return out;
+    }
+    if trimmed.len() == 36 && Uuid::parse_str(trimmed).is_ok() {
+        return trimmed.to_ascii_lowercase();
+    }
+    trimmed.to_string()
 }
 
 /// Normalize an AMT operating mode string to `in-band` / `out-of-band`.
@@ -1831,6 +1871,21 @@ mod tests {
         };
         assert!(!response.is_success());
         assert_eq!(response.fault.as_deref(), Some("Access Denied"));
+    }
+
+    #[test]
+    fn normalizes_amt_uuid_formats() {
+        assert_eq!(
+            normalize_amt_uuid("00112233445566778899AABBCCDDEEFF"),
+            "33221100-5544-7766-8899-aabbccddeeff"
+        );
+        assert_eq!(
+            normalize_amt_uuid("  AABBCCDD-1234-4321-AAAA-BBCCDDEEFF00 "),
+            "aabbccdd-1234-4321-aaaa-bbccddeeff00"
+        );
+        assert_eq!(normalize_amt_uuid(""), "");
+        assert_eq!(normalize_amt_uuid("   "), "");
+        assert_eq!(normalize_amt_uuid("not-a-uuid"), "not-a-uuid");
     }
 
     #[test]

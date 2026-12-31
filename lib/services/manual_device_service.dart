@@ -78,6 +78,11 @@ class ManualDeviceService {
   Future<AmtDevice> addDevice({
     required String host,
     String? registeredId,
+    String amtVersion = '',
+    String manufacturer = 'Intel',
+    String model = 'AMT Device',
+    String serialNumber = '',
+    String managementMode = 'out-of-band',
     String uuid = '',
     String macAddress = '',
     String? name,
@@ -87,6 +92,11 @@ class ManualDeviceService {
     final normalizedHost = _normalizeHost(host);
     final device = AmtDevice(
       id: registeredId ?? stableDeviceId(normalizedHost),
+      amtVersion: amtVersion,
+      manufacturer: manufacturer,
+      model: model,
+      serialNumber: serialNumber,
+      managementMode: managementMode,
       uuid: uuid,
       macAddress: macAddress,
       name: (name?.trim().isNotEmpty ?? false) ? name!.trim() : normalizedHost,
