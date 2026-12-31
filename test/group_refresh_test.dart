@@ -1,4 +1,7 @@
 import 'dart:async';
+import 'package:amt_manager/services/device_inventory.dart';
+import 'package:amt_manager/widgets/device_inventory_section.dart'
+    show inventoryProvider;
 import 'package:amt_manager/demo.dart';
 import 'package:amt_manager/services/discovery_service.dart';
 import 'package:amt_manager/services/discovery_run.dart';
@@ -179,5 +182,81 @@ void main() {
     await t.tap(find.text('Select all'));
     await t.pumpAndSettle();
     expect(find.text('Check selected (2)'), findsOneWidget);
+  });
+  testWidgets(
+      'search preserves selections and reveals hidden targets before dispatch',
+      (t) async {
+    final saved = _Saved();
+    final calls = <String>[];
+    await t.pumpWidget(ProviderScope(overrides: [
+      devicesProvider.overrideWith(() => saved),
+      capabilitiesProvider.overrideWith((ref, d) async {
+        calls.add(d.id);
+        return verified;
+      }),
+    ], child: MaterialApp(home: GroupRefreshScreen(devices: saved.rows))));
+    await t.pumpAndSettle();
+    Future<void> choose(String query) async {
+      await t.enterText(find.byType(TextField), query);
+      await t.pumpAndSettle();
+      await t.tap(find.text('Select matches'));
+      await t.pumpAndSettle();
+    }
+
+    await choose('192.0.2.1');
+    await choose('saved 3');
+    expect(find.text('Saved 1'), findsNothing);
+    expect(find.text('Check selected (2)'), findsNothing);
+    await t.tap(find.text('Review selected (2)'));
+    await t.pumpAndSettle();
+    expect(calls, isEmpty);
+    expect(find.text('Saved 1'), findsOneWidget);
+    await t.tap(find.text('Check selected (2)'));
+    await t.pumpAndSettle();
+    expect(calls, ['id-1', 'id-3']);
+  });
+
+  testWidgets(
+      'inventory distinguishes unsupported, partial and failed reads and retries only failures',
+      (t) async {
+    final saved = _Saved();
+    final calls = <String>[];
+    final good = DeviceInventory.demo('16.1');
+    await t.pumpWidget(ProviderScope(overrides: [
+      devicesProvider.overrideWith(() => saved),
+      inventoryProvider.overrideWith((ref, d) async {
+        calls.add(d.id);
+        if (calls.length > 3) return good;
+        if (d.id == 'id-3') throw StateError('private detail');
+        return DeviceInventory(
+            good.origin,
+            good.at,
+            good.hardware,
+            good.boot,
+            [],
+            d.id == 'id-1' ? 'Event log unsupported' : 'Event log read failed');
+      }),
+    ], child: MaterialApp(home: GroupRefreshScreen(devices: saved.rows))));
+    await t.pumpAndSettle();
+    for (final label in [
+      'Hardware & events',
+      'Select all',
+      'Check selected (3)'
+    ]) {
+      await t.tap(find.text(label));
+      await t.pumpAndSettle();
+    }
+    expect(calls, ['id-1', 'id-2', 'id-3']);
+    expect(find.text('1 complete · 1 partial · 1 unknown'), findsOneWidget);
+    expect(find.textContaining('private detail'), findsNothing);
+    expect(find.textContaining('Event log unsupported'), findsOneWidget);
+    await t.tap(find.text('Retry unresolved (2)'));
+    await t.pumpAndSettle();
+    expect(calls, ['id-1', 'id-2', 'id-3', 'id-2', 'id-3']);
+    expect(find.text('3 of 3 complete'), findsOneWidget);
+    await t.tap(find.text('Saved 2'));
+    await t.pumpAndSettle();
+    expect(find.textContaining('AMT firmware · 16.1'), findsOneWidget);
+    expect(find.textContaining('System boot ·'), findsOneWidget);
   });
 }
