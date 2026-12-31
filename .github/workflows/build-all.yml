@@ -45,6 +45,8 @@ jobs:
         run: bash scripts/check-inputs.sh
       - name: Test Android rate limit handling offline
         run: bash scripts/test-android-packages.sh
+      - name: Test upgrade checks without an emulator
+        run: bash scripts/test-upgrade-harness.sh
 
   bindings:
     needs: plan
@@ -591,6 +593,7 @@ jobs:
           python3 -B scripts/test-release.py
           python3 scripts/verify-release.py downloads candidate
           python3 scripts/release_sbom.py candidate
+          python3 scripts/verify-release.py --check candidate
           cd candidate
           sha256sum --check --strict SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

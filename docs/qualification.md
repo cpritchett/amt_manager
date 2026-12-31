@@ -7,12 +7,20 @@ A release can build successfully while the installed client cannot reopen its da
 | Target | Artifact and architecture | What ran | Still untested |
 | --- | --- | --- | --- |
 | macOS | Local release app, Apple silicon | Swift Package Manager build from a fresh checkout, ad hoc signature, native framework and loopback client test | Clean OS account, real keychain upgrade, notarized download |
-| Windows | [x64 ZIP](https://github.com/nlistgarten/amt_manager/actions/runs/52551966026/job/162596371240) | Runner loaded the DLL and resolved the bridge symbol | Installed launch and Credential Manager |
-| Linux | [x64 tar.xz](https://github.com/nlistgarten/amt_manager/actions/runs/52551966026/job/162596371428) | Runner loaded the shared library and resolved the bridge symbol | Desktop launch and locked Secret Service |
-| Android | [Unsigned APK](https://github.com/nlistgarten/amt_manager/actions/runs/52551966026/job/162596371387), ARM64, ARMv7, x64 | Libraries inspected in the APK and local App Bundle | Signed install, launch, restart and Keystore |
-| iOS | [Unsigned device app and simulator build](https://github.com/nlistgarten/amt_manager/actions/runs/52551966026/job/162596371360), ARM64 | Embedded framework platform checked on both | Installed launch, upgrade and Keychain |
+| Windows | [x64 ZIP and preview installer](https://github.com/nlistgarten/amt_manager/actions/runs/52850694347/job/163607354120) | Hosted runner installed, replaced and removed the preview. Separate checks launched the unpacked app, reopened SQLite and tested native credential storage across processes. | Signed installer, real user upgrade and locked credentials |
+| Linux | [x64 tar.xz](https://github.com/nlistgarten/amt_manager/actions/runs/52850694347/job/163607354299) | Portable replacement and rollback, desktop launch, missing-core fallback, SQLite and a temporary Secret Service outage | Interactive keyring unlock and distribution-specific upgrades |
+| Android | [Unsigned APK and App Bundle](https://github.com/nlistgarten/amt_manager/actions/runs/52850694347/job/163607354132), ARM64, ARMv7, x64 | CI inspected packaged libraries. A separate ARM64 emulator ran the debug upgrade below. | Distribution signatures, physical device and hardware-backed key prompts |
+| iOS | [Unsigned device and simulator builds](https://github.com/nlistgarten/amt_manager/actions/runs/52850694347/job/163607354117), ARM64 | CI checked the framework platform. A separate ARM64 simulator ran the debug upgrade below. | Owner-signed device install, entitlements and upgrade |
 
-The linked builds are from [#30](https://github.com/nlistgarten/amt_manager/pull/30) at `3f411e4`. Those desktop artifacts predate the SQLite initialization fix. The local tests below exercise the Windows and Linux **code paths** with a temporary database and simulated secure storage. They cannot certify the corresponding operating systems.
+The linked jobs ran on upstream commit `c3b14db`. The mobile upgrade checks used disposable profiles on Android 36.1 and iOS 26.5. Both passed first launch, cold restart, replacement, credential key rotation and a second cold restart from `d828f16` to `c3b14db`. Both revisions use schema version 1.
+
+### Test upgrades across revisions
+
+Run **Actions → Cross-revision upgrades → Run workflow** on a trusted branch with the pinned baseline in its history. This builds the earlier commit and the candidate on fresh hosted runners. It does not publish packages or need distribution keys. Changes to the desktop upgrade tests also run the two desktop jobs on pull requests. Mobile emulator and simulator jobs run only on manual dispatch.
+
+- Windows compares installed files with each source bundle, checks the profile across copies of both installations, reinstalls the earlier binaries and checks removal. The preview installer uses separate test labels because both source versions are 0.0.1.
+- Linux keeps the previous bundle active if Rust or SQLite is missing. It also launches both bundles and checks the profile and relay fallback.
+- Rollback here restores application files. To recover data after a schema change, restore a compatible [profile backup](credential-recovery.md).
 
 ### Verify packaged SQLite
 
@@ -116,20 +124,16 @@ A response acknowledging a power command does not prove the transition occurred.
 
 ### Upgrade an encrypted mobile profile
 
-After preparing the native artifacts and SDK as above, run
-`bash scripts/test-mobile-upgrade.sh android` or
-`bash scripts/test-mobile-upgrade.sh ios`. On Android use an ARM64 emulator,
-or set `ANDROID_TARGET=android-x64` with the matching x86_64 system image and
-native library. Run from a clean disposable checkout.
+For a local cross-revision check, use a disposable full clone, the [build prerequisites](build.md) and a trusted ancestor containing the compatible profile probe. Run one platform at a time. On the default ARM64 targets, install `aarch64-linux-android` or `aarch64-apple-ios-sim` with rustup. Android also requires cargo-ndk, SDK build tools 36.1.0 and the emulator image above.
 
-This builds the same sources twice with test build numbers 41 and 42 and
-distinct probe behavior. Build 41 saves a fictional credential through the
-real storage service and reopens it after a cold restart. Build 42 must
-decrypt it before rotating the credential key, verify the result, then
-reopen it on the next launch. A missing marker, unexpected row or missing
-key fails the drill. Only the probe opts in. Production launches never
-trigger a rotation through this path.
+```sh
+git worktree add --detach ../amt-previous d828f16fb2c565ce712e562f9f677fa7def043aa
+bash scripts/test-mobile-upgrade.sh android ../amt-previous
+# Or, on a Mac with the matching simulator runtime
+bash scripts/test-mobile-upgrade.sh ios ../amt-previous
+git worktree remove ../amt-previous
+```
 
-This exercises replacement and the transition to a new key slot on schema
-version 1. It does not establish compatibility with historical application
-schemas, hardware key prompts or production distribution signatures.
+Each checkout resolves locked dependencies and builds its own Rust library. The script checks package identity and build numbers before installation. Build 41 saves a fictional credential through the real storage service and reopens it after a cold restart. Build 42 must decrypt it before rotating the key, verify the result and reopen it on the next launch. A missing marker, unexpected row or missing key fails the check. Only the debug probe opts in.
+
+On x64 Android, set `ANDROID_TARGET=android-x64` with a matching `AMT_SYSTEM_IMAGE` and Rust target. To check two builds of the same sources instead, prepare native libraries and Flutter dependencies first and omit the earlier checkout argument. Neither mode tests distribution signatures or proves that future database migrations will work.
