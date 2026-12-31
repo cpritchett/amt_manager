@@ -413,10 +413,9 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
                 });
                 try {
                   if (attach) {
-                    final session = await _iderService
+                    await _iderService
                         .attachIso(target, path.trim())
                         .timeout(const Duration(seconds: 30));
-                    await store.setConfig(key, session.sessionId);
                   } else {
                     final session = await store.getConfig(key);
                     if (session == null || session.isEmpty) {

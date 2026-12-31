@@ -537,38 +537,58 @@ class AmtService {
       .replaceAll('"', '&quot;');
 }
 
+/// Public bridge entry points for native media operations.
+class NativeMedia {
+  final start = startIderSession;
+  final stop = endIderSession;
+}
+
 /// IDER (IDE Redirection) operations — attach/detach ISO images.
 ///
-/// Prefers the relay server when one is configured (works on all platforms,
-/// including mobile); falls back to the native Rust core for direct
-/// desktop connections.
+/// Desktop devices are local to the native core. A relay only knows devices
+/// registered through that relay. Never replay a failed mount on another route.
 class IderService {
-  final _storage = StorageService();
+  IderService(
+      {StorageService? storage,
+      RelayTrust? relay,
+      NativeMedia? Function()? native})
+      : _storage = storage ?? StorageService(),
+        _relay = relay ?? RelayTrust.instance,
+        _native = native ?? _availableCore;
 
-  /// Attach an ISO image to [device] via IDER.
-  ///
-  /// [isoPath] may be a URL the device can fetch directly (recommended) or
-  /// a local path shared with the device. Returns the created session.
+  final StorageService _storage;
+  final RelayTrust _relay;
+  final NativeMedia? Function() _native;
+
+  static NativeMedia? _availableCore() =>
+      RustLib.instance.initialized ? NativeMedia() : null;
+
+  Future<String> _endpoint() async {
+    final url = await _storage.getRelayServerUrl();
+    if (url == null || url.isEmpty) throw Failure.relay;
+    return url;
+  }
+
   Future<IderSession> attachIso(AmtDevice device, String isoPath) async {
-    // Prefer the relay path: it holds device credentials and works on every
-    // platform, including mobile where the native FFI library is absent.
-    final relayUrl = await _storage.getRelayServerUrl();
-    if (relayUrl != null && relayUrl.isNotEmpty) {
-      return _attachViaRelay(device, isoPath, relayUrl);
-    }
-    if (!RustLib.instance.initialized) {
-      throw Exception(
-        'IDER requires either a configured relay server or the native '
-        'Rust core; neither is available',
-      );
-    }
+    final core = _native();
+    final url = core == null ? await _endpoint() : null;
+    final session = core == null
+        ? await _attachViaRelay(device, isoPath, url!)
+        : await _attachDirect(core, device, isoPath);
+    await _storage.setConfig('ider_session_${device.id}',
+        jsonEncode({'sessionId': session.sessionId, 'relay': url}));
+    return session;
+  }
+
+  Future<IderSession> _attachDirect(
+      NativeMedia core, AmtDevice device, String isoPath) async {
     final pin = await verifiedDevicePin(_storage, device);
     final password = await _storage.getPassword(device.id);
     if (password == null) {
       throw Exception('No credentials found for device ${device.name}');
     }
     final credential = await _storage.getCredential(device.id);
-    return startIderSession(
+    return core.start(
       certificatePin: pin,
       useTls: device.useTls,
       deviceId: device.id,
@@ -581,17 +601,21 @@ class IderService {
   }
 
   /// Detach previously attached IDER media for [device].
-  Future<void> detachIso(AmtDevice device, String sessionId) async {
-    final relayUrl = await _storage.getRelayServerUrl();
-    if (relayUrl != null && relayUrl.isNotEmpty) {
-      await _detachViaRelay(device, sessionId, relayUrl);
+  Future<void> detachIso(AmtDevice device, String saved) async {
+    // Older versions saved just the session ID.
+    final record = saved.startsWith('{')
+        ? jsonDecode(saved) as Map<String, dynamic>
+        : null;
+    final sessionId = record == null ? saved : record['sessionId'] as String;
+    final core = _native();
+    if (record == null ? core == null : record['relay'] != null) {
+      final url = await _endpoint();
+      if (record != null && record['relay'] != url) throw Failure.relay;
+      await _detachViaRelay(device, sessionId, url);
       return;
     }
-    if (!RustLib.instance.initialized) {
-      throw Exception(
-        'IDER requires either a configured relay server or the native '
-        'Rust core; neither is available',
-      );
+    if (core == null) {
+      throw StateError('The native media session is unavailable.');
     }
     final pin = await verifiedDevicePin(_storage, device);
     final password = await _storage.getPassword(device.id);
@@ -599,7 +623,7 @@ class IderService {
       throw Exception('No credentials found for device ${device.name}');
     }
     final credential = await _storage.getCredential(device.id);
-    await endIderSession(
+    await core.stop(
       certificatePin: pin,
       useTls: device.useTls,
       host: device.ipAddress,
@@ -615,7 +639,7 @@ class IderService {
     String isoPath,
     String relayUrl,
   ) async {
-    final client = await RelayTrust.instance.clientFor(relayUrl);
+    final client = await _relay.clientFor(relayUrl);
     try {
       final response = await client
           .post(
@@ -645,7 +669,7 @@ class IderService {
     String sessionId,
     String relayUrl,
   ) async {
-    final client = await RelayTrust.instance.clientFor(relayUrl);
+    final client = await _relay.clientFor(relayUrl);
     try {
       final uri = Uri.parse('$relayUrl/api/ider/stop')
           .replace(queryParameters: {'deviceId': device.id});
