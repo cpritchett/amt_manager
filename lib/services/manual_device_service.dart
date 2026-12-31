@@ -78,6 +78,8 @@ class ManualDeviceService {
   Future<AmtDevice> addDevice({
     required String host,
     String? registeredId,
+    String uuid = '',
+    String macAddress = '',
     String? name,
     int httpsPort = 16993,
     bool useTls = true,
@@ -85,6 +87,8 @@ class ManualDeviceService {
     final normalizedHost = _normalizeHost(host);
     final device = AmtDevice(
       id: registeredId ?? stableDeviceId(normalizedHost),
+      uuid: uuid,
+      macAddress: macAddress,
       name: (name?.trim().isNotEmpty ?? false) ? name!.trim() : normalizedHost,
       ipAddress: normalizedHost,
       httpPort: useTls ? 16992 : httpsPort,

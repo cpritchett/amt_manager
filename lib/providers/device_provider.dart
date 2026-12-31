@@ -237,6 +237,8 @@ class DevicesNotifier extends Notifier<DevicesState> {
   Future<AmtDevice> addManualDevice({
     required String host,
     String? registeredId,
+    String uuid = '',
+    String macAddress = '',
     String? name,
     int httpsPort = 16993,
     bool useTls = true,
@@ -246,6 +248,8 @@ class DevicesNotifier extends Notifier<DevicesState> {
     if (error != null) throw Exception(error);
     final device = await _manualDevices.addDevice(
       registeredId: registeredId,
+      uuid: uuid,
+      macAddress: macAddress,
       host: host,
       name: name,
       httpsPort: httpsPort,

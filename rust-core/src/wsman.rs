@@ -1292,13 +1292,14 @@ pub async fn test_device_connection(
         id: if info.uuid.is_empty() {
             Uuid::new_v4().to_string()
         } else {
-            info.uuid
+            info.uuid.clone()
         },
         host: host.to_string(),
         port: resolved_port,
         version: info.version,
         mode: normalize_mode(&info.mode),
         status: normalize_status(&info.status),
+        uuid: info.uuid,
         mac_address: info.mac_address,
         serial_number: info.serial_number,
         manufacturer: info.manufacturer,

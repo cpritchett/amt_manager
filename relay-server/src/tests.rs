@@ -1863,7 +1863,8 @@ async fn add_device_resolves_port_zero_before_pin_guard_and_preserves_http_port(
         version: "16.1".into(),
         mode: "Out-of-band".into(),
         status: "Online".into(),
-        mac_address: String::new(),
+        uuid: "aabbccdd-1234-4321-aaaa-bbccddeeff00".into(),
+        mac_address: "02:00:00:00:00:01".into(),
         serial_number: String::new(),
         manufacturer: "Intel".into(),
         model: "AMT".into(),
@@ -1871,6 +1872,10 @@ async fn add_device_resolves_port_zero_before_pin_guard_and_preserves_http_port(
         cert_fingerprint: String::new(),
         has_credentials: true,
     };
+    let json = serde_json::to_value(DeviceInfo::from_core(&fake_core)).unwrap();
+    assert_eq!(json["id"], "core-id");
+    assert_eq!(json["uuid"], fake_core.uuid);
+    assert_eq!(json["macAddress"], fake_core.mac_address);
     let plain_16993 = build_device_record(&fake_core, "amt.lab.local", false);
     assert!(!plain_16993.use_tls);
     assert_eq!(plain_16993.http_port, 16993);

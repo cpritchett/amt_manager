@@ -13,6 +13,7 @@ class AmtDevice {
   final String model;
   final String serialNumber;
   final String uuid;
+  final String macAddress;
   final bool isOnline;
   final String managementMode;
   final List<String> tags;
@@ -40,6 +41,7 @@ class AmtDevice {
     this.model = 'AMT Device',
     this.serialNumber = '',
     this.uuid = '',
+    this.macAddress = '',
     this.isOnline = false,
     this.managementMode = 'out-of-band',
     this.tags = const [],
@@ -50,6 +52,10 @@ class AmtDevice {
 
   /// Create from JSON (discovery response or stored data)
   factory AmtDevice.fromJson(Map<String, dynamic> json) {
+    // Older relays placed the MAC address in the UUID field.
+    final uuid = json['uuid'] as String? ?? '';
+    final legacyMac =
+        RegExp(r'^(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}$').hasMatch(uuid);
     return AmtDevice(
       id: json['id'] as String? ?? '',
       name:
@@ -63,7 +69,8 @@ class AmtDevice {
       manufacturer: json['manufacturer'] as String? ?? 'Intel',
       model: json['model'] as String? ?? 'AMT Device',
       serialNumber: json['serialNumber'] as String? ?? '',
-      uuid: json['uuid'] as String? ?? '',
+      uuid: legacyMac ? '' : uuid,
+      macAddress: json['macAddress'] as String? ?? (legacyMac ? uuid : ''),
       isOnline: json['isOnline'] as bool? ?? false,
       managementMode: json['managementMode'] as String? ?? 'out-of-band',
       tags:
@@ -91,6 +98,7 @@ class AmtDevice {
       'model': model,
       'serialNumber': serialNumber,
       'uuid': uuid,
+      'macAddress': macAddress,
       'isOnline': isOnline,
       'managementMode': managementMode,
       'tags': tags,
@@ -112,6 +120,7 @@ class AmtDevice {
     String? model,
     String? serialNumber,
     String? uuid,
+    String? macAddress,
     bool? isOnline,
     String? managementMode,
     List<String>? tags,
@@ -131,6 +140,7 @@ class AmtDevice {
       model: model ?? this.model,
       serialNumber: serialNumber ?? this.serialNumber,
       uuid: uuid ?? this.uuid,
+      macAddress: macAddress ?? this.macAddress,
       isOnline: isOnline ?? this.isOnline,
       managementMode: managementMode ?? this.managementMode,
       tags: tags ?? this.tags,

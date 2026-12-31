@@ -460,6 +460,9 @@ class DeviceInfo {
   final String version;
   final String mode;
   final String status;
+
+  /// Firmware identity, empty when discovery did not report it.
+  final String uuid;
   final String macAddress;
   final String serialNumber;
   final String manufacturer;
@@ -477,6 +480,7 @@ class DeviceInfo {
     required this.version,
     required this.mode,
     required this.status,
+    required this.uuid,
     required this.macAddress,
     required this.serialNumber,
     required this.manufacturer,
@@ -494,6 +498,7 @@ class DeviceInfo {
       version.hashCode ^
       mode.hashCode ^
       status.hashCode ^
+      uuid.hashCode ^
       macAddress.hashCode ^
       serialNumber.hashCode ^
       manufacturer.hashCode ^
@@ -513,6 +518,7 @@ class DeviceInfo {
           version == other.version &&
           mode == other.mode &&
           status == other.status &&
+          uuid == other.uuid &&
           macAddress == other.macAddress &&
           serialNumber == other.serialNumber &&
           manufacturer == other.manufacturer &&

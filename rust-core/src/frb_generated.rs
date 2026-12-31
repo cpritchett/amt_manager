@@ -1424,6 +1424,7 @@ impl SseDecode for crate::api::DeviceInfo {
         let mut var_version = <String>::sse_decode(deserializer);
         let mut var_mode = <String>::sse_decode(deserializer);
         let mut var_status = <String>::sse_decode(deserializer);
+        let mut var_uuid = <String>::sse_decode(deserializer);
         let mut var_macAddress = <String>::sse_decode(deserializer);
         let mut var_serialNumber = <String>::sse_decode(deserializer);
         let mut var_manufacturer = <String>::sse_decode(deserializer);
@@ -1438,6 +1439,7 @@ impl SseDecode for crate::api::DeviceInfo {
             version: var_version,
             mode: var_mode,
             status: var_status,
+            uuid: var_uuid,
             mac_address: var_macAddress,
             serial_number: var_serialNumber,
             manufacturer: var_manufacturer,
@@ -1831,6 +1833,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::DeviceInfo {
             self.version.into_into_dart().into_dart(),
             self.mode.into_into_dart().into_dart(),
             self.status.into_into_dart().into_dart(),
+            self.uuid.into_into_dart().into_dart(),
             self.mac_address.into_into_dart().into_dart(),
             self.serial_number.into_into_dart().into_dart(),
             self.manufacturer.into_into_dart().into_dart(),
@@ -2002,6 +2005,7 @@ impl SseEncode for crate::api::DeviceInfo {
         <String>::sse_encode(self.version, serializer);
         <String>::sse_encode(self.mode, serializer);
         <String>::sse_encode(self.status, serializer);
+        <String>::sse_encode(self.uuid, serializer);
         <String>::sse_encode(self.mac_address, serializer);
         <String>::sse_encode(self.serial_number, serializer);
         <String>::sse_encode(self.manufacturer, serializer);

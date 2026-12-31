@@ -860,10 +860,10 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
         dialogState(() => connecting = true);
         final service = AmtService();
         final storage = StorageService();
-        Future<void> validate() =>
+        Future<AmtDevice> validate() =>
             service.validateCredentials(temporaryDevice, username, password);
         try {
-          await validate();
+          temporaryDevice = await validate();
         } on CertificatePinRequiredException catch (pinError) {
           if (isCancelled() || !context.mounted) return;
           final confirmed = await _promptCertificatePin(context, pinError);
@@ -872,25 +872,27 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
             dialogState(() => connecting = false);
             return;
           }
-          await validate();
+          temporaryDevice = await validate();
         }
         if (isCancelled() || !context.mounted) return;
 
         // After verification the write cannot be cancelled partway through.
         dialogState(() => saving = true);
-        final registeredId =
+        final registered =
             await service.registerDevice(temporaryDevice, username, password);
         if (!context.mounted) return;
         final AmtDevice device;
-        if (existingDevice != null && existingDevice.id == registeredId) {
+        if (existingDevice != null && existingDevice.id == registered.id) {
           // Update the existing entry in place so its position and any
           // stored pin are preserved.
           device = await ref.read(devicesProvider.notifier).updateDevice(
-                temporaryDevice.copyWith(id: existingDevice.id),
+                registered,
               );
         } else {
           device = await ref.read(devicesProvider.notifier).addManualDevice(
-                registeredId: registeredId,
+                registeredId: registered.id,
+                uuid: registered.uuid,
+                macAddress: registered.macAddress,
                 host: host,
                 name: nameController.text,
                 httpsPort: port,
