@@ -39,8 +39,9 @@ class WsmanConsent implements KvmConsent {
   final void Function() _close;
 
   XmlElement _result(String? xml, String expected) {
-    if (xml == null || xml.length > 1024 * 1024)
+    if (xml == null || xml.length > 1024 * 1024) {
       throw ConsentFailure.unavailable;
+    }
     const soap = 'http://www.w3.org/2003/05/soap-envelope';
     try {
       final root = XmlDocument.parse(xml).rootElement;
