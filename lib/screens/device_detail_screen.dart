@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../providers/inventory_cache.dart';
 import '../widgets/device_inventory_section.dart';
 import '../models/capabilities.dart';
 import '../models/device.dart';
@@ -176,6 +177,7 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
                       await showCertificateDialog(context, device: device);
                   if (changed && mounted) {
                     ref.invalidate(capabilitiesProvider(device));
+                    ref.read(inventoryCacheProvider).forget(device.id);
                     ref.invalidate(inventoryProvider(device));
                     _showMessage('Certificate pin updated for ${device.name}');
                   }
@@ -504,6 +506,7 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
         context: context, builder: (_) => CredentialDialog(target: target));
     if (result != null && mounted) {
       ref.invalidate(capabilitiesProvider(target));
+      ref.read(inventoryCacheProvider).forget(target.id);
       ref.invalidate(inventoryProvider(target));
       _showMessage(result);
     }

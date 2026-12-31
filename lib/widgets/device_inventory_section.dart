@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../providers/inventory_cache.dart';
 import '../models/device.dart';
 import '../providers/capability_provider.dart';
 import '../providers/device_provider.dart';
@@ -41,7 +42,16 @@ class DeviceInventorySection extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final provider = inventoryProvider(device);
     final state = ref.watch(provider);
-    final snapshot = state.value;
+    final cache = ref.watch(inventoryCacheProvider);
+    final demo = ref.watch(demoModeProvider);
+    ref.listen(provider, (_, next) {
+      if (next.hasValue && !next.isLoading && !next.hasError) {
+        cache.remember(device, next.requireValue, demo: demo);
+      }
+    });
+    final snapshot = state.isLoading || state.hasError
+        ? cache.lookup(device, demo: demo)
+        : state.value;
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     void refresh() => ref.invalidate(provider);
@@ -68,6 +78,10 @@ class DeviceInventorySection extends ConsumerWidget {
                 ?.copyWith(color: colors.onSurfaceVariant),
           ),
         const SizedBox(height: 16),
+        if (state.isLoading && snapshot != null)
+          const Padding(
+              padding: EdgeInsets.only(bottom: 8),
+              child: Text('Updating hardware and events…')),
         if (state.isLoading)
           const LinearProgressIndicator(
               semanticsLabel: 'Reading device inventory'),

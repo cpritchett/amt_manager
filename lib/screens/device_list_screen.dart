@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'group_refresh_screen.dart';
+import '../providers/inventory_cache.dart';
 import '../providers/admin_preview.dart';
 import '../models/capabilities.dart';
 import '../models/credential.dart';
@@ -99,7 +100,8 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
       device: error.device,
       observedFingerprint: error.observedFingerprint,
     );
-    if (!changed) return false;
+    if (!changed || !mounted) return false;
+    ref.read(inventoryCacheProvider).forget(error.device.id);
 
     // The operator may have pinned or unpinned in the dialog; check whether
     // a pin now exists so the connection can be retried.
