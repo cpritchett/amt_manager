@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import '../providers/inventory_cache.dart';
 import '../bridge/frb_generated.dart';
 import '../providers/storage_provider.dart';
 import '../widgets/support_report.dart';
@@ -79,6 +80,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     });
     final storage = ref.read(storageProvider);
     try {
+      ref.invalidate(inventoryCacheProvider);
       if (url.isEmpty) {
         await storage.deleteConfig('relay_server_url');
       } else {
@@ -126,11 +128,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final storage = ref.read(storageProvider);
     try {
       if (relay) {
+        ref.invalidate(inventoryCacheProvider);
         await storage.deleteRelayPin(id);
         final pins = await storage.getRelayPins();
         if (mounted) setState(() => _relayPins = pins);
         return;
       }
+      ref.read(inventoryCacheProvider).forget(id);
       await storage.deleteDevicePin(id);
       final pins = await storage.getDevicePins();
       if (mounted) setState(() => _devicePins = pins);

@@ -2,7 +2,9 @@
 
 Open a device and scroll below **Device information** to **Hardware & events**. The read-only sections load on the same page. Use **Refresh inventory** to repeat the reads. In the offline demo, open Atlas and choose **Severity 8** to isolate the temperature event. All demo values are synthetic.
 
-The inventory uses the existing direct or HTTPS relay connection. Approve the device or relay certificate and configure credentials first. Use matching app and relay versions for event log selectors. The app shows the transport and local refresh time. Returning to the list drops the snapshot. A failed refresh can leave an older reading on screen with a warning.
+The inventory uses the existing direct or HTTPS relay connection. Approve the device or relay certificate and configure credentials first. Use matching app and relay versions for event log selectors. The app shows the transport and local refresh time. When you reopen a device, the app shows its last successful reading while it requests new data. If the request fails, the original timestamp and a warning stay visible. Select **Try again** to refresh.
+
+The app keeps up to 32 snapshots in memory. Closing the app clears them. Removing a device or changing its credentials or certificate pin clears its snapshot. Saving relay settings clears the cache. The demo and live devices use separate entries.
 
 ## Reading the results
 

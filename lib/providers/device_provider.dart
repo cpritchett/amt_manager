@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'inventory_cache.dart';
 import '../models/device.dart';
 import '../services/amt_service.dart';
 import '../services/discovery_service.dart';
@@ -224,6 +225,7 @@ class DevicesNotifier extends Notifier<DevicesState> {
     final editable = device.copyWith(isManual: true, tags: tags);
     await _manualDevices.updateDevice(editable);
     if (!ref.mounted) return editable;
+    ref.read(inventoryCacheProvider).forget(device.id);
     final devices = state.devices
         .map((existing) => existing.id == device.id ? editable : existing)
         .toList();
@@ -309,6 +311,7 @@ class DevicesNotifier extends Notifier<DevicesState> {
   /// persistent storage. Discovered IDs stay hidden across later scans.
   Future<void> removeDevice(String deviceId) async {
     discardScan();
+    ref.read(inventoryCacheProvider).forget(deviceId);
     _removedDuringLoad?.add(deviceId);
     final known = state.devices.where((d) => d.id == deviceId).firstOrNull;
     final updated = state.devices.where((d) => d.id != deviceId).toList();
