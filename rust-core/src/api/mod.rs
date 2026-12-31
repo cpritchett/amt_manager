@@ -24,6 +24,8 @@ pub struct DeviceInfo {
     pub version: String,
     pub mode: String,   // "Out-of-band", "In-band"
     pub status: String, // "Locked", "Unlocked", "Not configured"
+    /// Firmware identity, empty when discovery did not report it.
+    pub uuid: String,
     pub mac_address: String,
     pub serial_number: String,
     pub manufacturer: String,

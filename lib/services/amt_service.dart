@@ -145,9 +145,9 @@ class AmtService {
 
   /// Enroll only after the add dialog commits. Use the relay's assigned ID
   /// for subsequent requests instead of guessing it from the local hostname.
-  Future<String> registerDevice(
+  Future<AmtDevice> registerDevice(
       AmtDevice device, String username, String password) async {
-    if (RustLib.instance.initialized) return device.id;
+    if (RustLib.instance.initialized) return device;
     final result = await _checkViaRelay(
         await _endpoint(), device, username, password,
         register: true);
@@ -158,11 +158,14 @@ class AmtService {
       if (pin == null) throw Failure.trust;
       await _storage.setDevicePin(id, pin);
     }
-    return id;
+    final registered =
+        AmtDevice.fromJson(result['device'] as Map<String, dynamic>);
+    return device.copyWith(
+        id: id, uuid: registered.uuid, macAddress: registered.macAddress);
   }
 
   /// Test credentials without changing stored credentials or device records.
-  Future<void> validateCredentials(
+  Future<AmtDevice> validateCredentials(
     AmtDevice device,
     String username,
     String password,
@@ -175,16 +178,17 @@ class AmtService {
     }
 
     if (RustLib.instance.initialized) {
-      await testConnection(
+      final info = await testConnection(
           host: device.ipAddress,
           port: device.managementPort,
           username: username.trim(),
           password: password,
           useTls: device.useTls,
           certificatePin: await _approvedPin(device, null));
-      return;
+      return device.copyWith(uuid: info.uuid, macAddress: info.macAddress);
     }
     await _checkViaRelay(await _endpoint(), device, username, password);
+    return device;
   }
 
   /// Connect to an AMT device and verify connectivity.

@@ -56,7 +56,8 @@ class _Trust extends Fake implements RelayTrust {
         return http.Response(jsonEncode({'fingerprint': fingerprint}), 200);
       }
       return http.Response(
-          '{"status":"ok","device":{"id":"registered"}}', status);
+          '{"status":"ok","device":{"id":"registered","uuid":"aabbccdd-1234-4321-aaaa-bbccddeeff00","macAddress":"02:00:00:00:00:01"}}',
+          status);
     }, () => closed++);
   }
 }
@@ -105,8 +106,10 @@ void main() {
         await service.connect(device,
             overrideUsername: 'operator', overridePassword: 'typed'),
         isTrue);
-    expect(await service.registerDevice(device, 'operator', 'typed'),
-        'registered');
+    final saved = await service.registerDevice(device, 'operator', 'typed');
+    expect(saved.id, 'registered');
+    expect(saved.uuid, 'aabbccdd-1234-4321-aaaa-bbccddeeff00');
+    expect(saved.macAddress, '02:00:00:00:00:01');
     expect(store.pins['registered'], store.pins[device.id]);
     expect(trust.requests.map((r) => r.url.path), [
       '/api/devices/certificate',

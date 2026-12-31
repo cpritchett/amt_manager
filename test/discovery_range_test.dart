@@ -99,7 +99,8 @@ void main() {
       };
 
       cases.forEach((input, expected) {
-        expect(DiscoveryService.validateScanRange(input), isNull, reason: input);
+        expect(DiscoveryService.validateScanRange(input), isNull,
+            reason: input);
         final canonical = DiscoveryService.canonicalizeScanRange(input);
         expect(canonical, expected, reason: input);
         expect(DiscoveryService.canonicalizeScanRange(canonical!), expected);
@@ -114,7 +115,8 @@ void main() {
       };
 
       cases.forEach((input, expected) {
-        expect(DiscoveryService.validateScanRange(input), isNull, reason: input);
+        expect(DiscoveryService.validateScanRange(input), isNull,
+            reason: input);
         final canonical = DiscoveryService.canonicalizeScanRange(input);
         expect(canonical, expected, reason: input);
         expect(DiscoveryService.canonicalizeScanRange(canonical!), expected);
@@ -137,7 +139,8 @@ void main() {
       };
 
       cases.forEach((input, expected) {
-        expect(DiscoveryService.validateScanRange(input), isNull, reason: input);
+        expect(DiscoveryService.validateScanRange(input), isNull,
+            reason: input);
         final canonical = DiscoveryService.canonicalizeScanRange(input);
         expect(canonical, expected, reason: input);
         expect(DiscoveryService.canonicalizeScanRange(canonical!), expected);
@@ -190,8 +193,7 @@ void main() {
           client = _TrackingMockClient((request) async {
             if (request.method == 'POST' &&
                 request.url.path == '/api/discover') {
-              final decoded =
-                  jsonDecode(request.body) as Map<String, dynamic>;
+              final decoded = jsonDecode(request.body) as Map<String, dynamic>;
               sentRange = decoded['range'];
               return http.Response(
                 jsonEncode({'status': 'ok', 'count': 1}),
@@ -213,7 +215,8 @@ void main() {
                       'manufacturer': 'Intel',
                       'model': 'AMT Device',
                       'serialNumber': '',
-                      'uuid': '',
+                      'uuid': 'aabbccdd-1234-4321-aaaa-bbccddeeff00',
+                      'macAddress': '02:00:00:00:00:01',
                       'isOnline': true,
                       'managementMode': 'out-of-band',
                       'tags': <String>[],
@@ -234,6 +237,8 @@ void main() {
       final devices = await service.discover(range: input, relay: relayUrl);
       expect(devices, hasLength(1));
       expect(devices.single.ipAddress, '192.0.2.10');
+      expect(devices.single.uuid, 'aabbccdd-1234-4321-aaaa-bbccddeeff00');
+      expect(devices.single.macAddress, '02:00:00:00:00:01');
       expect(client.closed, isTrue);
       return sentRange;
     }
@@ -289,7 +294,8 @@ void main() {
       }
     });
 
-    test('malformed JSON from /api/devices throws Failure.relay and closes client',
+    test(
+        'malformed JSON from /api/devices throws Failure.relay and closes client',
         () async {
       late _TrackingMockClient client;
       final service = DiscoveryService.forTest(
@@ -312,7 +318,8 @@ void main() {
       expect(client.closed, isTrue);
     });
 
-    test('mismatched or null relay URL throws Failure.relay without client call',
+    test(
+        'mismatched or null relay URL throws Failure.relay without client call',
         () async {
       var clientCalls = 0;
       final service = DiscoveryService.forTest(
@@ -346,7 +353,8 @@ void main() {
       version: '16.1',
       mode: 'Out-of-band',
       status: 'Locked',
-      macAddress: '',
+      uuid: 'aabbccdd-1234-4321-aaaa-bbccddeeff00',
+      macAddress: '02:00:00:00:00:01',
       serialNumber: '',
       manufacturer: 'Intel',
       model: 'AMT Device',
@@ -377,6 +385,9 @@ void main() {
         final devices = await service.discover(range: input, relay: null);
         expect(devices, hasLength(1));
         expect(devices.single.ipAddress, '192.0.2.20');
+        expect(devices.single.id, sampleDevice.id);
+        expect(devices.single.uuid, sampleDevice.uuid);
+        expect(devices.single.macAddress, sampleDevice.macAddress);
       }
 
       expect(seenRanges, [
