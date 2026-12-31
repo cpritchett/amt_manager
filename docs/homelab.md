@@ -31,9 +31,11 @@ Removing a manually saved device deletes its saved entry. A future scan can find
 
 ## Check a group
 
-Choose **Check devices** to see saved machines in the current filtered view. The offline demo includes all matching samples. Select up to 32 and review their addresses, ports and transport before choosing **Check selected**. Further filter changes cannot add targets. The app skips removed or replaced records, including edits made while a read is running.
+Choose **Check devices** to see saved machines in the current filtered view. The offline demo includes all matching samples. Select up to 32 and review their addresses, ports and transport before choosing **Check selected**. Search by name, address or tag to narrow the list. **Select matches** and **Clear matches** only affect the current search. If the search hides selected devices, **Review selected** clears the search without contacting any devices. Check the full selection before starting. The app skips removed or replaced records, including edits made while a read is running.
 
-The app refreshes the management profile and KVM state one machine at a time using existing credential and trust checks. No power or configuration commands are available here. **No KVM** is a verified restriction. **Unknown** may mean an offline controller, missing access or incomplete firmware responses. **Cancel remaining** stops new checks. The check in progress may still finish. **Retry unresolved** checks only unknown or cancelled rows still in the inventory.
+Choose **Profile & KVM** to refresh management and console availability or **Hardware & events** to read inventory, boot settings and recent events. Expand a result to see the readings. **Complete** means the check finished. A device can report an unsupported feature or omit a field. **Partial** means some reads failed.
+
+The app checks one machine at a time using existing credential and trust checks. No power or configuration commands are available here. **No KVM** is a verified restriction. **Unknown** may mean an offline controller, missing access or incomplete firmware responses. **Cancel remaining** stops new checks. The check in progress may still finish. **Retry unresolved** checks only partial, unknown or cancelled rows still in the inventory.
 
 ## Review discovery
 
