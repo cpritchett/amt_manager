@@ -1190,12 +1190,11 @@ impl AmtWsmanClient {
 
         if let Some(auth) = authorization {
             if !self.use_tls {
+                // Static message only: no host, user, or credential data may
+                // reach the log file.
                 log::warn!(
-                    "Sending Digest credentials for {} to {}:{} over cleartext HTTP; \
-                     consider enabling TLS on the AMT device",
-                    self.username,
-                    self.host,
-                    self.port
+                    "Sending Digest credentials over cleartext HTTP; \
+                     consider enabling TLS on the AMT device"
                 );
             }
             builder = builder.header(AUTHORIZATION, auth);

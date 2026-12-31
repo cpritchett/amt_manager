@@ -1137,6 +1137,19 @@ mod tests {
 
     /// Run the full handshake against a scripted fake device and verify the
     /// exact byte exchange on both sides.
+    /// Split a u8-length-prefixed field blob into its string fields.
+    fn parse_fields(body: &[u8]) -> Vec<String> {
+        let mut fields = Vec::new();
+        let mut i = 0;
+        while i < body.len() {
+            let len = body[i] as usize;
+            i += 1;
+            fields.push(String::from_utf8_lossy(&body[i..i + len]).to_string());
+            i += len;
+        }
+        fields
+    }
+
     #[tokio::test]
     async fn handshake_completes_against_fake_device() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1144,9 +1157,11 @@ mod tests {
         // Shared between the fake device and the client so both sides digest
         // the same credential without either one hard-coding it.
         let password = random_hex(12);
+        let nonce = random_hex(16);
 
         let server = tokio::spawn({
             let password = password.clone();
+            let nonce = nonce.clone();
             async move {
                 let (mut stream, _) = listener.accept().await.unwrap();
 
@@ -1179,7 +1194,7 @@ mod tests {
                 let q_total = u32::from_le_bytes([req[5], req[6], req[7], req[8]]) as usize;
                 let _q_body = read_exact_n(&mut stream, q_total).await;
                 let mut challenge = field(b"AMT realm");
-                challenge.extend_from_slice(&field(b"deadbeefnonce"));
+                challenge.extend_from_slice(&field(nonce.as_bytes()));
                 challenge.extend_from_slice(&field(b"auth"));
                 stream
                     .write_all(&auth_reply(1, AUTH_METHOD_DIGEST_CNONCE, &challenge))
@@ -1197,24 +1212,17 @@ mod tests {
 
                 // Fields are u8-length-prefixed: user, realm, nonce, uri, cnonce,
                 // snc, digest, qop.
-                let mut fields = Vec::new();
-                let mut i = 0;
-                while i < body.len() {
-                    let len = body[i] as usize;
-                    i += 1;
-                    fields.push(String::from_utf8_lossy(&body[i..i + len]).to_string());
-                    i += len;
-                }
+                let fields = parse_fields(&body);
                 assert_eq!(fields[0], "admin");
                 assert_eq!(fields[1], "AMT realm");
-                assert_eq!(fields[2], "deadbeefnonce");
+                assert_eq!(fields[2], nonce);
                 assert_eq!(fields[3], "/RedirectionService");
                 assert_eq!(fields[5], SNC);
                 let expected = compute_digest(
                     "admin",
                     &password,
                     "AMT realm",
-                    "deadbeefnonce",
+                    &nonce,
                     &fields[4],
                     Some("auth"),
                 );

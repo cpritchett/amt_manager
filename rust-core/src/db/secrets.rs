@@ -697,7 +697,6 @@ mod tests {
         let pem = include_str!("../../../test/fixtures/legacy-cert.pem");
         let key_old = random_key();
         let key_new = random_key();
-        let key_other = random_key();
         let old = open(&original, &key_old);
         old.db
             .execute(
@@ -735,12 +734,16 @@ mod tests {
         }
         drop(old);
         drop(next);
-        for (file, key) in [(&original, &key_old), (&staged, &key_new)] {
+        // Each database must accept its own key and reject the other's key.
+        for (file, key, stale) in [
+            (&original, &key_old, &key_new),
+            (&staged, &key_new, &key_old),
+        ] {
             let store = open(file, key);
             let (password, cert) = read(&store);
             assert_eq!(store.decrypt_value(&password).unwrap(), "synthetic");
             assert_eq!(store.decrypt_value(&cert).unwrap(), pem);
-            assert!(open(file, &key_other).decrypt_value(&password).is_err());
+            assert!(open(file, stale).decrypt_value(&password).is_err());
         }
         std::fs::remove_dir_all(dir).unwrap();
     }
