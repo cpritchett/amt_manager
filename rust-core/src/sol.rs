@@ -573,11 +573,12 @@ mod tests {
                     assert_eq!(peer.read(&mut [0]).await.unwrap(), 0);
                 }
             });
+            let password = uuid::Uuid::new_v4().to_string();
             let open = |duration| {
                 connect_with_deadline(
                     ("127.0.0.1", port),
                     "admin",
-                    "fixture",
+                    &password,
                     false,
                     None,
                     protocol,
