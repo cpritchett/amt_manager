@@ -2,6 +2,9 @@
 # Keep the device and simulator variants separate, even on ARM64 hosts.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if [[ ${1:-} == --simulator-only && $# == 2 ]]; then
+  root=$(cd "$2" && pwd -P)
+fi
 cd "$root/rust-core"
 export IPHONEOS_DEPLOYMENT_TARGET=15.0
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
@@ -13,7 +16,13 @@ trap 'rm -r "$stage"' EXIT
 sim=x86_64-apple-ios
 if [[ "$(uname -m)" == arm64 ]]; then sim=aarch64-apple-ios-sim; fi
 frameworks=()
-for target in aarch64-apple-ios "$sim"; do
+targets=(aarch64-apple-ios "$sim")
+case ${1:-} in
+  --simulator-only) targets=("$sim") ;;
+  '') ;;
+  *) echo 'Expected --simulator-only or no arguments' >&2; exit 2 ;;
+esac
+for target in "${targets[@]}"; do
   cargo rustc --locked --release --target "$target" --lib --crate-type cdylib -- \
     -C "link-arg=-Wl,-install_name,@rpath/$name.framework/$name"
   bundle="$stage/$target/$name.framework"

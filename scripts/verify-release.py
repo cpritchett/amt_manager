@@ -1,10 +1,13 @@
 """Inspect downloaded build artifacts without extracting or executing their contents."""
 from hashlib import file_digest
 from pathlib import Path
+import re
 import shutil
 import sys
 import tarfile
 import zipfile
+
+import release_sbom
 
 PUBLIC = {
     "linux": "amt_manager-linux.tar.xz",
@@ -21,9 +24,9 @@ FRAMES = "AMT Manager.app/Contents/Frameworks/"
 DESKTOP = {"data/icudtl.dat", "data/flutter_assets/AssetManifest.bin", "data/flutter_assets/NOTICES.Z"}
 REQUIRED = {
     "linux": DESKTOP | {"amt_manager", "lib/libapp.so", "lib/libflutter_linux_gtk.so",
-                        "lib/libamt_manager_core.so"},
+                        "lib/libamt_manager_core.so", "lib/libsqlite3.so"},
     "windows": DESKTOP | {"amt_manager.exe", "amt_manager_core.dll", "flutter_windows.dll",
-                          "data/app.so", "flutter_secure_storage_windows_plugin.dll"},
+                          "data/app.so", "sqlite3.dll", "flutter_secure_storage_windows_plugin.dll"},
     "ios": {"Runner.app/Runner", "Runner.app/Frameworks/Flutter.framework/Flutter",
             "Runner.app/Frameworks/amt_manager_core.framework/amt_manager_core"},
     "macos": {"AMT Manager.app/Contents/MacOS/AMT Manager",
@@ -80,7 +83,37 @@ def prepare(root, out):
     (out / "SHA256SUMS").write_text("".join(checksums), encoding="ascii")
 
 
+def check_downloads(folder):
+    """Check a complete release after verifying the manifest attestation."""
+    required = set(PUBLIC.values()) | {release_sbom.NAME}
+    if {path.name for path in folder.iterdir()} != required | {"SHA256SUMS"}:
+        raise ValueError("Expected only the release files, inventory and manifest")
+    for path in folder.iterdir():
+        if path.is_symlink() or not path.is_file() or not path.stat().st_size:
+            raise ValueError("Expected nonempty regular files")
+    manifest = folder / "SHA256SUMS"
+    if manifest.stat().st_size > 4096:
+        raise ValueError("Oversized manifest")
+    for line in manifest.read_text(encoding="ascii").splitlines():
+        entry = re.fullmatch(r"([0-9a-f]{64})  (.+)", line)
+        if not entry or entry[2] not in required:
+            raise ValueError("Unexpected or duplicate manifest entry")
+        name = entry[2]
+        required.remove(name)
+        with (folder / name).open("rb") as stream:
+            if file_digest(stream, "sha256").hexdigest() != entry[1]:
+                raise ValueError(f"Checksum mismatch for {name}")
+    if required:
+        raise ValueError("Incomplete manifest")
+    for kind, name in PUBLIC.items():
+        check(kind, folder / name)
+
+
 if __name__ == "__main__":
     if len(sys.argv) != 3:
-        sys.exit("usage: verify-release.py DOWNLOAD_DIRECTORY NEW_OUTPUT_DIRECTORY")
-    prepare(Path(sys.argv[1]), Path(sys.argv[2]))
+        sys.exit("usage: verify-release.py DOWNLOAD_DIRECTORY NEW_OUTPUT_DIRECTORY | --check DIRECTORY")
+    if sys.argv[1] == "--check":
+        check_downloads(Path(sys.argv[2]))
+        print("Checked release file set, checksums and package contents")
+    else:
+        prepare(Path(sys.argv[1]), Path(sys.argv[2]))

@@ -110,6 +110,8 @@ gh attestation verify SHA256SUMS --repo nlistgarten/amt_manager \
 shasum -a 256 -c SHA256SUMS
 ```
 
+After verifying the attestation, run `python3 scripts/verify-release.py --check /path/to/downloads` from a trusted project checkout with Python 3.11 or later. Use a directory containing only the three downloads, source inventory and manifest. This checks the complete file list, checksums and required package contents, including desktop SQLite. It cannot establish who published a manifest. For upgrade and rollback checks, see [Test upgrades across revisions](qualification.md#test-upgrades-across-revisions).
+
 Keep the tag, downloads, checksums and attestations together. Retain a verified previous version for rollback. Stop on any failed verification. If a release is faulty, post an advisory, mark it superseded and issue a new version. Never retarget an existing tag or replace files in place. For a local rollback, stop the app or service, restore the old complete bundle and a compatible [state backup](credential-recovery.md), then verify before reconnecting.
 
 ## Portable desktop installs

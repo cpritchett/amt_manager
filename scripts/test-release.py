@@ -74,6 +74,51 @@ class CandidateTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             release_sbom.check(json.dumps(bom), "abc")
 
+    def downloads(self):
+        prepare(self.root, self.out)
+        inventory = self.out / release_sbom.NAME
+        inventory.write_bytes(b"synthetic inventory")
+        manifest = self.out / "SHA256SUMS"
+        with manifest.open("a") as stream:
+            stream.write(f"{sha256(inventory.read_bytes()).hexdigest()}  {inventory.name}\n")
+        return manifest
+
+    def test_downloads_must_match_the_entire_manifest(self):
+        manifest = self.downloads()
+        check = verify["check_downloads"]
+        check(self.out)
+        original = manifest.read_text()
+        for invalid in (original + original, original.splitlines()[0],
+                        original.replace("amt_manager-relay", "../outside"), "malformed"):
+            manifest.write_text(invalid)
+            with self.assertRaises(ValueError):
+                check(self.out)
+        manifest.write_text(original)
+        extra = self.out / "unlisted"
+        extra.write_text("extra")
+        with self.assertRaises(ValueError):
+            check(self.out)
+        extra.unlink()
+        for name in [*verify["PUBLIC"].values(), release_sbom.NAME]:
+            path = self.out / name
+            data = path.read_bytes()
+            path.write_bytes(b"corrupted")
+            with self.assertRaisesRegex(ValueError, "Checksum mismatch"):
+                check(self.out)
+            path.unlink()
+            with self.assertRaises(ValueError):
+                check(self.out)
+            path.write_bytes(data)
+
+    def test_download_rejects_damaged_zip_even_when_checksum_matches(self):
+        manifest = self.downloads()
+        path = self.out / verify["PUBLIC"]["windows"]
+        old = sha256(path.read_bytes()).hexdigest()
+        path.write_bytes(b"damaged")
+        manifest.write_text(manifest.read_text().replace(old, sha256(path.read_bytes()).hexdigest()))
+        with self.assertRaises(zipfile.BadZipFile):
+            verify["check_downloads"](self.out)
+
     def test_missing_android_runtime(self):
         for kind in ("android", "android-bundle"):
             path = self.root / "amt_manager-android" / verify["PRIVATE"][kind]
