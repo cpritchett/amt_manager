@@ -4,7 +4,7 @@
 
 Manage a PC from your desktop or phone, even when the remote operating system won’t start. Try the offline demo on one laptop without special hardware.
 
-[Try the desktop](demo.md) · [Connect a device](homelab.md) · [Set up a relay](relay.md)
+[Try the demo](demo.md) · [Connect a device](homelab.md) · [Set up a relay](relay.md)
 
 ![Sample inventory comparing management profiles, KVM availability and controller status](images/inventory.png)
 
@@ -20,7 +20,9 @@ Intel’s [vPro overview](https://www.intel.com/content/www/us/en/architecture-a
 
 | I want to… | Start with |
 | --- | --- |
-| Test the controls without network activity | [Interactive demo](demo.md) |
+| Try the controls without contacting a device | [Interactive demo](demo.md) |
+| Find out which features work on real devices and in the demo | [Feature support matrix](support.md) |
+| Read hardware and event logs for several machines | [Group checks](homelab.md#check-a-group) |
 | Manage a machine on my own network | [Direct connection](homelab.md) |
 | Reach a management VLAN from a phone | [HTTPS relay](relay.md) |
 | Check a machine after a lost reply | [Power recovery](power.md) |

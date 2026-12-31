@@ -12,10 +12,12 @@ The regular app tries to load the Rust core at startup. When available, it can c
 
 1. After [building](build.md), run `flutter run -d macos -t lib/main.dart`. Saved devices appear first. Network discovery requires a separate review.
 2. Choose **Add device**. Enter a reachable address such as `nuc01.mgmt.home.arpa`. Keep TLS enabled. Check routing and the configured port, typically 16993 for HTTPS.
-3. Enter the device credentials. Before the app tests them, compare the SHA-256 certificate fingerprint with an independently verified value before approving it. If it changes, pause and confirm the replacement through your management channel.
+3. Enter the device credentials. Before you approve the SHA-256 certificate fingerprint, compare it with a value from a separate, trusted source. If it changes, pause and confirm the replacement through your management channel.
 4. Open the saved device and verify the target name and address. Check the [management profile and available controls](console.md#why-a-control-is-disabled) above KVM. Coordinate any [power action](power.md) or [console session](console.md) with the operator.
 
 <br clear="right">
+
+In **Device information**, the UUID identifies the controller and the MAC address identifies a network interface. The app keeps these separate from the ID it uses to save a device. If an older entry stored a MAC address in the UUID field, the app shows it as a MAC address.
 
 ## Find it again
 
@@ -36,6 +38,10 @@ Choose **Check devices** to see saved machines in the current filtered view. The
 Choose **Profile & KVM** to refresh management and console availability or **Hardware & events** to read inventory, boot settings and recent events. Expand a result to see the readings. **Complete** means the check finished. A device can report an unsupported feature or omit a field. **Partial** means some reads failed.
 
 The app checks one machine at a time using existing credential and trust checks. No power or configuration commands are available here. **No KVM** is a verified restriction. **Unknown** may mean an offline controller, missing access or incomplete firmware responses. **Cancel remaining** stops new checks. The check in progress may still finish. **Retry unresolved** checks only partial, unknown or cancelled rows still in the inventory.
+
+In the [offline demo](demo.md), clear the filters and choose **Check devices → Hardware & events → Select all → Check selected**. Four devices return results. Orion and Workshop are offline. Choose **Retry unresolved** to repeat the simulated reads for those two machines. The other four results stay on screen.
+
+![Four completed checks and two unknown results, with an option to retry only those two](images/fleet.png)
 
 ## Review discovery
 

@@ -1,4 +1,4 @@
-# Try the offline desktop
+# Try the offline demo
 
 Use the [build guide](build.md) to prepare your machine. From the repository root, run
 
@@ -26,6 +26,8 @@ In **Devices**, choose **Profile → Intel AMT** and **KVM → KVM enabled**. Yo
 
 Choose **Clear filters** before trying **No KVM** to find **Beacon**, which has Standard Manageability. **KVM unknown** finds **Workshop**. These profiles are fixtures. [Learn how live capability checks work](console.md#why-a-control-is-disabled).
 
+To read hardware and events for all six machines, clear the filters and follow the [group check walkthrough](homelab.md#check-a-group). To try a script on one machine, open [Atlas → Script preview](script-preview.md).
+
 ## Try saved views
 
 Set **Intel AMT** and **KVM enabled**, choose **Save view** and name it **Remote consoles**. Select **Manual**, then open **Remote consoles → Save as new view** and name it **Media lab**. Use the menu to switch between three machines and just Nightingale.
@@ -48,6 +50,8 @@ Leaving **Boot options** resets the simulated settings. The demo never contacts 
 ## Try the recovery options
 
 Open **Boot options → Device lab** with filters cleared. These exercises are independent of the boot plan. Each confirmation identifies the target and effect. No real credentials, keys or network addresses are requested.
+
+![Device lab with Atlas selected and controls for network, administrators, device certificates and provisioning](images/lab.png)
 
 - On Atlas, **Switch subnet** changes both the sample IP and DNS. The demo disconnects. Select **Reconnect** to use the new address or **Restore network settings** to go back.
 - Use **Add recovery admin** and **Verify recovery login** before you disable the original admin. You can enable the account again.

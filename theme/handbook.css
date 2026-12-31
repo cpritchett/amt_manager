@@ -70,3 +70,28 @@ body, .sidebar, .menu-title, .chapter { font-family: var(--ui-font); }
 @media (max-width: 520px) {
   .menu-title { visibility: hidden; }
 }
+
+/* Keep each feature and its test evidence together on narrow screens. */
+@media (max-width: 600px) {
+  #feature-support-matrix ~ .table-wrapper thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  #feature-support-matrix ~ .table-wrapper tbody tr {
+    display: grid;
+    padding: 14px 16px;
+    gap: 6px;
+    border-bottom: 1px solid var(--table-border-color);
+  }
+  #feature-support-matrix ~ .table-wrapper td { padding: 0; border: 0; }
+  #feature-support-matrix ~ .table-wrapper td:first-child { font-size: 1.14em; }
+  #feature-support-matrix ~ .table-wrapper td:last-child::before {
+    content: "Test evidence";
+    display: block;
+    font-size: .86em;
+    font-weight: 650;
+  }
+}

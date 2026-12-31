@@ -30,8 +30,12 @@ Update the relay and app together. Both use the Rust RFB client to negotiate vid
 
 ## Serial and virtual media
 
+Direct serial and KVM connections have 15 seconds to connect and complete the initial authentication. If that deadline expires, the app closes the connection. You can try again.
+
 **Serial over LAN** opens a terminal. The device controls the baud rate. After a disconnect, reconnect and inspect the prompt before typing. Previous input is not replayed.
 
-**IDE redirection (IDER)** requests ISO attach or detach, preferring the relay when configured. Confirm that the image path is available on the system handling the request. Check the actual mount on the host before relying on it.
+**IDE redirection (IDER)** lets you mount an ISO as virtual media. When the native core is available, the app uses it even if you configured a relay. Otherwise, it uses the relay. Make sure the computer that handles the request can read the ISO path or URL.
+
+Eject the ISO through the same connection. If you change the relay address after mounting, restore the original address before you eject the ISO. If the native core handled the mount, it must be available to eject the ISO. If a request times out, inspect the host before you try again.
 
 Video, input, serial and media behavior still need hardware testing. Screen sharing and file transfer remain on the [KVM roadmap](https://github.com/nlistgarten/amt_manager/issues/9).

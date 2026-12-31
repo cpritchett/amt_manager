@@ -18,8 +18,8 @@ The linked jobs ran on upstream commit `c3b14db`. The mobile upgrade checks used
 
 Run **Actions → Cross-revision upgrades → Run workflow** on a trusted branch with the pinned baseline in its history. This builds the earlier commit and the candidate on fresh hosted runners. It does not publish packages or need distribution keys. Changes to the desktop upgrade tests also run the two desktop jobs on pull requests. Mobile emulator and simulator jobs run only on manual dispatch.
 
-- Windows compares installed files with each source bundle, checks the profile across copies of both installations, reinstalls the earlier binaries and checks removal. The preview installer uses separate test labels because both source versions are 0.0.1.
-- Linux keeps the previous bundle active if Rust or SQLite is missing. It also launches both bundles and checks the profile and relay fallback.
+- [Windows](https://github.com/nlistgarten/amt_manager/actions/runs/52918004467/job/163831105557) compares installed files with each source bundle, checks the profile across copies of both installations, reinstalls the earlier binaries and checks removal. The preview installer uses separate test labels because both source versions are 0.0.1.
+- [Linux](https://github.com/nlistgarten/amt_manager/actions/runs/52918004467/job/163831105914) keeps the previous bundle active if Rust or SQLite is missing. It also launches both bundles and checks the profile and relay fallback.
 - Rollback here restores application files. To recover data after a schema change, restore a compatible [profile backup](credential-recovery.md).
 
 ### Verify packaged SQLite
