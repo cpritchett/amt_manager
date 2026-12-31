@@ -2,6 +2,7 @@
 name = "amt_manager-core"
 version = "0.0.1"
 edition = "2021"
+license = "Apache-2.0"
 description = "Intel AMT protocol library with FFI for Flutter"
 
 [lib]

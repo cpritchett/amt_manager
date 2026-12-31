@@ -20,3 +20,13 @@ The maintainer reviews pins monthly and before tags, and checks urgent advisorie
 The only proposed exceptions cover unselected async Secret Service and embedded logging dependencies. Each exception in `scripts/check-advisories.py` has a package, version and advisory ID. CI verifies absence from **both** all-target Cargo trees, including development and build dependencies. Any match that becomes active, any other advisory or expiration on 29 March 2027 fails the check. Require a reviewed change with a new reason, evidence and end date to renew an exception. Never bypass the checks to publish.
 
 On 30 December 2026 the review included [RUSTSEC-2026-0740](https://osv.dev/vulnerability/RUSTSEC-2026-0740) for `zbus 4.4.0` and [RUSTSEC-2026-0741](https://osv.dev/vulnerability/RUSTSEC-2026-0741) for `zvariant 4.2.0`. The locked optional async backend pulls these entries into the lockfile. The selected Linux backend uses `dbus-secret-service 4.2.1`. Neither affected package appeared in either crate’s `cargo tree --target all --locked` output. Repeat both graph checks on dependency changes. The same deadline and active-package rejection apply to both findings.
+
+## Review Rust dependencies and formatting
+
+Run `bash scripts/check-crates.sh` on Linux x64. On other hosts, install cargo-deny 0.22.3 and use `bash scripts/check-crates.sh --local`. Both Rust lockfiles must pass the advisory and license checks in `deny.toml`. If a version was withdrawn, review its replacement and update only the affected dependency. Review the terms of new licenses before changing the list.
+
+Run `flutter pub get --enforce-lockfile` first. On a committed branch, use `python3 -B scripts/check_format.py "$(git merge-base upstream/main HEAD)"`. CI compares the PR merge commit with its first parent. Only formatter differences that overlap added or edited lines fail the job. The binding job covers generated bridge files.
+
+## Preview release notes
+
+In Actions, select **Pull request quality**, then **Run workflow** on `main`. Download the `release-notes-preview` artifact and read `notes.md`. The preview uses the categories in `.github/release.yml` and expires after seven days. It creates no tag or release. The [GitHub API](https://docs.github.com/en/rest/releases/releases#generate-release-notes-content-for-a-release) requires write access to repository contents, so only the separate manual preview job requests it. That job runs without a checkout.
