@@ -18,6 +18,8 @@ The [quality workflow](https://github.com/nlistgarten/amt_manager/blob/main/.git
 
 ### Review screenshots and coverage
 
+For the README and handbook images, use the [screenshot generator](publishing.md#refresh-the-screenshots).
+
 The Linux job opens the offline Atlas console at 1280 × 800 and 390 × 844. The reference images live in `tool/visual/goldens/`. When a screenshot fails, download **flutter-evidence** from the workflow run. Compare the actual and expected PNGs and inspect the differences before accepting any change. The artifact also includes the Flutter LCOV report and expires after 14 days.
 
 Reproduce on Ubuntu 24.04 x64 with Flutter 3.50.4. Use the SDK fonts and the committed lockfile. Rendering can differ on other hosts. For an intentional change only, run the comparison with `--update-goldens`, inspect both images, then rerun without that flag. Commit only the approved PNGs with the UI change.

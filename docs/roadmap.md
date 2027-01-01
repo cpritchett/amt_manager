@@ -1,21 +1,25 @@
 # Roadmap
 
-[Issue #27](https://github.com/nlistgarten/amt_manager/issues/27) tracks the open work and links each proposed change to its pull request. The sections below describe what remains to test or decide.
+[Issue #27](https://github.com/nlistgarten/amt_manager/issues/27) tracks the remaining work and the decisions that need a maintainer. For current capabilities and test coverage, see the [feature support matrix](support.md).
 
-## Connections and device information
+## Tests on physical devices
 
-- [Direct console timeouts](https://github.com/nlistgarten/amt_manager/issues/110) and [relay video](https://github.com/nlistgarten/amt_manager/issues/108) cover stalled connections, the first picture, input and reconnects. A simulated peer can test the protocol. [KVM hardware testing](https://github.com/nlistgarten/amt_manager/issues/9) covers real firmware, consent prompts, wake behavior and performance.
-- [Virtual media](https://github.com/nlistgarten/amt_manager/issues/109) must use the connection that mounted the ISO. [Device identity](https://github.com/nlistgarten/amt_manager/issues/111) keeps the firmware UUID, network address and saved device ID separate.
-- [Hardware and events](inventory.md) are read-only. [Issue #105](https://github.com/nlistgarten/amt_manager/issues/105) covers the last reading during a refresh. The [desktop proposal](https://github.com/nlistgarten/amt_manager/issues/106#issuecomment-8243342649) asks whether switching tabs is enough or two consoles need to stay visible side by side.
+- [Remote KVM](https://github.com/nlistgarten/amt_manager/issues/9). Test the first picture, local consent, wake behavior, keyboard, pointer and reconnects. Compare direct and relay connections on the same machine. Screen sharing and file transfer remain deferred.
+- [Device administration](https://github.com/nlistgarten/amt_manager/issues/23). The [offline demo](demo.md#try-the-recovery-options) covers boot changes, recovery, consent and alarms. Before enabling changes on real devices, test permissions, interrupted requests and recovery on one authorized machine. Read the settings again after each change.
 
-Screen sharing and file transfer remain deferred. Before adding either, decide who can grant access, how to revoke it and whether mounting an ISO meets the file transfer need.
+Use the [firmware test sheet](firmware-qualification.md) to report the client, connection method and firmware version. The [group checks](homelab.md#check-a-group) for live devices are read-only.
 
-## Installation and releases
+## Installation and distribution
 
-[Build checks](https://github.com/nlistgarten/amt_manager/issues/97) cover formatting, dependency licenses, withdrawn packages and release notes. The repository owner controls [branch and tag protections](https://github.com/nlistgarten/amt_manager/issues/41).
+The [upgrade tests](qualification.md#test-upgrades-across-revisions) cover Windows and Linux packages and encrypted profiles on an Android emulator and an iOS simulator. Both mobile builds use database schema 1.
 
-Before publishing, record [clean installation and upgrade results](https://github.com/nlistgarten/amt_manager/issues/18), choose [mobile distribution and signing](https://github.com/nlistgarten/amt_manager/issues/19) and test [desktop packages and signed manifests](https://github.com/nlistgarten/amt_manager/issues/20). Follow the [installation guide](qualification.md) and [release instructions](releases.md).
+| Open issue | What remains |
+| --- | --- |
+| [Clean installs and upgrades](https://github.com/nlistgarten/amt_manager/issues/18) | Test fresh user accounts, locked credential stores and upgrades on physical devices. |
+| [Mobile distribution](https://github.com/nlistgarten/amt_manager/issues/19) | Choose distribution channels and app identifiers. Test signed upgrades with the project owner’s credentials. |
+| [Desktop releases](https://github.com/nlistgarten/amt_manager/issues/20) | Test signed installers and notarized downloads. Follow the [release guide](releases.md) to verify a published manifest and the files it covers. |
+| [Repository protections](https://github.com/nlistgarten/amt_manager/issues/41) | The repository owner can enable security features and protect the main branch and release tags. |
 
-## Device administration
+## Desktop sessions
 
-The [offline demo](demo.md) covers boot options, recovery and mixed results across a fleet. [Device configuration](https://github.com/nlistgarten/amt_manager/issues/23) and [multi-device actions](https://github.com/nlistgarten/amt_manager/issues/24) still need tests on authorized machines. Start with one device and confirm the result before expanding the scope. Record the firmware, client and connection path in the [hardware results](firmware-qualification.md).
+The [first version of desktop tabs](https://github.com/nlistgarten/amt_manager/issues/106#issuecomment-8243342649) will keep each session connected when you switch devices. [Side-by-side consoles can wait](https://github.com/nlistgarten/amt_manager/issues/106#issuecomment-8248779200).

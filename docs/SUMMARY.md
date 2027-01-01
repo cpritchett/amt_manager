@@ -4,7 +4,8 @@
 
 # Using AMT Manager
 
-- [Offline desktop](demo.md)
+- [Feature support matrix](support.md)
+- [Offline demo](demo.md)
 - [Script preview](script-preview.md)
 - [First device](homelab.md)
 - [Remote consoles](console.md)

@@ -1,8 +1,8 @@
 # Firmware qualification test sheet
 
-Use this sheet to contribute one result at a time to [#16](https://github.com/nlistgarten/amt_manager/issues/16). The [README support matrix](https://github.com/nlistgarten/amt_manager/blob/main/README.md#feature-support-matrix) and the [installation and hardware results](qualification.md) summarize what is known. An empty cell never means supported.
+Use this sheet to contribute one result at a time to [#16](https://github.com/nlistgarten/amt_manager/issues/16). The [feature support matrix](support.md) and the [installation and hardware results](qualification.md) summarize what is known. An empty cell never means supported.
 
-Start with one read-only baseline on a machine and network you administer. Keep console, media and power tests in a separate session with explicit permission. No physical firmware is hardware-verified yet. Simulated evidence from [amtsim and loopback peers](simulator.md) is not a hardware result.
+Start with one read-only baseline on a machine and network you administer. Keep console, media and power tests in a separate session with explicit permission. See the [AMT 16 results](qualification.md#firmware-evidence) for examples. Simulated evidence from [amtsim and loopback peers](simulator.md) is not a hardware result.
 
 ## Status vocabulary
 
