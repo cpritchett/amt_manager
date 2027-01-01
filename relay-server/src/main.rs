@@ -1605,6 +1605,8 @@ async fn handler_power(State(state): State<RelayState>, Json(req): Json<PowerReq
     }
 }
 
+const OPT_IN_SERVICE: &str = "http://intel.com/wbem/wscim/1/ips-schema/1/IPS_OptInService";
+
 /// WSMAN proxy (POST /api/wsman/proxy) — forwards SOAP actions to the
 /// target AMT device using stored credentials with Digest authentication.
 async fn handler_wsman_proxy(
@@ -1644,6 +1646,14 @@ async fn handler_wsman_proxy(
         Err(response) => return response,
     };
 
+    // The saved relay target may differ from the app's local device record.
+    // Never forward a consent code or start a prompt on a plaintext connection.
+    let consent = resource_uri == OPT_IN_SERVICE;
+    let tls = client.base_url().starts_with("https://");
+    if consent && !tls && action != "Get" {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+
     let soap = SoapRequest::new(action, resource_uri)
         .with_body(req.body.clone())
         .with_timeout(30);
@@ -1661,12 +1671,15 @@ async fn handler_wsman_proxy(
                 Json(serde_json::json!({"status":"error","message":"Device outcome unknown"}))
                     .into_response()
             } else {
-                Json(serde_json::json!({
+                let mut result = serde_json::json!({
                     "status": "ok",
                     "action": req.action,
                     "body": response.xml,
-                }))
-                .into_response()
+                });
+                if consent {
+                    result["consentTls"] = serde_json::json!(tls);
+                }
+                Json(result).into_response()
             }
         }
         Err(err) => {

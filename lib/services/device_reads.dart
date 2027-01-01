@@ -6,6 +6,7 @@ import '../models/device.dart';
 import 'amt_service.dart';
 import 'capability_probe.dart';
 import 'recovery.dart';
+import 'kvm_consent.dart';
 import 'relay_trust.dart';
 import 'storage_service.dart';
 
@@ -27,6 +28,30 @@ class DeviceReads {
   }
 
   Future<ReadResource?> open({bool distinguishFaults = false}) async {
+    final read = await _transport(distinguishFaults: distinguishFaults);
+    if (read == null) return null;
+    return (action, uri, body) {
+      const log = 'http://intel.com/wbem/wscim/1/amt-schema/1/AMT_MessageLog';
+      if (!const {'Get', 'Enumerate', 'Pull'}.contains(action) &&
+          !(uri == log && action == '$log/GetRecords')) {
+        throw ArgumentError('Expected a read operation');
+      }
+      return read(action, uri, body);
+    };
+  }
+
+  bool _relayConsentTls = false;
+
+  // Keep the unrestricted transport private. Consent uses a fixed resource
+  // and three typed methods. Inventory callers still receive a read-only API.
+  Future<KvmConsent?> openConsent() async {
+    final send = await _transport(distinguishFaults: true);
+    if (send == null) return null;
+    return WsmanConsent(
+        send, () => direct ? target.useTls : _relayConsentTls, close);
+  }
+
+  Future<ReadResource?> _transport({required bool distinguishFaults}) async {
     String? fault(Object? value) {
       if (distinguishFaults &&
           value is String &&
@@ -94,16 +119,12 @@ class DeviceReads {
         final data = jsonDecode(response.body) as Map<String, dynamic>;
         if (data['status'] == 'fault') return fault(data['fault']);
         if (data['status'] != 'ok') throw Failure.relay;
+        if (uri == WsmanConsent.resource) {
+          _relayConsentTls = data['consentTls'] == true;
+        }
         return data['body'] as String?;
       };
     }
-    return (action, uri, body) {
-      const log = 'http://intel.com/wbem/wscim/1/amt-schema/1/AMT_MessageLog';
-      if (!const {'Get', 'Enumerate', 'Pull'}.contains(action) &&
-          !(uri == log && action == '$log/GetRecords')) {
-        throw ArgumentError('Expected a read operation');
-      }
-      return read(action, uri, body);
-    };
+    return read;
   }
 }

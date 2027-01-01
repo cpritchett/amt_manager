@@ -30,6 +30,18 @@ An unreadable setting leaves the control available to try. A disabled redirectio
 
 The check uses Intel’s [registered profile and subsystem identifiers](https://software.intel.com/sites/manageability/AMT_Implementation_and_Reference_Guide/WordDocuments/supportforotherintelplatforms.htm), [KVM settings](https://software.intel.com/sites/manageability/AMT_Implementation_and_Reference_Guide/WordDocuments/managingthekvmfeature.htm), [redirection listener](https://software.intel.com/sites/manageability/AMT_Implementation_and_Reference_Guide/WordDocuments/changethelistenerenabledsetting.htm) and [serial and media states](https://software.intel.com/sites/manageability/AMT_Implementation_and_Reference_Guide/HTMLDocuments/WS-Management_Class_Reference/AMT_RedirectionService.htm).
 
+## Request local consent
+
+Choose **KVM → Start KVM**. If the device requires consent, make sure the person at the computer agrees to share the screen. Use HTTPS with a verified device certificate. If you use a relay, update it too. The app needs the relay to confirm that its connection to the device uses TLS before it sends a code.
+
+1. Check the device name and address. Choose **Request code**. If a code is already on screen, the app skips this step.
+2. Ask the person at the computer for the six digits on their display. Include any leading zeros. Enter the code and choose **Connect**.
+3. If the device rejects the code, check the digits before trying again. If the prompt expires, return to KVM and start a new request.
+
+**Cancel** leaves the viewer disconnected. The app tries to dismiss a pending request that it started. If the connection fails, the device can keep the prompt on screen until it expires. The app does not save the code or change the device’s [consent policy](https://software.intel.com/sites/manageability/AMT_Implementation_and_Reference_Guide/HTMLDocuments/WS-Management_Class_Reference/IPS_OptInService.htm). A reconnect can reuse consent while the device still reports it as valid.
+
+[One AMT 16 test](https://github.com/nlistgarten/amt_manager/issues/9#issuecomment-8261807660) confirmed direct video after the tester submitted a code outside the app. The in-app prompt still needs a physical test. You can [try it offline](demo.md#try-a-consent-code).
+
 ## Keyboard, video and mouse
 
 Open **KVM → Start KVM**. Sessions begin in **View only** with local input forwarding off. The direct client can send a synthetic Ctrl press and release to wake video. Treat even an initial connection as potentially visible on the host.

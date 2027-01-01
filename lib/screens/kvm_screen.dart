@@ -10,6 +10,8 @@ import '../providers/device_provider.dart';
 import '../providers/kvm_provider.dart';
 import '../services/amt_service.dart';
 import '../services/recovery.dart';
+import '../services/kvm_consent.dart';
+import '../widgets/kvm_consent_prompt.dart';
 import '../utils/theme.dart';
 import '../widgets/certificate_dialog.dart';
 import '../widgets/flow_text.dart';
@@ -29,6 +31,8 @@ class _KvmScreenState extends ConsumerState<KvmScreen>
     with WidgetsBindingObserver {
   final _focus = FocusNode();
   KvmConnection? _connection;
+  KvmConsentPrompt? _prompt;
+  Completer<bool>? _decision;
   late final _input = KvmInput(_send);
   bool _busy = false, _fullscreen = false, _powerPending = false;
   bool _leaving = false, _hasVideo = false;
@@ -67,6 +71,9 @@ class _KvmScreenState extends ConsumerState<KvmScreen>
   void _leave() {
     if (_leaving) return;
     _leaving = true;
+    if (_decision case final decision? when !decision.isCompleted) {
+      decision.complete(false);
+    }
     _input.reset();
     final current = _connection;
     _connection = null;
@@ -101,6 +108,47 @@ class _KvmScreenState extends ConsumerState<KvmScreen>
     unawaited(_switch(connect: false, failure: 'Connection lost'));
   }
 
+  Future<bool> _authorize(ConsentSource source) async {
+    const limit = Duration(seconds: 10);
+    final opening = source.consentFor(widget.device);
+    final client = await opening.timeout(limit, onTimeout: () {
+      unawaited(opening.then((c) => c?.close(), onError: (Object _) {}));
+      throw Failure.timeout;
+    });
+    // No saved credentials or pin: let the normal connection handle enrollment.
+    if (client == null) return true;
+    var handedOff = false;
+    try {
+      if (_leaving) return false;
+      final initial = await client.status().timeout(limit);
+      if (_leaving) return false;
+      if (initial.state == ConsentState.ready) return true;
+      final decision = _decision = Completer<bool>();
+      setState(() {
+        _prompt = KvmConsentPrompt(
+          client: client,
+          initial: initial,
+          device: widget.device,
+          demo: ref.read(demoModeProvider),
+          complete: (allowed) {
+            if (!decision.isCompleted) decision.complete(allowed);
+          },
+        );
+      });
+      handedOff = true;
+      final granted = await decision.future;
+      _decision = null;
+      if (!_leaving) setState(() => _prompt = null);
+      return granted;
+    } on UnsupportedError {
+      // Older firmware can explicitly report that IPS_OptInService is absent.
+      // The KVM handshake still enforces the controller's access policy.
+      return true;
+    } finally {
+      if (!handedOff) client.close();
+    }
+  }
+
   Future<void> _switch({required bool connect, String? failure}) async {
     if (_busy || _leaving) return;
     widget.session?.value =
@@ -122,23 +170,28 @@ class _KvmScreenState extends ConsumerState<KvmScreen>
     if (_leaving) return;
     if (connect) {
       final next = ref.read(kvmFactoryProvider)();
-      setState(() => _connection = next);
       var closeWhenReady = false;
       try {
-        final opening = next.open(widget.device, () => _lost(next));
-        await opening.timeout(const Duration(seconds: 30), onTimeout: () {
-          // Native opens cannot be cancelled. Release a late handle once.
-          closeWhenReady = true;
-          _connection = null;
-          unawaited(
-              opening.catchError((Object _) {}).then((_) => _close(next)));
-          throw Failure.timeout;
-        });
+        if (next case final ConsentSource source) {
+          connect = await _authorize(source);
+        }
+        if (connect && !_leaving) {
+          setState(() => _connection = next);
+          final opening = next.open(widget.device, () => _lost(next));
+          await opening.timeout(const Duration(seconds: 30), onTimeout: () {
+            // Native opens cannot be cancelled. Release a late handle once.
+            closeWhenReady = true;
+            _connection = null;
+            unawaited(
+                opening.catchError((Object _) {}).then((_) => _close(next)));
+            throw Failure.timeout;
+          });
+        }
       } catch (e) {
         if (e is CertificatePinRequiredException) _review = e;
-        _failure = Failure.from(e).message;
+        _failure = e is ConsentFailure ? e.message : Failure.from(e).message;
       }
-      if (_leaving || _failure != null) {
+      if (!connect || _leaving || _failure != null) {
         _connection = null;
         if (!closeWhenReady) await _close(next);
       }
@@ -329,7 +382,9 @@ class _KvmScreenState extends ConsumerState<KvmScreen>
                     child: _display(_connection!))
               else if (!_busy)
                 _startScreen(demo),
-              if (_busy)
+              if (_prompt case final prompt?)
+                prompt
+              else if (_busy)
                 const ColoredBox(
                     color: Color(0xff080f1d),
                     child: Center(
