@@ -239,6 +239,11 @@ class DevicesNotifier extends Notifier<DevicesState> {
   Future<AmtDevice> addManualDevice({
     required String host,
     String? registeredId,
+    String amtVersion = '',
+    String manufacturer = 'Intel',
+    String model = 'AMT Device',
+    String serialNumber = '',
+    String managementMode = 'out-of-band',
     String uuid = '',
     String macAddress = '',
     String? name,
@@ -250,6 +255,11 @@ class DevicesNotifier extends Notifier<DevicesState> {
     if (error != null) throw Exception(error);
     final device = await _manualDevices.addDevice(
       registeredId: registeredId,
+      amtVersion: amtVersion,
+      manufacturer: manufacturer,
+      model: model,
+      serialNumber: serialNumber,
+      managementMode: managementMode,
       uuid: uuid,
       macAddress: macAddress,
       host: host,

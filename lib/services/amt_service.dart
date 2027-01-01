@@ -161,7 +161,26 @@ class AmtService {
     final registered =
         AmtDevice.fromJson(result['device'] as Map<String, dynamic>);
     return device.copyWith(
-        id: id, uuid: registered.uuid, macAddress: registered.macAddress);
+      id: id,
+      amtVersion:
+          registered.amtVersion.isNotEmpty && registered.amtVersion != 'Unknown'
+              ? registered.amtVersion
+              : device.amtVersion,
+      manufacturer: registered.manufacturer.isNotEmpty
+          ? registered.manufacturer
+          : device.manufacturer,
+      model: registered.model.isNotEmpty ? registered.model : device.model,
+      serialNumber: registered.serialNumber.isNotEmpty
+          ? registered.serialNumber
+          : device.serialNumber,
+      managementMode: registered.managementMode.isNotEmpty
+          ? registered.managementMode.toLowerCase()
+          : device.managementMode,
+      uuid: registered.uuid.isNotEmpty ? registered.uuid : device.uuid,
+      macAddress: registered.macAddress.isNotEmpty
+          ? registered.macAddress
+          : device.macAddress,
+    );
   }
 
   /// Test credentials without changing stored credentials or device records.
@@ -185,7 +204,24 @@ class AmtService {
           password: password,
           useTls: device.useTls,
           certificatePin: await _approvedPin(device, null));
-      return device.copyWith(uuid: info.uuid, macAddress: info.macAddress);
+      return device.copyWith(
+        amtVersion: info.version.isNotEmpty && info.version != 'Unknown'
+            ? info.version
+            : device.amtVersion,
+        manufacturer: info.manufacturer.isNotEmpty
+            ? info.manufacturer
+            : device.manufacturer,
+        model: info.model.isNotEmpty ? info.model : device.model,
+        serialNumber: info.serialNumber.isNotEmpty
+            ? info.serialNumber
+            : device.serialNumber,
+        managementMode: info.mode.isNotEmpty
+            ? info.mode.toLowerCase()
+            : device.managementMode,
+        uuid: info.uuid.isNotEmpty ? info.uuid : device.uuid,
+        macAddress:
+            info.macAddress.isNotEmpty ? info.macAddress : device.macAddress,
+      );
     }
     await _checkViaRelay(await _endpoint(), device, username, password);
     return device;

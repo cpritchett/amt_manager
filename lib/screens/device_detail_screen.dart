@@ -129,13 +129,44 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
           if (!demo)
             IconButton(
               tooltip: localized(context, 'Refresh capabilities'),
-              onPressed: checking
-                  ? null
-                  : () => ref.invalidate(capabilitiesProvider(device)),
+              onPressed:
+                  checking ? null : () => invalidateCapabilities(ref, device),
               icon: const Icon(Icons.refresh_rounded, size: 21),
             ),
         ]),
       ),
+      if (!demo && !checking && caps.certificateReviewRequired)
+        Container(
+          width: double.infinity,
+          margin: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+          padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),
+          decoration: BoxDecoration(
+            color: colors.errorContainer,
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Certificate changed or needs approval. Review the TLS fingerprint to check capabilities.',
+                style: theme.textTheme.bodyMedium!
+                    .copyWith(color: colors.onErrorContainer),
+              ),
+              const SizedBox(height: 4),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton(
+                  onPressed: _reviewCertificate,
+                  style: TextButton.styleFrom(
+                    foregroundColor: colors.onErrorContainer,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                  ),
+                  child: const Text('Review certificate'),
+                ),
+              ),
+            ],
+          ),
+        ),
       const Divider(),
       _action(
           Icons.monitor_outlined,
@@ -179,18 +210,7 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
           demo
               ? 'TLS fingerprint · Live devices only'
               : 'Review the TLS fingerprint',
-          demo
-              ? null
-              : () async {
-                  final changed =
-                      await showCertificateDialog(context, device: device);
-                  if (changed && mounted) {
-                    ref.invalidate(capabilitiesProvider(device));
-                    ref.read(inventoryCacheProvider).forget(device.id);
-                    ref.invalidate(inventoryProvider(device));
-                    _showMessage('Certificate pin updated for ${device.name}');
-                  }
-                }),
+          demo ? null : _reviewCertificate),
       _action(
           Icons.album_outlined,
           'IDER',
@@ -517,12 +537,22 @@ class _DeviceDetailScreenState extends ConsumerState<DeviceDetailScreen> {
     if (result != null) _showMessage(result);
   }
 
+  Future<void> _reviewCertificate() async {
+    final changed = await showCertificateDialog(context, device: device);
+    if (changed && mounted) {
+      invalidateCapabilities(ref, device);
+      ref.read(inventoryCacheProvider).forget(device.id);
+      ref.invalidate(inventoryProvider(device));
+      _showMessage('Certificate pin updated for ${device.name}');
+    }
+  }
+
   Future<void> _showCredentialDialog(BuildContext context) async {
     final target = device;
     final result = await showDialog<String>(
         context: context, builder: (_) => CredentialDialog(target: target));
     if (result != null && mounted) {
-      ref.invalidate(capabilitiesProvider(target));
+      invalidateCapabilities(ref, target);
       ref.read(inventoryCacheProvider).forget(target.id);
       ref.invalidate(inventoryProvider(target));
       _showMessage(result);

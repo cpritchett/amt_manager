@@ -9,7 +9,9 @@ import 'package:amt_manager/providers/capability_provider.dart';
 import 'package:amt_manager/providers/storage_provider.dart';
 import 'package:amt_manager/screens/device_detail_screen.dart';
 import 'package:amt_manager/screens/kvm_screen.dart';
+import 'package:amt_manager/services/amt_service.dart';
 import 'package:amt_manager/services/capability_probe.dart';
+import 'package:amt_manager/services/device_reads.dart';
 import 'package:amt_manager/services/relay_trust.dart';
 import 'package:amt_manager/services/storage_service.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -55,6 +57,23 @@ class _Storage extends Fake implements StorageService {
       {'X-Relay-Token': 'fixture'};
 }
 
+class _CertMismatchReads extends DeviceReads {
+  _CertMismatchReads(super.target, super.store, super.trust,
+      {required this.shouldFail});
+  final bool Function() shouldFail;
+  int calls = 0;
+
+  @override
+  Future<ReadResource?> open({bool distinguishFaults = false}) async {
+    calls++;
+    if (shouldFail()) {
+      throw CertificatePinRequiredException(target, 'A' * 64);
+    }
+    return (action, uri, body) async =>
+        uri.endsWith('/CIM_RegisteredProfile') ? envelope(full) : null;
+  }
+}
+
 class _Relay extends Fake implements RelayTrust {
   _Relay(this.handle);
   final Future<String> Function(String) handle;
@@ -85,6 +104,47 @@ bool enabled(WidgetTester t, String title) => t
     .enabled;
 
 void main() {
+  testWidgets(
+      'certificate mismatch surfaces inline warning without caching and clears after recovery',
+      (t) async {
+    t.view.physicalSize = const Size(1240, 950);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    var mismatch = true;
+    var calls = 0;
+    final tlsDevice = device.copyWith(useTls: true);
+    final relay = _Relay((_) async => '');
+    final store = _Storage();
+    await t.pumpWidget(ProviderScope(
+      overrides: [
+        capabilityRelayProvider.overrideWithValue(relay),
+        storageProvider.overrideWithValue(store),
+        capabilityReadsProvider.overrideWithValue((target, s, trust) {
+          final reads =
+              _CertMismatchReads(target, s, trust, shouldFail: () => mismatch);
+          calls++;
+          return reads;
+        }),
+      ],
+      child: MaterialApp(home: DeviceDetailScreen(device: tlsDevice)),
+    ));
+    await t.pumpAndSettle();
+    expect(
+        find.text(
+            'Certificate changed or needs approval. Review the TLS fingerprint to check capabilities.'),
+        findsOneWidget);
+    expect(find.text('Review certificate'), findsOneWidget);
+    expect(enabled(t, 'Power'), isTrue);
+    expect(calls, 1);
+
+    mismatch = false;
+    await t.tap(find.byTooltip('Refresh capabilities'));
+    await t.pumpAndSettle();
+    expect(find.text('Review certificate'), findsNothing);
+    expect(find.text('Intel AMT'), findsOneWidget);
+    expect(calls, 2);
+  });
+
   testWidgets('a recycled row probes again after setup and recovery',
       (t) async {
     final storage = _Storage()..url = null;

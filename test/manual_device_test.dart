@@ -239,6 +239,38 @@ void main() {
       expect(await service.loadDevices(), isEmpty);
     });
 
+    test('addDevice persists probed metadata and falls back to defaults',
+        () async {
+      final added = await service.addDevice(
+        host: '192.0.2.10',
+        amtVersion: '16.0.15',
+        manufacturer: 'Intel',
+        model: 'Intel(r) AMT',
+        serialNumber: 'SYNTH-001',
+        managementMode: 'out-of-band',
+        uuid: '33221100-5544-7766-8899-aabbccddeeff',
+        macAddress: '02-00-00-00-00-01',
+      );
+      final saved =
+          (await service.loadDevices()).singleWhere((d) => d.id == added.id);
+      expect(saved.amtVersion, '16.0.15');
+      expect(saved.manufacturer, 'Intel');
+      expect(saved.model, 'Intel(r) AMT');
+      expect(saved.serialNumber, 'SYNTH-001');
+      expect(saved.managementMode, 'out-of-band');
+      expect(saved.uuid, '33221100-5544-7766-8899-aabbccddeeff');
+      expect(saved.macAddress, '02-00-00-00-00-01');
+      await service.removeDevice(added.id);
+
+      final defaults = await service.addDevice(host: '192.0.2.11');
+      expect(defaults.amtVersion, isEmpty);
+      expect(defaults.manufacturer, 'Intel');
+      expect(defaults.model, 'AMT Device');
+      expect(defaults.serialNumber, isEmpty);
+      expect(defaults.managementMode, 'out-of-band');
+      await service.removeDevice(defaults.id);
+    });
+
     test('addDevice normalizes host casing and trailing dots', () async {
       final first = await service.addDevice(host: '  NUC01.LOCAL.. ');
       expect(first.ipAddress, 'nuc01.local');

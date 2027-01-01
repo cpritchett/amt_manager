@@ -895,6 +895,11 @@ class _DeviceListScreenState extends ConsumerState<DeviceListScreen> {
         } else {
           device = await ref.read(devicesProvider.notifier).addManualDevice(
                 registeredId: registered.id,
+                amtVersion: registered.amtVersion,
+                manufacturer: registered.manufacturer,
+                model: registered.model,
+                serialNumber: registered.serialNumber,
+                managementMode: registered.managementMode,
                 uuid: registered.uuid,
                 macAddress: registered.macAddress,
                 host: host,

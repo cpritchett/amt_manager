@@ -17,10 +17,12 @@ class DeviceCapabilities {
     this.kvmState = Availability.unknown,
     this.serial = Availability.unknown,
     this.media = Availability.unknown,
+    this.certificateReviewRequired = false,
   });
 
   final ManagementProfile profile;
   final Availability kvmState, serial, media;
+  final bool certificateReviewRequired;
 
   Availability get kvm => profile == ManagementProfile.standard
       ? Availability.unsupported
