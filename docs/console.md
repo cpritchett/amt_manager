@@ -2,6 +2,18 @@
 
 Coordinate access with the person using the machine. Check that the device supports the selected feature, that redirection is configured and that its TLS certificate is verified. The direct and relay paths use the Rust core for redirection on port 16995.
 
+## Desktop tabs
+
+On macOS, Windows and Linux, select a device to open it in a tab. Select it again to return to the same tab. The **Devices** tab keeps your filters and scroll position. Choose **+** to open another device. If two names match, use the addresses to tell them apart.
+
+![Atlas in view-only mode with Beacon open in a second tab](images/desktop-tabs.png)
+
+Press Ctrl+Tab to move to the next tab or Ctrl+Shift+Tab to move back. KVM and serial connections stay open in the background. If a connection drops, the tab shows **Disconnected**.
+
+When you switch tabs, the app releases held keys and mouse buttons. When you return, enable **Keyboard** or **Mouse** on the remote desktop, or choose **Enable input** in the serial terminal. These shortcuts control the local tabs even when the remote keyboard is on.
+
+Choose **×** or press Ctrl+W to close a device tab. On macOS, you can also press Command+W. If the session is open or still connecting, confirm the device name and address before you disconnect. Other tabs stay open. To keep a console connected, switch tabs instead of going back to the device overview.
+
 ## Why a control is disabled
 
 The device list checks up to three controllers at a time as rows load. It uses saved access for read-only requests, either directly or through the trusted relay. Scrolling and filtering reuse the results. A [profile or KVM filter](homelab.md#find-it-again) also checks devices beyond the visible rows that match your search and selected view. After a firmware change, open the device and choose **Refresh capabilities** to update both views. The app never enables a service for you.

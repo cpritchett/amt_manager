@@ -3,6 +3,15 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:amt_manager/services/kvm_service.dart';
+import 'package:amt_manager/models/tab_session.dart';
+import 'package:amt_manager/models/device.dart';
+import 'package:amt_manager/models/capabilities.dart';
+import 'package:amt_manager/providers/capability_provider.dart';
+import 'package:amt_manager/providers/storage_provider.dart';
+import 'package:amt_manager/screens/desktop_tabs.dart';
+import 'package:amt_manager/widgets/device_inventory_section.dart';
+import 'package:amt_manager/services/device_inventory.dart';
+import 'package:xterm/xterm.dart';
 import 'package:amt_manager/widgets/kvm_video_view.dart';
 import 'package:amt_manager/screens/terminal_screen.dart';
 import 'package:amt_manager/providers/device_provider.dart';
@@ -20,7 +29,20 @@ class _Devices extends DevicesNotifier {
   DevicesState build() => const DevicesState();
 }
 
+class _SerialDevices extends DevicesNotifier {
+  @override
+  DevicesState build() => DevicesState(devices: [
+        AmtDevice(
+            id: 'd1',
+            name: 'Atlas',
+            ipAddress: '192.0.2.10',
+            lastSeen: DateTime(2026))
+      ]);
+}
+
 class _Storage extends Fake implements StorageService {
+  @override
+  Future<String?> getConfig(String key) async => null;
   @override
   Future<String?> getRelayServerUrl() async => 'https://relay.example';
   @override
@@ -135,6 +157,91 @@ class _ThrowingCancelSubscription extends Fake
 }
 
 void main() {
+  testWidgets(
+      'Back from a connected serial console restores the address in the open tab',
+      (tester) async {
+    final relay = _Relay(protocol: 'serial');
+    final storage = _Storage();
+    await tester.pumpWidget(ProviderScope(
+        overrides: [
+          devicesProvider.overrideWith(_SerialDevices.new),
+          storageProvider.overrideWithValue(storage),
+          capabilitiesProvider.overrideWith((ref, d) async =>
+              const DeviceCapabilities(serial: Availability.enabled)),
+          inventoryProvider.overrideWith(
+              (ref, d) async => DeviceInventory.demo(d.amtVersion)),
+        ],
+        child:
+            MaterialApp(home: DesktopTabs(route: (settings, device, session) {
+          expect(settings.name, '/device/d1/terminal');
+          return MaterialPageRoute<void>(
+              builder: (_) => TerminalScreen(
+                  deviceId: device.id,
+                  storage: storage,
+                  relay: relay,
+                  session: session));
+        }))));
+    await tester.pumpAndSettle();
+    Future<void> tap(Finder f) async {
+      await tester.ensureVisible(f);
+      await tester.tap(f);
+      await tester.pumpAndSettle();
+    }
+
+    await tap(find.text('Atlas'));
+    await tap(find.text('Terminal'));
+    await tap(find.text('Connect'));
+    final label = find.byTooltip('Atlas · 192.0.2.10:16993');
+    expect(find.descendant(of: label, matching: find.text('Serial connected')),
+        findsOneWidget);
+    await tap(find.byTooltip('Back'));
+    await tap(find.text('Disconnect').last);
+    expect(find.text('Overview'), findsOneWidget);
+    expect(find.descendant(of: label, matching: find.text('192.0.2.10:16993')),
+        findsOneWidget);
+    expect(relay.requests, ['/api/serial/start', '/api/serial/stop']);
+    await tap(find.byTooltip('Close Atlas'));
+    expect(find.byType(AlertDialog), findsNothing);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
+  testWidgets(
+      'serial keeps reading but blocks output until input is enabled again',
+      (tester) async {
+    final relay = _Relay(protocol: 'serial');
+    final tab = TabSession()..active = true;
+    await tester.pumpWidget(ProviderScope(
+        overrides: [devicesProvider.overrideWith(_Devices.new)],
+        child: MaterialApp(
+            home: TerminalScreen(
+                deviceId: 'd1',
+                storage: _Storage(),
+                relay: relay,
+                session: tab))));
+    await tester.tap(find.text('Connect'));
+    await tester.pump(const Duration(milliseconds: 250));
+    await tester.pump();
+    expect(tab.value, SessionStatus.serial);
+    final terminal =
+        tester.widget<TerminalView>(find.byType(TerminalView)).terminal;
+    terminal.onOutput!('a');
+    tab.hide();
+    terminal.onOutput!('b');
+    relay.socket.incoming.add('still connected');
+    await tester.pump();
+    expect(terminal.buffer.getText(), contains('still connected'));
+    tab.active = true;
+    terminal.onOutput!('c');
+    expect(relay.socket.sink.packets, [utf8.encode('a')]);
+    await tester.tap(find.text('Enable input'));
+    await tester.pump();
+    terminal.onOutput!('d');
+    expect(relay.socket.sink.packets.last, utf8.encode('d'));
+    relay.socket.incoming.addError(StateError('offline'));
+    await tester.pump();
+    expect(tab.value, SessionStatus.lost);
+    expect(relay.socket.sink.closed, isTrue);
+  });
+
   testWidgets(
       'serial drops its listener, closes its socket and reconnects with a fresh grant',
       (tester) async {

@@ -44,3 +44,16 @@ The English expansion locale `en-XA` marks and lengthens the extracted
 strings. The phone test selects it for inventory, credentials, power and
 KVM. Check a new locale on these surfaces and add a regression test for any
 clipping before adding further translations.
+
+## Desktop tabs
+
+In the offline demo, follow the [two-device walkthrough](demo.md). Use the tab shortcuts with the KVM keyboard enabled. Make sure that a power confirmation stays on the named device. Cancel a request to close a connected tab, then close it and check the other tab.
+
+Run the interaction tests and refresh the [desktop tabs screenshot](console.md#desktop-tabs) from the repository root.
+
+```sh
+flutter test --no-pub test/desktop_tabs_test.dart test/kvm_relay_test.dart
+flutter test --no-pub --update-goldens tool/visual/desktop_tabs_test.dart
+```
+
+Run the second command without `--update-goldens` on the same host to compare a new render with the saved image.

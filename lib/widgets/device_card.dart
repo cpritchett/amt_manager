@@ -91,10 +91,15 @@ class DeviceStatus extends StatelessWidget {
 class DeviceCard extends ConsumerWidget {
   final AmtDevice device;
   final int? dragIndex;
+  final ValueChanged<AmtDevice>? onOpen;
   final bool wide;
 
   const DeviceCard(
-      {super.key, required this.device, this.dragIndex, this.wide = false});
+      {super.key,
+      required this.device,
+      this.dragIndex,
+      this.onOpen,
+      this.wide = false});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -196,8 +201,14 @@ class DeviceCard extends ConsumerWidget {
       const SizedBox(width: 8),
     ]);
     final summary = [profileName, if (kvmLabel != null) kvmLabel].join(', ');
-    void open() => Navigator.pushNamed(
-        context, '/device/${Uri.encodeComponent(device.id)}');
+    void open() {
+      if (onOpen != null) {
+        onOpen!(device);
+        return;
+      }
+      Navigator.pushNamed(context, '/device/${Uri.encodeComponent(device.id)}');
+    }
+
     return Semantics(
         button: true,
         excludeSemantics: true,

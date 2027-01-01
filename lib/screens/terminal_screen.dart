@@ -10,6 +10,7 @@ import 'package:xterm/xterm.dart';
 import '../bridge/api.dart' as bridge;
 import '../bridge/frb_generated.dart';
 import '../models/device.dart';
+import '../models/tab_session.dart';
 import '../providers/device_provider.dart';
 import '../services/amt_service.dart';
 import '../services/recovery.dart';
@@ -46,11 +47,16 @@ Uri serialSocketUri(String url, String ticket) {
 /// as SOL data messages.
 class TerminalScreen extends ConsumerStatefulWidget {
   final String deviceId;
+  final TabSession? session;
 
   final StorageService? storage;
   final RelayTrust? relay;
   const TerminalScreen(
-      {super.key, required this.deviceId, this.storage, this.relay});
+      {super.key,
+      required this.deviceId,
+      this.session,
+      this.storage,
+      this.relay});
 
   @override
   ConsumerState<TerminalScreen> createState() => _TerminalScreenState();
@@ -71,6 +77,9 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
   bool _isConnected = false;
   bool _isConnecting = false;
   int _baudRate = 115200;
+  bool _readOnly = false;
+
+  void _disarm() => setState(() => _readOnly = true);
 
   // Direct-mode state (Rust core SOL session).
   BigInt? _solSessionId;
@@ -79,11 +88,13 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
   @override
   void initState() {
     super.initState();
+    widget.session?.releaseInput = _disarm;
     _terminal = Terminal(
       maxLines: 2000,
       // xterm invokes onOutput with escape sequences produced by keystrokes;
       // forward them verbatim to the device's serial line.
       onOutput: (data) {
+        if (_readOnly || widget.session?.active == false) return;
         final sol = _solSessionId;
         if (sol != null && _isConnected) {
           try {
@@ -104,6 +115,7 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
 
   @override
   void dispose() {
+    widget.session?.releaseInput = null;
     unawaited(_release());
     _controller.dispose();
     super.dispose();
@@ -111,6 +123,7 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
 
   Future<void> _connect() async {
     if (_isConnecting || _isConnected) return;
+    widget.session?.value = SessionStatus.opening;
     final attempt = ++_attempt;
     setState(() {
       _isConnecting = true;
@@ -128,11 +141,15 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
         _lost(Failure.from(e, viaRelay: !RustLib.instance.initialized));
       }
     } finally {
-      if (_current(attempt)) setState(() => _isConnecting = false);
+      if (_current(attempt)) {
+        widget.session?.value = SessionStatus.serial;
+        setState(() => _isConnecting = false);
+      }
     }
   }
 
   void _lost(Failure failure) {
+    widget.session?.value = SessionStatus.lost;
     unawaited(_release());
     setState(() {
       _failure = failure;
@@ -277,6 +294,7 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
   }
 
   Future<void> _disconnect() async {
+    widget.session?.value = SessionStatus.idle;
     setState(() {
       _isConnected = false;
       _isConnecting = true;
@@ -339,6 +357,12 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
         ),
         title: Text(name ?? 'Terminal', overflow: TextOverflow.ellipsis),
         actions: [
+          if (_isConnected && _readOnly)
+            TextButton(
+              onPressed: () => setState(() => _readOnly = false),
+              style: TextButton.styleFrom(foregroundColor: Colors.white),
+              child: const Text('Enable input'),
+            ),
           if (!_isConnected)
             FilledButton(
               onPressed: _isConnecting ? null : _connect,
@@ -385,6 +409,7 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
             child: TerminalView(
           _terminal,
           controller: _controller,
+          readOnly: _readOnly,
           theme: TerminalThemes.whiteOnBlack,
         ))
       ]),

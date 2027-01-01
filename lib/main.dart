@@ -1,9 +1,12 @@
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'bridge/frb_generated.dart';
 import 'models/capabilities.dart';
 import 'models/device.dart';
+import 'models/tab_session.dart';
+import 'screens/desktop_tabs.dart';
 import 'providers/capability_provider.dart';
 import 'providers/device_provider.dart';
 import 'screens/device_detail_screen.dart';
@@ -94,6 +97,63 @@ class AmtManagerApp extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final demo = ref.watch(demoModeProvider);
+    Route<dynamic> route(RouteSettings settings,
+        [AmtDevice? target, TabSession? session]) {
+      final name = settings.name ?? '/';
+      final segments = name.split('/').where((s) => s.isNotEmpty).toList();
+
+      if (!demo && name == '/settings') {
+        return MaterialPageRoute(builder: (_) => const SettingsScreen());
+      }
+
+      // /device/<id> and its sub-routes
+      if (segments.isNotEmpty &&
+          segments.first == 'device' &&
+          segments.length >= 2) {
+        final deviceId = Uri.decodeComponent(segments[1]);
+        final device = target ?? _findDevice(ref, deviceId);
+        if (device != null && device.id == deviceId) {
+          switch (segments.length) {
+            case 2:
+              return MaterialPageRoute(
+                builder: (_) => DeviceDetailScreen(device: device),
+              );
+            case 3:
+              final kvm = segments[2] == 'kvm';
+              if (kvm || (segments[2] == 'terminal' && !demo)) {
+                // Named routes can also be opened without tapping a tile.
+                return MaterialPageRoute(
+                    builder: (_) => Consumer(
+                          builder: (context, ref, _) {
+                            final check =
+                                ref.watch(capabilitiesProvider(device));
+                            if (check.isLoading) {
+                              return const Scaffold(
+                                  body: Center(
+                                      child: CircularProgressIndicator()));
+                            }
+                            final caps =
+                                check.value ?? const DeviceCapabilities();
+                            if ((kvm ? caps.kvm : caps.serial).blocked) {
+                              return DeviceDetailScreen(device: device);
+                            }
+                            return kvm
+                                ? KvmScreen(device: device, session: session)
+                                : TerminalScreen(
+                                    deviceId: deviceId, session: session);
+                          },
+                        ));
+              }
+          }
+        }
+      }
+
+      // Unknown route — fall back to the device list with a message.
+      return MaterialPageRoute(
+        builder: (_) => const DeviceListScreen(),
+      );
+    }
+
     return MaterialApp(
       supportedLocales: const [Locale('en'), Locale('en', 'XA')],
       navigatorKey: navigatorKey,
@@ -102,61 +162,14 @@ class AmtManagerApp extends ConsumerWidget {
       theme: AppTheme.lightTheme,
       darkTheme: AppTheme.darkTheme,
       themeMode: ThemeMode.system,
-      home: const DeviceListScreen(),
-      onGenerateRoute: (settings) {
-        final name = settings.name ?? '/';
-        final segments = name.split('/').where((s) => s.isNotEmpty).toList();
-
-        if (!demo && name == '/settings') {
-          return MaterialPageRoute(builder: (_) => const SettingsScreen());
-        }
-
-        // /device/<id> and its sub-routes
-        if (segments.isNotEmpty &&
-            segments.first == 'device' &&
-            segments.length >= 2) {
-          final deviceId = Uri.decodeComponent(segments[1]);
-          final device = _findDevice(ref, deviceId);
-          if (device != null) {
-            switch (segments.length) {
-              case 2:
-                return MaterialPageRoute(
-                  builder: (_) => DeviceDetailScreen(device: device),
-                );
-              case 3:
-                final kvm = segments[2] == 'kvm';
-                if (kvm || (segments[2] == 'terminal' && !demo)) {
-                  // Named routes can also be opened without tapping a tile.
-                  return MaterialPageRoute(
-                      builder: (_) => Consumer(
-                            builder: (context, ref, _) {
-                              final check =
-                                  ref.watch(capabilitiesProvider(device));
-                              if (check.isLoading) {
-                                return const Scaffold(
-                                    body: Center(
-                                        child: CircularProgressIndicator()));
-                              }
-                              final caps =
-                                  check.value ?? const DeviceCapabilities();
-                              if ((kvm ? caps.kvm : caps.serial).blocked) {
-                                return DeviceDetailScreen(device: device);
-                              }
-                              return kvm
-                                  ? KvmScreen(device: device)
-                                  : TerminalScreen(deviceId: deviceId);
-                            },
-                          ));
-                }
-            }
-          }
-        }
-
-        // Unknown route — fall back to the device list with a message.
-        return MaterialPageRoute(
-          builder: (_) => const DeviceListScreen(),
-        );
+      home: switch (defaultTargetPlatform) {
+        TargetPlatform.linux ||
+        TargetPlatform.windows ||
+        TargetPlatform.macOS =>
+          DesktopTabs(route: route),
+        _ => const DeviceListScreen(),
       },
+      onGenerateRoute: route,
     );
   }
 

@@ -111,18 +111,19 @@ class DeviceInventorySection extends ConsumerWidget {
                       'These settings are read-only. They don’t show the normal boot order or whether a one-time boot is scheduled.'),
             ]);
             final events = _Events(key: ValueKey(snapshot), snapshot: snapshot);
-            if (box.maxWidth >= 810 &&
-                MediaQuery.textScalerOf(context).scale(14) < 20) {
-              return Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(flex: 6, child: facts),
-                    const SizedBox(width: 20),
-                    Expanded(flex: 5, child: events),
-                  ]);
-            }
-            return Column(
-                children: [facts, const SizedBox(height: 14), events]);
+            // Keep the same event panel mounted when a desktop tab resizes.
+            final wide = box.maxWidth >= 810 &&
+                MediaQuery.textScalerOf(context).scale(14) < 20;
+            return Flex(
+              direction: wide ? Axis.horizontal : Axis.vertical,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Expanded(flex: wide ? 6 : 0, child: facts),
+                SizedBox(width: wide ? 20 : 0, height: wide ? 0 : 14),
+                Expanded(flex: wide ? 5 : 0, child: events),
+              ],
+            );
           }),
       ],
     );
